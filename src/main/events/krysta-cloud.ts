@@ -295,8 +295,9 @@ async function flushPendingCloudSaves() {
         await locked(ctx.key,async () => {
           if (hasTrackedGamesRunning()) return;
           const remote = await listRemoteCloudSnapshots(item.provider,item.identity,ctx.remoteKey);
-          if (remote.some(m=>m.id===item.version)) { await pendingCloudSaves.del(queueKey); return; }
+          if (remote.some(m=>m.id===item.version)) { await pendingCloudSaves.del(queueKey); await clearCloudIssue(item.identity+":"+ctx.key,"Zapisy gry"); return; }
           if ((remote[0]?.id ?? null) !== item.expectedRemote) {
+            await reportCloudIssue(item.identity+":"+ctx.key,"Zapisy gry","SAVE_CONFLICT",ctx.game.title);
             await pendingCloudSaves.put(queueKey,{...item,nextAttemptAt:Date.now()+15*60_000});
             return;
           }
@@ -309,6 +310,7 @@ async function flushPendingCloudSaves() {
           const m = JSON.parse(await fs.readFile(manifest,"utf8"));
           if (m.id!==item.version || !Array.isArray(m.files) || !m.files.length || m.files.length>5000) return;
           if (item.automatic && remote[0] && remote[0].files.length > m.files.length) {
+            await reportCloudIssue(item.identity+":"+ctx.key,"Zapisy gry","SAVE_CONFLICT",ctx.game.title);
             await pendingCloudSaves.put(queueKey,{...item,nextAttemptAt:Date.now()+15*60_000});
             return;
           }
@@ -325,8 +327,10 @@ async function flushPendingCloudSaves() {
           if (hasTrackedGamesRunning() || latest.provider!==item.provider || (item.automatic && !latest.autoBackup)) return;
           await uploadCloudSnapshot(item.provider,item.identity,ctx.remoteKey,item.version,dir,names, () => hasTrackedGamesRunning() || isGameBoostBackgroundSyncPaused(),ctx.game.title);
           await pendingCloudSaves.del(queueKey);
+          await clearCloudIssue(item.identity+":"+ctx.key,"Zapisy gry");
         });
-      } catch {
+      } catch (error) {
+        if (!hasTrackedGamesRunning() && net.isOnline()) await reportCloudIssue(item.identity+":"+levelKeys.game(item.shop,item.id),"Zapisy gry",error,"Krysta Cloud").catch(()=>{});
         const attempts = (item.attempts ?? 0)+1;
         await pendingCloudSaves.put(queueKey,{...item,attempts,nextAttemptAt:Date.now()+Math.min(3600_000,60_000*2**Math.min(attempts,6))}).catch(()=>{});
       }
@@ -495,15 +499,15 @@ async function backupGame(
           try {
             await uploadCloudSnapshot(provider,identity!,remoteKey,uuid,destination,entries.map(e=>e.name), () => !!signal?.aborted || (automatic && (hasTrackedGamesRunning() || isGameBoostBackgroundSyncPaused())),game.title);
             await pendingCloudSaves.del(queueKey);
-            await publishKrystaNotification("KRYSTA_CLOUD",game.title,"Kopia zapisów wykonana").catch(()=>{});
+            await clearCloudIssue(identity!+":"+key,"Zapisy gry");
             return true;
           } catch { /* keep the same snapshot ID for retry */ }
         }
-        await publishKrystaNotification("KRYSTA_CLOUD",game.title,"Kopia lokalna zapisana. Oczekuje na synchronizację.").catch(()=>{});
+        // Queued offline/paused uploads are not errors and do not generate alerts.
         return true;
       }
       await fs.rename(temp, path.join(base, uuid));
-      await publishKrystaNotification(
+      if (!automatic) await publishKrystaNotification(
         "KRYSTA_CLOUD",
         game.title,
         beforeUpdate
@@ -787,8 +791,14 @@ async function backupAchievementsToGoogle(expected: Config, signal: AbortSignal)
       if (await achievementBackupState.get(stateKey).catch(() => undefined) === hash) continue;
       const latest = await config();
       if (signal.aborted || gamesPlaytime.size || latest.provider !== "google" || !latest.autoBackup) return;
-      await uploadAchievementBackup(identity, JSON.stringify({version:1,createdAt:new Date().toISOString(),games:[{key,unlocked}]}),"achievement",{key:remoteKey,title:game.title},signal,hash);
-      await achievementBackupState.put(stateKey,hash);
+      try {
+        await uploadAchievementBackup(identity, JSON.stringify({version:1,createdAt:new Date().toISOString(),games:[{key,unlocked}]}),"achievement",{key:remoteKey,title:game.title},signal,hash);
+        await achievementBackupState.put(stateKey,hash);
+        await clearCloudIssue(identity+":"+key,"Osiągnięcia");
+      } catch(error) {
+        if (!signal.aborted && !hasTrackedGamesRunning()) await reportCloudIssue(identity+":"+key,"Osiągnięcia",error,game.title);
+        throw error;
+      }
     }
   } finally { achievementBackupBusy = false; }
 }
@@ -957,6 +967,31 @@ type AutoResult = {
   at: string;
   message?: string;
 };
+type CloudIssue = { category:string; reason:string; at:string };
+const cloudIssues = db.sublevel<string,CloudIssue>("krysta-cloud-issues-v1",{valueEncoding:"json"});
+function cloudIssueReason(error:unknown) {
+  const message = String(error);
+  if (/SAVE_CONFLICT|conflict/i.test(message)) return "conflict";
+  if (/KRYSTA_INTEGRITY|incomplete|corrupt/i.test(message)) return "integrity";
+  if (/invalid_grant|401|credential|account changed|connect the selected|access token/i.test(message)) return "account";
+  if (/403|permission|forbidden/i.test(message)) return "permission";
+  if (/quota|507|ENOSPC|storage full/i.test(message)) return "storage";
+  if (/429|timeout|network|fetch failed|offline|\b50[0234]\b|KRYSTA_RETRYABLE_READ/i.test(message)) return "connection";
+  return "failed";
+}
+async function reportCloudIssue(scope:string, category:string, error:unknown, title:string) {
+  if (/KRYSTA_PENDING_UPLOAD|KRYSTA_CLOUD_PAUSED|game restarted|AbortError/i.test(String(error))) return;
+  const reason = cloudIssueReason(error);
+  const key = scope + ":" + category;
+  const previous = await cloudIssues.get(key).catch(()=>undefined);
+  await cloudIssues.put(key,{category,reason,at:new Date().toISOString()});
+  if (previous?.reason !== reason)
+    await publishKrystaNotification("KRYSTA_ERROR",title,"Google Drive / chmura: "+category+" — "+({conflict:"konflikt zapisów",integrity:"niekompletna lub uszkodzona kopia",account:"problem z kontem",permission:"brak uprawnień",storage:"brak miejsca",connection:"problem z połączeniem",failed:"nie udało się zsynchronizować"}[reason] ?? reason)).catch(()=>{});
+}
+async function clearCloudIssue(scope:string, category:string) {
+  await cloudIssues.del(scope+":"+category);
+}
+
 const autoResults = new Map<string, AutoResult>();
 type DeferredGameBackup = {provider:Provider; folder?:string; identity?:string; generation:string; attempts:number; nextAttemptAt:number};
 const deferredGameBackups = db.sublevel<string,DeferredGameBackup>("krysta-deferred-game-backups-v1",{valueEncoding:"json"});
@@ -1009,6 +1044,7 @@ async function runBackgroundSync() {
         if (paused() || signal.aborted) return;
         if ((await deferredGameBackups.get(key))?.generation === job.generation) await deferredGameBackups.del(key);
         autoResults.set(key,{state:done?"saved":"skipped",at:new Date().toISOString()});
+        if (identity && !done) await clearCloudIssue(identity+":"+key,"Zapisy gry");
       } catch(error) {
         if (paused() || signal.aborted) return;
         const message = String(error);
@@ -1016,17 +1052,27 @@ async function runBackgroundSync() {
         if ((await deferredGameBackups.get(key))?.generation === job.generation)
           await deferredGameBackups.put(key,{...job,attempts,nextAttemptAt:Date.now()+retryDelay(attempts)});
         autoResults.set(key,{state:"error",at:new Date().toISOString(),message});
-        if (job.attempts === 0 && !message.includes("KRYSTA_PENDING_UPLOAD"))
-          await publishKrystaNotification("KRYSTA_ERROR",game.title,"Automatyczna kopia zapisów nie powiodła się: "+message).catch(()=>{});
+        if (identity && net.isOnline()) await reportCloudIssue(identity+":"+key,"Zapisy gry",error,game.title).catch(()=>{});
       }
     }
     // Each metadata/media category runs independently even if a save has failed.
     // Content hashes prevent repeated uploads; after restart the scan resumes.
     if (c.provider !== "google" || !net.isOnline() || Date.now() < metadataDue || paused() || signal.aborted) return;
     let failed = false;
-    for (const task of [backupAchievementsToGoogle,backupStoryToGoogle,backupLibraryToGoogle,backupSettingsToGoogle,backupMediaToGoogle,backupSouvenirsToGoogle]) {
+    const tasks = [
+      ["Osiągnięcia",backupAchievementsToGoogle],["Postęp fabularny",backupStoryToGoogle],["Biblioteka",backupLibraryToGoogle],["Ustawienia",backupSettingsToGoogle],["Zdjęcia i nagrania",backupMediaToGoogle],["Pamiątki",backupSouvenirsToGoogle]
+    ] as const;
+    for (const [category,task] of tasks) {
       if (paused() || signal.aborted) return;
-      try { await task(c,signal); } catch { if (paused() || signal.aborted) return; failed = true; }
+      try {
+        await task(c,signal);
+        if (!paused() && !signal.aborted && identity) await clearCloudIssue(identity+":global",category);
+      } catch(error) {
+        if (paused() || signal.aborted) return;
+        failed = true;
+        // Achievement failures are already attributed to their specific game.
+        if (identity && category !== "Osiągnięcia") await reportCloudIssue(identity+":global",category,error,"Google Drive").catch(()=>{});
+      }
     }
     metadataFailures = failed ? metadataFailures + 1 : 0;
     metadataDue = Date.now() + (failed ? retryDelay(metadataFailures) : 15 * 60_000);
@@ -1053,6 +1099,27 @@ ipcMain.handle("krysta:cloud-auto", async (_e, enabled: unknown) => {
   return result;
 });
 ipcMain.handle("krysta:cloud-auto-status", (_e,shop:GameShop,id:string) => autoResults.get(levelKeys.game(shop,id)) ?? null);
+ipcMain.handle("krysta:cloud-warning-status", async (_e,shop:GameShop,id:string) => {
+  const c = await config();
+  if (c.provider !== "google") return {provider:c.provider,enabled:false,achievementVerified:false,issues:[] as CloudIssue[]};
+  if (!c.autoBackup) return {provider:c.provider,enabled:false,achievementVerified:false,issues:[] as CloudIssue[]};
+  let identity:string;
+  try { identity = await directCloudIdentity("google"); }
+  catch { return {provider:"google",enabled:true,achievementVerified:false,issues:[{category:"Konto Google Drive",reason:"account",at:new Date().toISOString()}]}; }
+  const key = levelKeys.game(shop,id);
+  const issues:CloudIssue[] = [];
+  for (const category of ["Zapisy gry","Osiągnięcia"]) {
+    const issue = await cloudIssues.get(identity+":"+key+":"+category).catch(()=>undefined);
+    if (issue) issues.push(issue);
+  }
+  for (const category of ["Postęp fabularny","Biblioteka","Ustawienia","Zdjęcia i nagrania","Pamiątki"]) {
+    const issue = await cloudIssues.get(identity+":global:"+category).catch(()=>undefined);
+    if (issue) issues.push(issue);
+  }
+  const unlocked = (AchievementMemoryStore.get(shop,id)?.unlockedAchievements ?? []).filter(a=>typeof a.name==="string" && Number.isFinite(a.unlockTime) && a.unlockTime>0).map(a=>({name:a.name,unlockTime:a.unlockTime,hardcoreUnlockTime:a.hardcoreUnlockTime}));
+  const stored = await achievementBackupState.get("game-achievement-v2:"+identity+":"+digest(shop+":"+id)).catch(()=>undefined);
+  return {provider:"google",enabled:true,achievementVerified:!!unlocked.length && stored===digest(JSON.stringify(unlocked)),issues};
+});
 onTrackedGamesRunningChange(() => {
   const now = new Set(gamesPlaytime.keys());
   if (now.size) backgroundController?.abort();

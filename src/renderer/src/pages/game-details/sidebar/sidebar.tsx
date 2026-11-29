@@ -150,8 +150,27 @@ export function Sidebar() {
   );
 
   const { showHydraCloudModal } = useSubscription();
+  const [cloudWarning,setCloudWarning] = useState<Awaited<ReturnType<typeof window.electron.krystaCloudWarningStatus>> | null>(null);
+  useEffect(()=>{
+    let active=true;
+    let busy=false;
+    setCloudWarning(null);
+    const refresh=async()=>{
+      if (!objectId || busy) return;
+      busy=true;
+      try {
+        const state=await window.electron.krystaCloudWarningStatus(shop,objectId);
+        if (active) setCloudWarning(state);
+      } catch { if (active) setCloudWarning(null); }
+      finally { busy=false; }
+    };
+    void refresh();
+    const timer=setInterval(()=>void refresh(),30000);
+    return ()=>{active=false;clearInterval(timer);};
+  },[shop,objectId]);
   const { isFeatureEnabled, Feature } = useFeature();
-  const { t } = useTranslation("game_details");
+  const { t,i18n } = useTranslation("game_details");
+  const pl = i18n.language.startsWith("pl");
   const { formatDateTime } = useDate();
   const { numberFormatter } = useFormat();
   const { isEnabled: isGlobalLeaderboardsEnabled } =
@@ -293,7 +312,7 @@ export function Sidebar() {
           <ul className="list">
             <RetroAchievementsConnectBanner />
 
-            {!hasActiveSubscription && achievementsCount > 0 && (
+            {!hasActiveSubscription && achievementsCount > 0 && cloudWarning !== null && cloudWarning.provider !== "google" && (
               <button
                 type="button"
                 className="subscription-required-button"
@@ -304,6 +323,12 @@ export function Sidebar() {
               </button>
             )}
 
+            {cloudWarning?.provider === "google" && cloudWarning.enabled && cloudWarning.issues.length > 0 && (
+              <div role="alert" className="subscription-required-button" style={{display:"flex",flexDirection:"column",alignItems:"flex-start",gap:6}}>
+                <span><AlertIcon size={14} /> Google Drive</span>
+                {cloudWarning.issues.map(issue=><span key={issue.category}>{pl ? issue.category : ({ "Zapisy gry":"Game saves","Osiągnięcia":"Achievements","Konto Google Drive":"Google Drive account","Postęp fabularny":"Story progress","Biblioteka":"Library","Ustawienia":"Settings","Zdjęcia i nagrania":"Screenshots and recordings","Pamiątki":"Souvenirs" } as Record<string,string>)[issue.category] ?? issue.category}: {pl ? ({conflict:"Konflikt zapisów",integrity:"Kopia uszkodzona",account:"Sprawdź połączenie konta",permission:"Brak uprawnień",storage:"Brak miejsca",connection:"Problem z połączeniem",failed:"Synchronizacja nieudana"} as Record<string,string>)[issue.reason] ?? "Błąd" : ({conflict:"Save conflict",integrity:"Incomplete backup",account:"Check account connection",permission:"Permission denied",storage:"Storage full",connection:"Connection issue",failed:"Sync failed"} as Record<string,string>)[issue.reason] ?? "Error"}</span>)}
+              </div>
+            )}
             {(achievements ?? []).slice(0, 4).map((achievement) => {
               const concealed = isAchievementConcealed(
                 achievement,
