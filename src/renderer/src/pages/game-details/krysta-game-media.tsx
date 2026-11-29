@@ -82,11 +82,19 @@ export function KrystaGameMedia({game}:{game:ScreenshotsGame;catalogueGame:Scree
   const tiles = useMemo<Tile[]>(()=>{
     const paths=new Set<string>();
     const ids=new Set<string>();
-    const clientIds=new Set(mine.localScreenshots.map(shot=>shot.clientId));
+    const clientIds=new Set<string>();
+    const fingerprints=new Set<string>();
+    const photoKey=(file:string)=>data?.photoFingerprints?.[file];
+    const rememberPhoto=(file:string)=>{ const hash=photoKey(file); if(hash)fingerprints.add(hash); };
+    const isDuplicatePhoto=(file:string)=>{ const hash=photoKey(file); return !!hash&&fingerprints.has(hash); };
     const pathKey=(value:string)=>value.replace(/\\/g,"/").replace(/\/+/g,"/").toLowerCase();
     const publishedIds=new Set(entries.flatMap(entry=>entry.kind==="uploaded"?[entry.screenshot.id]:[]));
     for(const screenshot of mine.localScreenshots) {
-      if(screenshot.screenshotId&&publishedIds.has(screenshot.screenshotId))paths.add(pathKey(screenshot.path));
+      if(screenshot.screenshotId&&publishedIds.has(screenshot.screenshotId)){
+        paths.add(pathKey(screenshot.path));
+        clientIds.add(screenshot.clientId);
+        rememberPhoto(screenshot.path);
+      }
     }
     const result:Tile[]=[];
     for(const entry of entries){
@@ -95,15 +103,18 @@ export function KrystaGameMedia({game}:{game:ScreenshotsGame;catalogueGame:Scree
       ids.add(id);
       if(entry.kind==="local"){
         const path=pathKey(entry.screenshot.path);
-        if(paths.has(path))continue;
+        if(paths.has(path)||isDuplicatePhoto(entry.screenshot.path))continue;
         paths.add(path);
+        clientIds.add(entry.screenshot.clientId);
+        rememberPhoto(entry.screenshot.path);
       }
       result.push({kind:"screenshot",id:getMyScreenshotsEntryKey(entry),time:entry.time,entry});
     }
     for(const item of souvenirs){
       const path=pathKey(item.path);
       const clientId=item.id.replace(/^(?:private|pending):/,"");
-      if(paths.has(path)||clientIds.has(clientId)||ids.has("achievement:"+item.id))continue;
+      if(paths.has(path)||clientIds.has(clientId)||ids.has("achievement:"+item.id)||isDuplicatePhoto(item.path))continue;
+      rememberPhoto(item.path);
       ids.add("achievement:"+item.id);
       paths.add(path);
       result.push({kind:"achievement",id:"achievement:"+item.id,time:item.capturedAt,item});
