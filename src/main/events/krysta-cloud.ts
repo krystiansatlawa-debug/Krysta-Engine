@@ -262,32 +262,42 @@ async function discover(shop: GameShop, id: string, signal?: AbortSignal) {
     const { discovery } = await discoverEmulatorSaveFiles(game,environment.environmentId);
     return verify(discovery.files.filter(file=>file.confidence==="exact").map(file=>file.absolutePath),true);
   }
+  let manifestKey: string | undefined;
   const native = await (async () => {
-    const { rules } = await NativeAddon.getSaveRulesForGame({
+    const result = await NativeAddon.getSaveRulesForGame({
       shop, objectId: id, title: game.title, remoteId: game.remoteId ?? undefined,
       userDataPath: SystemPath.getPath("userData"),
       recompilationRules: getRecompilationSaveRules(context.pathContext, game.executablePath)
     });
-    signal?.throwIfAborted();
-    const exactRules = rules.filter(({ tags }) => tags.includes("save"));
-    const untaggedRules = rules.filter(({ tags }) => !tags.includes("save") && !tags.includes("config"));
-    const exact = exactRules.length ? await NativeAddon.scanLocalSaveRuleFiles(context.pathContext, exactRules) : [];
-    const additional = untaggedRules.length ? await NativeAddon.scanLocalSaveRuleFiles(context.pathContext, untaggedRules).catch(error => {
+    manifestKey = result.manifestKey ?? undefined;
+    const scan = async (rules: typeof result.rules, precise: boolean) => {
+      if (!rules.length) return [];
       signal?.throwIfAborted();
-      console.warn("[Krysta Cloud] Additional manifest scan unavailable", error);
-      return [];
-    }) : [];
-    return [...exact, ...additional.filter(file => isKrystaSaveCandidate(file, false))];
+      try {
+        return await verify(await NativeAddon.scanLocalSaveRuleFiles(context.pathContext, rules), precise);
+      } catch (error) {
+        signal?.throwIfAborted();
+        console.warn("[Krysta Cloud] Manifest scan unavailable", error);
+        return [];
+      }
+    };
+    // Preserve precise results if the secondary scan fails.
+    const exact = await scan(result.rules.filter(({ tags }) => tags.includes("save")), true);
+    const additional = await scan(result.rules.filter(({ tags }) => !tags.includes("save") && !tags.includes("config")), false);
+    return [...new Set([...exact, ...additional])];
   })().catch(error=>{signal?.throwIfAborted();console.warn("[Krysta Cloud] Save rule scan unavailable",error);return [];});
-  const preciseFiles = await verify(native,true);
-  if (preciseFiles.length) return preciseFiles;
-  // Only fall back to a manifest result matching the actual game ID or exact
-  // title. Never assume that an unrelated single returned entry belongs to it.
-  for (const identity of new Set([game.title,game.remoteId,id].filter((value): value is string => typeof value === "string" && value.length > 0))) {
+  if (native.length) return native;
+  // Use the canonical manifest title first: the launcher title or ID may not
+  // be the key understood by the standalone Ludusavi database.
+  const identities = [...new Set([manifestKey, game.title, game.remoteId, id].filter((value): value is string => typeof value === "string" && value.length > 0))];
+  const deadline = AbortSignal.timeout(15000);
+  const previewSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  for (const identity of identities) {
     signal?.throwIfAborted();
-    const data = await Ludusavi.getBackupPreview(shop,identity,context.pathContext.winePrefixPath,signal)
+    if (deadline.aborted) break;
+    const data = await Ludusavi.getBackupPreview(shop,identity,context.pathContext.winePrefixPath,previewSignal)
       .catch(()=>{signal?.throwIfAborted();return null;});
-    const files = await verify(selectLudusaviSaveFiles(data,[identity,game.title,id]),false);
+    const files = await verify(selectLudusaviSaveFiles(data,identities),false);
     if (files.length) return files;
   }
   return [];
