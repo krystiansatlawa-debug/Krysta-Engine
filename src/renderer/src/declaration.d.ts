@@ -283,6 +283,8 @@ declare global {
       clips: {
         id: string;
         game: string;
+        shop?: string;
+        objectId?: string;
         achievement: string;
         createdAt: string;
         duration: number;
