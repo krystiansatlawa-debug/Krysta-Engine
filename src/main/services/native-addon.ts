@@ -838,8 +838,9 @@ export class NativeAddon {
     rules: CloudSaveRule[]
   ): Promise<string[]> {
     const addon = this.load();
-    if (!rules.length || !addon.resolveSaveRules || !addon.scanResolvedSaveRules)
-      return [];
+    if (!rules.length) return [];
+    if (!addon.resolveSaveRules || !addon.scanResolvedSaveRules)
+      throw new Error("Hydra native save scanner is unavailable; rebuild the native addon");
     const paths = addon.resolveSaveRules({ ...context, rules });
     const scanned = await addon.scanResolvedSaveRules(paths);
     return scanned.flatMap((rule) =>
