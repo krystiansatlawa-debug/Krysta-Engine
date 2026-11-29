@@ -1,5 +1,5 @@
 name: Krysta Release
-# Publish the combined Krysta Cloud, game media and UI update after Windows verification.
+# Publish Krysta 1.0.39 only after Windows tests and packaging succeed.
 on:
   workflow_dispatch:
   push:
@@ -11,7 +11,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: krysta-release-1-0-38
+  group: krysta-release-1-0-39
   cancel-in-progress: true
 
 jobs:
@@ -28,7 +28,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install dependencies
         run: yarn --frozen-lockfile
-      - name: Type-check Krysta 1.0.38 Windows release
+      - name: Type-check Krysta 1.0.39 Windows release
         run: yarn typecheck
       - name: Run Windows release regressions
         run: >
@@ -102,8 +102,8 @@ jobs:
           $base = (Get-Content package.json -Raw | ConvertFrom-Json).version
           if ($base -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid Hydra base package version' }
           "MAIN_VITE_KRYSTA_HYDRA_BASE=$base" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      - name: Set Krysta 1.0.38 version
-        run: npm version 1.0.38 --no-git-tag-version --ignore-scripts
+      - name: Set Krysta 1.0.39 version
+        run: npm version 1.0.39 --no-git-tag-version --ignore-scripts
       - name: Check optional desktop Google OAuth configuration
         shell: pwsh
         env:
@@ -127,24 +127,24 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: Krysta-1.0.38-windows
+          name: Krysta-1.0.39-windows
           path: dist/*.exe
           if-no-files-found: error
           retention-days: 1
 
       # Publish only after the regression tests and both Windows packages succeed.
-      - name: Publish Krysta 1.0.38 release
+      - name: Publish Krysta 1.0.39 release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = 'v1.0.38'
-          $files = @('dist/krysta-launcher-1.0.38-setup.exe', 'dist/krysta-launcher-1.0.38-portable.exe')
+          $tag = 'v1.0.39'
+          $files = @('dist/krysta-launcher-1.0.39-setup.exe', 'dist/krysta-launcher-1.0.39-portable.exe')
           foreach ($file in $files) { if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing release installer: $file" } }
           gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null
           if ($LASTEXITCODE -eq 0) { throw 'Release already exists; refusing to overwrite' }
           $hashes = $files | ForEach-Object { $h = Get-FileHash -LiteralPath $_ -Algorithm SHA256; "$($h.Hash.ToLowerInvariant())  $(Split-Path $_ -Leaf)" }
-          $hashes | Set-Content -LiteralPath 'dist/krysta-launcher-1.0.38-sha256.txt' -Encoding ascii
-          $files += 'dist/krysta-launcher-1.0.38-sha256.txt'
-          gh release create $tag @files --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'Krysta Launcher 1.0.38 - Chmura i multimedia' --latest --notes 'Nowe foldery Google Drive dla gier, automatyczna i selektywna synchronizacja, status chmury i ostrzezenia. Kopie grafik, miniaturek, oryginalow i przycietych obrazow. Nagrywanie sprzetowe H.264, HEVC, AV1, opcje 4K/120 FPS, mikrofon i bufor powtorki Alt+F10, F9. Usunieto limity rozmiaru kopii zdjec i nagran narzucane przez Kryste. Pamiatki z osiagniec bez wymaganej subskrypcji Hydra Cloud. Przebudowano strone gry, usunieto postep fabularny oraz dziennik gry, dodano przycisk Pobieranie z opcjami pobierania i pokazania plikow. Ranking pozostaje bez zmian.'
+          $hashes | Set-Content -LiteralPath 'dist/krysta-launcher-1.0.39-sha256.txt' -Encoding ascii
+          $files += 'dist/krysta-launcher-1.0.39-sha256.txt'
+          gh release create $tag @files --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'Krysta Launcher 1.0.39 - Synchronizacja i zapisy gier' --latest --notes 'Usprawniono automatyczna synchronizacje Google Drive: pierwsza kolejka zapisow istniejacych gier, wznawianie i ponawianie kopii, zachowanie ustawien oraz ograniczenie pracy podczas grania. Dokladniejsze wykrywanie zapisow na podstawie regul gry, filtrowanie cache i logow oraz obsluga emulatorow. Reczny folder zapisow dla kazdej gry, lokalny podglad plikow i powrot do automatycznego wykrywania. Jedna kompaktowa galeria zdjec i nagran od najnowszych, eliminacja duplikatow. Nowe okno po kliknieciu ikony chmury, przejrzysty panel synchronizacji, zwijane ustawienia i historia kopii. Konflikty zapisow nadal wymagaja bezpiecznego wyboru wersji.'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
