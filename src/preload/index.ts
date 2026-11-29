@@ -1483,6 +1483,10 @@ contextBridge.exposeInMainWorld("electron", {
     ipcRenderer.invoke("openGameInstaller", shop, objectId),
   hasGameInstaller: (shop: GameShop, objectId: string) =>
     ipcRenderer.invoke("hasGameInstaller", shop, objectId),
+  krystaDownloadFolder: (shop: GameShop, objectId: string): Promise<{path:string;kind:"game"|"download-root"|"default";available:boolean}|null> =>
+    ipcRenderer.invoke("krysta:get-download-folder",shop,objectId),
+  krystaOpenDownloadFolder: (shop: GameShop, objectId: string): Promise<void> =>
+    ipcRenderer.invoke("krysta:open-download-folder",shop,objectId),
   hasDownloadFolder: (shop: GameShop, objectId: string) =>
     ipcRenderer.invoke("hasDownloadFolder", shop, objectId),
   getExecutablePickerPath: (shop: GameShop, objectId: string) =>

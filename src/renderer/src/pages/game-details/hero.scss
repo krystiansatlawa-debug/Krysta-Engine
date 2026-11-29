@@ -500,3 +500,10 @@ $hero-height: clamp(360px, 46vh, 470px);
     clip-path: inset(0 0 0 0);
   }
 }
+
+.game-details__download-folder-button { white-space: nowrap; }
+.game-details__download-folder-button:disabled { opacity: .55; cursor: not-allowed; }
+.game-details__download-folder-error { max-width: 240px; font-size: 12px; color: #ffc78b; background: rgba(0,0,0,.8); border-radius: 6px; padding: 6px 8px; }
+.game-details__download-folder { position: relative; display: flex; align-items: center; }
+.game-details__download-folder-error { position: absolute; right: 0; top: calc(100% + 6px); width: max-content; z-index: 2; }
+@media (max-width: 900px) { .game-details__download-folder-button span { display: none; } .game-details__download-folder-button { padding: 0 10px; } }

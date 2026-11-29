@@ -26,6 +26,7 @@ import { useUserReviewStatus } from "./use-user-review-status";
 import { GameLogo } from "./game-logo";
 import { CloudSaveWidget } from "./cloud-save-v2";
 import { KrystaCloudIndicator } from "./krysta-cloud-indicator";
+import { KrystaDownloadFolder } from "./krysta-download-folder";
 import { getCloudSaveVisibility } from "./cloud-save-visibility";
 import { SimilarGames } from "./similar-games/similar-games";
 
@@ -514,6 +515,7 @@ export function GameDetailsContent() {
                   </button>
                 )}
 
+                {game && <KrystaDownloadFolder key={`${game.shop}:${game.objectId}`} shop={game.shop} objectId={game.objectId} />}
                 {game && <KrystaCloudIndicator shop={game.shop} objectId={game.objectId} onOpen={()=>setDetailTab("cloud")} native={<> 
                 {cloudSaveVisibility?.hero === "legacy" && (
                   <button
