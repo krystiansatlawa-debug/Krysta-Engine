@@ -61,7 +61,7 @@ export class Ludusavi {
 
   public static async backupGame(
     _shop: GameShop,
-    objectId: string,
+    objectId: string | string[],
     backupPath?: string | null,
     winePrefix?: string | null,
     preview?: boolean,
@@ -73,7 +73,7 @@ export class Ludusavi {
         this.configPath,
         "--try-manifest-update",
         "backup",
-        objectId,
+        ...(Array.isArray(objectId) ? objectId : [objectId]),
         "--api",
         "--force",
         "--no-cloud-sync",
@@ -100,6 +100,12 @@ export class Ludusavi {
         }
       );
     });
+  }
+
+  public static async getAlternateSavePreview(shop: GameShop, titles: string[], signal?: AbortSignal) {
+    await this.getConfig();
+    await this.copyBinaryToUserData();
+    return this.backupGame(shop, titles, null, null, true, signal);
   }
 
   public static async findTitle(shop: GameShop, title: string, id: string, signal?: AbortSignal): Promise<string | null> {
