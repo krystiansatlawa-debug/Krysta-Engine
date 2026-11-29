@@ -192,11 +192,56 @@ async function safeDirectory(root: string, dir: string) {
     throw Error("Unsafe cloud directory");
   return actual;
 }
+const customSaveFolders = db.sublevel<string,string>("krysta-custom-save-folders-v1",{valueEncoding:"json"});
+async function validateCustomSaveFolder(folder:string) {
+  if (!path.isAbsolute(folder)) throw Error("KRYSTA_UNSAFE_SAVE_FOLDER");
+  const actual=await fs.realpath(folder);
+  const info=await fs.lstat(actual);
+  if(!info.isDirectory() || comparablePath(actual)!==comparablePath(folder)) throw Error("KRYSTA_UNSAFE_SAVE_FOLDER");
+  const protectedRoots=[path.parse(actual).root,app.getPath("home"),app.getPath("documents"),app.getPath("appData"),app.getPath("userData"),app.getPath("desktop"),app.getPath("downloads"),process.env.SystemRoot,process.env.ProgramFiles,process.env["ProgramFiles(x86)"],process.env.LOCALAPPDATA,process.env.ProgramData].filter((p):p is string=>!!p);
+  for(const root of protectedRoots) {
+    const resolved=await fs.realpath(root).catch(()=>path.resolve(root));
+    // Never allow whole user profiles, drives, app-data folders, or Krysta's own data.
+    if(within(resolved,actual)&&comparablePath(actual)===comparablePath(resolved) || within(actual,resolved)) throw Error("KRYSTA_UNSAFE_SAVE_FOLDER");
+  }
+  if(within(await fs.realpath(app.getPath("userData")).catch(()=>app.getPath("userData")),actual)) throw Error("KRYSTA_UNSAFE_SAVE_FOLDER");
+  if(process.env.SystemRoot && within(process.env.SystemRoot,actual)) throw Error("KRYSTA_UNSAFE_SAVE_FOLDER");
+  return actual;
+}
+async function scanCustomSaveFolder(folder:string,signal?:AbortSignal) {
+  const root=await validateCustomSaveFolder(folder);
+  const files:string[]=[];
+  let visited=0;
+  const walk=async(dir:string,depth:number):Promise<void>=>{
+    signal?.throwIfAborted();
+    if(depth>12)throw Error("KRYSTA_SAVE_FOLDER_TOO_BROAD");
+    if(comparablePath(await fs.realpath(dir))!==comparablePath(dir))return;
+    for(const entry of await fs.readdir(dir,{withFileTypes:true})){
+      signal?.throwIfAborted();
+      if(++visited>10000)throw Error("KRYSTA_SAVE_FOLDER_TOO_BROAD");
+      if(entry.isSymbolicLink())continue;
+      const file=path.join(dir,entry.name);
+      if(entry.isDirectory()) {
+        if(!isKrystaSaveCandidate(path.join(file,"slot.sav"),true))continue;
+        await walk(file,depth+1);
+      } else if(entry.isFile()&&isKrystaSaveCandidate(file,true)) {
+        if(comparablePath(await fs.realpath(file))!==comparablePath(file))continue;
+        files.push(file);
+        if(files.length>5000)throw Error("KRYSTA_SAVE_FOLDER_TOO_BROAD");
+      }
+    }
+  };
+  await walk(root,0);
+  return files.sort();
+}
 async function discover(shop: GameShop, id: string, signal?: AbortSignal) {
   signal?.throwIfAborted();
   const context = await getCloudSavePathContext(id, shop);
   const game = context.game;
   if (!game || game.isDeleted) return [];
+  const custom=await customSaveFolders.get(levelKeys.game(shop,id));
+  // An explicit location is authoritative; never silently fall back to another folder.
+  if(custom)return scanCustomSaveFolder(custom,signal);
   const verify = async (paths: string[], precise: boolean) => {
     if (paths.length > 5000) throw Error("Too many detected save files");
     const files = new Map<string,string>();
@@ -246,6 +291,52 @@ function confirmSaveSync(key:string,identity:string,version:string) {
   confirmedSaveSync.set(key,{identity,version,at:new Date().toISOString()});
 }
 const locks = new Set<string>();
+async function saveFolderGameKey(shop:GameShop,id:string) {
+  if(typeof shop!=="string"||typeof id!=="string"||!id||id.length>200)throw Error("Invalid game");
+  const key=levelKeys.game(shop,id);
+  const game=await gamesSublevel.get(key);
+  if(!game||game.isDeleted)throw Error("Game not in library");
+  return key;
+}
+ipcMain.handle("krysta:save-folder-status",async(_e,shop:GameShop,id:string)=>{
+  const key=await saveFolderGameKey(shop,id);
+  return {folder:await customSaveFolders.get(key)??null};
+});
+ipcMain.handle("krysta:save-folder-scan",async(_e,shop:GameShop,id:string)=>{
+  const key=await saveFolderGameKey(shop,id);
+  if(hasTrackedGamesRunning())throw Error("Close the game before scanning saves");
+  return locked(key,async()=>{
+    const folder=await customSaveFolders.get(key)??null;
+    const files=await discover(shop,id);
+    return {folder,count:files.length,files:files.slice(0,100)};
+  });
+});
+ipcMain.handle("krysta:save-folder-change",async(_e,shop:GameShop,id:string,action:unknown)=>{
+  if(action!=="choose"&&action!=="reset")throw Error("Invalid save folder action");
+  const key=await saveFolderGameKey(shop,id);
+  if(hasTrackedGamesRunning())throw Error("Close the game before changing save folder");
+  return locked(key,async()=>{
+    const previous=await customSaveFolders.get(key)??null;
+    if(action==="choose"){
+      const choice=await dialog.showOpenDialog({title:"Wybierz folder zapisów tej gry / Select this game's save folder",properties:["openDirectory"],...(previous?{defaultPath:previous}:{})});
+      if(choice.canceled||!choice.filePaths[0])return {folder:previous};
+      const folder=await validateCustomSaveFolder(choice.filePaths[0]);
+      const files=await scanCustomSaveFolder(folder);
+      const answer=await dialog.showMessageBox({type:"question",buttons:["Anuluj / Cancel","Użyj folderu / Use folder"],defaultId:0,cancelId:0,message:"Ustawić lokalizację zapisów tej gry?",detail:folder+"\n\nWykryte pliki / Detected files: "+files.length+"\n"+files.slice(0,8).map(f=>path.relative(folder,f)).join("\n")+"\n\nWybierz wyłącznie folder zapisów gry. Pliki mogą być kopiowane do wybranej chmury."});
+      if(answer.response!==1)return {folder:previous};
+      if(hasTrackedGamesRunning())throw Error("Close the game before changing save folder");
+      await customSaveFolders.put(key,folder);
+    } else {
+      await customSaveFolders.del(key);
+    }
+    confirmedSaveSync.delete(key);
+    initialScanScope=undefined;
+    syncSelectionChanged();
+    // Recheck just this game when the private cloud is enabled.
+    await enqueueExitedGames([key]).catch(()=>{});
+    return {folder:await customSaveFolders.get(key)??null};
+  });
+});
 async function locked<T>(key: string, fn: () => Promise<T>) {
   if (locks.has(key)) throw Error("Backup operation already running");
   locks.add(key);
