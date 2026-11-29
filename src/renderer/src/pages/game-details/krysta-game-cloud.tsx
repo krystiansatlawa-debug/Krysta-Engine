@@ -1,6 +1,10 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@renderer/components";
+import type { GameShop, LocalScreenshot } from "@types";
+import { toLocalScreenshotUrl } from "@shared";
+import { GalleryLightbox } from "./gallery-slider/gallery-lightbox";
+import type { GalleryMediaItem } from "./gallery-slider/gallery-slider";
 
 type Entry = { id: string; createdAt: string; files: number; fileDetails?: { name: string; size?: number }[]; kind?: string; deviceId?: string; location?: "local" | "cloud" | "both" };
 function cloudDiagnostic(error:string):string {
@@ -23,9 +27,11 @@ function cloudDiagnostic(error:string):string {
 export function KrystaGameCloud({
   shop,
   objectId,
+  title,
 }: {
   shop: string;
   objectId: string;
+  title: string;
 }) {
   const { i18n } = useTranslation();
   const pl = i18n.language.startsWith("pl");
@@ -380,6 +386,75 @@ export function KrystaGameCloud({
           <details><summary>{pl ? "Szczegóły techniczne" : "Technical details"}</summary><p>{error.replace(/(Bearer\s+)[^\s]+/gi,"$1[ukryto]").replace(/((?:access_token|refresh_token|client_secret|password)[=:]\s*)[^\s&,]+/gi,"$1[ukryto]")}</p></details>
         </div>
       )}
+      <GameCloudMedia shop={shop as GameShop} objectId={objectId} title={title} />
+    </section>
+  );
+}
+
+type Recording = Awaited<ReturnType<typeof window.electron.krystaRecordingsState>>["clips"][number];
+
+function GameCloudMedia({ shop, objectId, title }: { shop: GameShop; objectId: string; title: string }) {
+  const { i18n } = useTranslation();
+  const pl = i18n.language.startsWith("pl");
+  const [shots, setShots] = useState<LocalScreenshot[]>([]);
+  const [clips, setClips] = useState<Recording[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [refresh, setRefresh] = useState(0);
+  const [selected, setSelected] = useState<string | null>(null);
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError("");
+    void Promise.allSettled([
+      window.electron.getLocalScreenshotsForGame(shop, objectId),
+      window.electron.krystaRecordingsState(),
+    ]).then(([images, recordings]) => {
+      if (!active) return;
+      setShots(images.status === "fulfilled" ? images.value : []);
+      setClips(recordings.status === "fulfilled" ? recordings.value.clips.filter(c =>
+        c.shop && c.objectId ? c.shop === shop && c.objectId === objectId :
+          c.game === title.slice(0, 300)
+      ) : []);
+      if (images.status === "rejected" || recordings.status === "rejected")
+        setError(pl ? "Nie udało się wczytać części galerii." : "Some media could not be loaded.");
+      setLoading(false);
+    });
+    return () => { active = false; };
+  }, [shop, objectId, title, refresh, pl]);
+  const media: GalleryMediaItem[] = shots.map(s => ({
+    id: s.clientId, type: "image", src: toLocalScreenshotUrl(s.path),
+    thumbnail: toLocalScreenshotUrl(s.previewPath ?? s.path), alt: title,
+  }));
+  const index = media.findIndex(m => m.id === selected);
+  const openClip = async (id: string) => {
+    try { await window.electron.krystaRecordingOpen(id); }
+    catch { setError(pl ? "Nie można otworzyć nagrania." : "Unable to open recording."); }
+  };
+  return (
+    <section style={{display:"flex", flexDirection:"column", gap:12}}>
+      <h3>{pl ? "Nagrania i zrzuty ekranu" : "Recordings and screenshots"}</h3>
+      <p>{pl ? "Pliki lokalne tej gry. Obecność w chmurze nie została zweryfikowana." : "Local files for this game. Cloud availability has not been verified."}</p>
+      <Button theme="outline" disabled={loading} onClick={() => setRefresh(n => n + 1)}>{pl ? "Odśwież galerię" : "Refresh gallery"}</Button>
+      {loading && <p role="status">{pl ? "Ładowanie galerii…" : "Loading gallery…"}</p>}
+      {error && <p role="alert">{error}</p>}
+      <h4>{pl ? "Zrzuty ekranu" : "Screenshots"} ({shots.length})</h4>
+      <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill, minmax(160px, 1fr))",gap:12}}>
+        {shots.map(s => <button type="button" key={s.clientId} onClick={() => setSelected(s.clientId)} style={{cursor:"pointer",textAlign:"left"}}>
+          <img src={toLocalScreenshotUrl(s.previewPath ?? s.path)} alt={title} loading="lazy" style={{width:"100%",aspectRatio:"16/9",objectFit:"cover"}} />
+          <span>{new Date(s.capturedAt).toLocaleString(i18n.language)}</span>
+        </button>)}
+      </div>
+      <h4>{pl ? "Nagrania" : "Recordings"} ({clips.length})</h4>
+      <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill, minmax(160px, 1fr))",gap:12}}>
+        {clips.map(c => <button type="button" key={c.id} onClick={() => void openClip(c.id)} style={{cursor:"pointer",textAlign:"left"}}>
+          {c.thumbnail && <img src={c.thumbnail} alt={title} loading="lazy" style={{width:"100%",aspectRatio:"16/9",objectFit:"cover"}} />}
+          <span>{pl ? "Odtwórz" : "Play"} · {Math.round(c.duration)} s · {(c.size / 1024 ** 2).toFixed(1)} MB</span>
+          <p>{new Date(c.createdAt).toLocaleString(i18n.language)}</p>
+          {(!c.shop || !c.objectId) && <small>{pl ? "Starsze nagranie — dopasowane po nazwie gry" : "Legacy recording — matched by game title"}</small>}
+        </button>)}
+      </div>
+      {index >= 0 && <GalleryLightbox visible items={media} index={index} onClose={() => setSelected(null)} onNavigate={i => setSelected(media[i]?.id ?? null)} showFilmstrip={false} trapFocus />}
     </section>
   );
 }
