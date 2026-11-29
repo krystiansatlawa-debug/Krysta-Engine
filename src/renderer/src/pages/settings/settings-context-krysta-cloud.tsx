@@ -44,7 +44,8 @@ export function SettingsContextKrystaCloud() {
   }, []);
   const accountAction = async (
     fn: () => Promise<boolean>,
-    successLabel?: string
+    successLabel?: string,
+    offerAutomaticGoogleBackup = false
   ) => {
     setBusy(true);
     setAccountError("");
@@ -52,6 +53,14 @@ export function SettingsContextKrystaCloud() {
     try {
       const success = await fn();
       setAccounts(await window.electron.krystaCloudAccountStatus());
+      if (success && offerAutomaticGoogleBackup) {
+        const current = await window.electron.krystaCloudConfig();
+        // The main process asks for explicit one-time backup consent; never
+        // enable an upload silently just because an account was connected.
+        setCfg(current.provider === "google" && !current.autoBackup
+          ? await window.electron.krystaCloudAuto(true)
+          : current);
+      }
       if (success && successLabel) setAccountNotice(successLabel);
     } catch (e) {
       setAccountError(String(e));
@@ -228,7 +237,7 @@ export function SettingsContextKrystaCloud() {
             <p>
               {pl
                 ? "Kopia jest tworzona 15 sekund po wykryciu zakończenia gry. Krysta przesyła kopię bezpośrednio przy połączonym koncie. Przywracanie wymaga zgodnych, wykrytych ścieżek zapisów."
-                : "A backup is created 15 seconds after a tracked game ends. Krysta uploads directly for connected accounts. Restoring requires matching detected save paths."}
+                : "Automatic backups run while no game is running. Google Drive also queues an initial check of installed or previously played games. Restoring requires matching detected save paths."}
             </p>
           </>
         )}
@@ -271,7 +280,9 @@ export function SettingsContextKrystaCloud() {
                     void accountAction(() =>
                       accounts?.google
                         ? window.electron.krystaCloudAccountDisconnect("google")
-                        : window.electron.krystaCloudGoogleConnect()
+                        : window.electron.krystaCloudGoogleConnect(),
+                      undefined,
+                      !accounts?.google
                     )
                   }
                 >
@@ -314,7 +325,9 @@ export function SettingsContextKrystaCloud() {
                         disabled={busy || !accounts}
                         onClick={() =>
                           void accountAction(() =>
-                            window.electron.krystaCloudGoogleConnectJson()
+                            window.electron.krystaCloudGoogleConnectJson(),
+                            undefined,
+                            true
                           )
                         }
                       >
