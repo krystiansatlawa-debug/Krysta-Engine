@@ -2,6 +2,8 @@ import { useContext, useEffect, useState } from "react";
 import { gameDetailsContext } from "@renderer/context";
 import { useTranslation } from "react-i18next";
 import { Button } from "@renderer/components";
+import { CloudSaveStatusIcon } from "./cloud-save-v2/cloud-save-status-icon";
+import "./krysta-game-cloud.scss";
 
 type Entry = { id: string; createdAt: string; files: number; kind?: string; deviceId?: string; location?: "local" | "cloud" | "both" };
 function cloudDiagnostic(error:string):string {
@@ -32,9 +34,26 @@ export function KrystaGameCloud({
   const pl = i18n.language.startsWith("pl");
   const {shopDetails}=useContext(gameDetailsContext);
   const steamCloud=shop==="steam" && !!shopDetails?.categories?.some(category=>category.id===23);
-  const [cfg, setCfg] = useState<{ provider: string; folder?: string } | null>(
+  const [cfg, setCfg] = useState<Awaited<ReturnType<typeof window.electron.krystaCloudConfig>> | null>(
     null
   );
+  const [cloudStatus,setCloudStatus]=useState<Awaited<ReturnType<typeof window.electron.krystaCloudIndicator>>|null>(null);
+  const [historyExpanded,setHistoryExpanded]=useState(false);
+  useEffect(()=>{
+    let active=true,running=false;
+    setCloudStatus(null);setHistoryExpanded(false);
+    const refresh=async()=>{
+      if(!active||running||document.hidden)return;
+      running=true;
+      try{const value=await window.electron.krystaCloudIndicator(shop,objectId);if(active)setCloudStatus(value);}
+      catch{if(active)setCloudStatus(null);}
+      finally{running=false;}
+    };
+    void refresh();
+    const timer=setInterval(()=>void refresh(),5000);
+    document.addEventListener("visibilitychange",refresh);
+    return()=>{active=false;clearInterval(timer);document.removeEventListener("visibilitychange",refresh);};
+  },[shop,objectId]);
   const [selection,setSelection]=useState<Awaited<ReturnType<typeof window.electron.krystaCloudSelection>> | null>(null);
   const [artworkStatus,setArtworkStatus]=useState<Awaited<ReturnType<typeof window.electron.krystaArtworkStatus>>>("waiting");
   useEffect(()=>{let active=true;const refresh=()=>{void window.electron.krystaArtworkStatus(shop,objectId).then(v=>{if(active)setArtworkStatus(v);}).catch(()=>{if(active)setArtworkStatus("unavailable");});};refresh();const timer=setInterval(refresh,30000);return()=>{active=false;clearInterval(timer);};},[shop,objectId,selection]);
@@ -210,9 +229,29 @@ export function KrystaGameCloud({
       setBusy(false); setPhase(null);
     }
   };
+  const providerName=cfg?.provider==="google"?"Google Drive":cfg?.provider==="synology"?"Synology Drive":cfg?.provider==="local"?(pl?"Folder lokalny":"Local folder"):"Hydra Cloud";
+  const statusText=cloudStatus?.state==="synced"?(pl?"Zsynchronizowano":"Synced"):cloudStatus?.state==="error"?(pl?"Błąd synchronizacji":"Sync error"):cloudStatus?.state==="syncing"?(pl?"Synchronizowanie…":"Syncing…"):cloudStatus?.state==="waiting"?(pl?"Oczekuje na synchronizację":"Waiting for sync"):cloudStatus?.state==="disabled"?(pl?"Synchronizacja wyłączona":"Sync disabled"):cloudStatus?.state==="unavailable"?(pl?"Chmura niedostępna":"Cloud unavailable"):cloudStatus?.state==="native"?(pl?"Kopie lokalne":"Local backups"):(pl?"Sprawdzanie stanu…":"Checking status…");
+  const orderedEntries=[...entries].sort((a,b)=>Date.parse(b.createdAt)-Date.parse(a.createdAt));
+  const controlsDisabled=busy||saveFolderBusy||cloudStatus?.state==="syncing";
   return (
-    <section className="krysta-game-extra">
+    <section className="krysta-game-extra krysta-cloud-panel">
       <h2>Krysta Cloud</h2>
+      {busy && phase && (
+        <div role="status" aria-live="polite" className="krysta-cloud-panel__message">
+          <span>{pl ? ({compare:"Sprawdzanie zapisów…",backup:"Tworzenie kopii i synchronizacja…",restore:"Przywracanie zapisów…",reload:"Odświeżanie historii…"})[phase] : ({compare:"Checking saves…",backup:"Creating backup and syncing…",restore:"Restoring saves…",reload:"Refreshing history…"})[phase]}</span>
+          <progress aria-label={pl ? "Operacja chmury w toku" : "Cloud operation in progress"} style={{width:"100%"}} />
+          <small>{pl ? "Poczekaj na zakończenie operacji." : "Wait for the operation to finish."}</small>
+        </div>
+      )}
+      {notice && <p role="status" className="krysta-cloud-panel__message">{notice}</p>}
+      {error && (
+        <div role="alert" className="krysta-cloud-panel__message krysta-cloud-panel__message--error">
+          <strong>{pl ? "Diagnostyka chmury" : "Cloud diagnostics"}</strong>
+          <p>{pl ? cloudDiagnostic(error) : "Cloud operation failed. Check your cloud settings and retry."}</p>
+          <details><summary>{pl ? "Szczegóły techniczne" : "Technical details"}</summary><p>{error.replace(/(Bearer\s+)[^\s]+/gi,"$1[ukryto]").replace(/((?:access_token|refresh_token|client_secret|password)[=:]\s*)[^\s&,]+/gi,"$1[ukryto]")}</p></details>
+        </div>
+      )}
+
       {!cfg ? (
         <p>{pl ? "Ładowanie..." : "Loading..."}</p>
       ) : cfg.provider === "hydra" ? (
@@ -229,77 +268,26 @@ export function KrystaGameCloud({
         </p>
       ) : (
         <>
-          <p>
-            {cfg.provider === "google"
-              ? "Google Drive"
-              : cfg.provider === "synology"
-                ? "Synology Drive"
-                : pl
-                  ? "Folder lokalny"
-                  : "Local folder"}
-          </p>
-          {cfg.provider==="google" && (
-            <div style={{display:"flex",flexDirection:"column",gap:8}}>
-              <h3>{pl?"Co synchronizować w tej grze":"What to sync for this game"}</h3>
-              {steamCloud && <p>{pl?"Gra deklaruje Steam Cloud. Możesz wyłączyć automatyczne kopie zapisów Krysty, zachowując pozostałe dane.":"Steam Cloud is listed for this game. You can disable Krysta save backups independently."}</p>}
-              {selection && ([
-                ["backupSaves","Zapisy gry","Game saves"],["backupAchievements","Osiągnięcia","Achievements"],["backupScreenshots","Zrzuty ekranu","Screenshots"],["backupRecordings","Nagrania","Recordings"],["backupSouvenirs","Pamiątki","Souvenirs"],["backupArtwork","Grafiki i miniatury","Artwork"]
-              ] as const).map(([kind,label,en])=><label key={kind} style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12}}>
-                <span>{pl?label:en} · {selection.effective[kind]?(pl?"Włączone":"On"):(pl?"Wyłączone":"Off")}</span>
-                <select disabled={selectionBusy} value={selection.overrides[kind]===undefined?"inherit":selection.overrides[kind]?"on":"off"} onChange={e=>void changeSelection(kind,e.target.value==="inherit"?null:e.target.value==="on")}>
-                  <option value="inherit">{pl?"Ustawienia globalne":"Global default"}</option>
-                  <option value="on">{pl?"Włącz":"Enable"}</option>
-                  <option value="off">{pl?"Wyłącz":"Disable"}</option>
-                </select>
-              </label>)}
-              <small>{pl?"Grafiki: ":"Artwork: "}{({synced:pl?"Zsynchronizowano":"Synced",restored:pl?"Przywrócono":"Restored",empty:pl?"Brak własnych grafik":"No custom artwork",conflict:pl?"Różne wersje – zachowano lokalne":"Different versions – local preserved",error:pl?"Błąd":"Error",disabled:pl?"Wyłączono":"Off",waiting:pl?"Oczekuje":"Waiting",unavailable:pl?"Niedostępne":"Unavailable"})[artworkStatus]}</small>
-              {selectionError && <p role="alert">{pl?"Nie udało się odczytać lub zapisać ustawień.":"Could not read or save preferences."}</p>}
-              <small>{pl?"Zmiana ustawień nie usuwa istniejących kopii. Ręczne kopie i przywracanie nadal są dostępne.":"Changes do not delete existing backups. Manual backup and restore remain available."}</small>
+          <div className="krysta-cloud-panel__overview">
+            <div className="krysta-cloud-panel__status" data-state={cloudStatus?.state??"loading"}>
+              <CloudSaveStatusIcon icon={busy||cloudStatus?.state==="syncing"?"spinner":cloudStatus?.state==="synced"?"synced":cloudStatus?.state==="error"?"warning":cloudStatus?.state==="unavailable"||cloudStatus?.state==="disabled"?"cloud-slash":"cloud"} size={30}/>
+              <div><small>{providerName}</small><strong>{statusText}</strong>{cloudStatus?.at&&<small>{pl?"Potwierdzono: ":"Verified: "}{new Date(cloudStatus.at).toLocaleString(i18n.language)}</small>}</div>
             </div>
-          )}
-          <div style={{display:"flex",flexDirection:"column",gap:8,padding:12,border:"1px solid #41414a",borderRadius:8}}>
-            <h3>{pl?"Lokalizacja zapisów gry":"Game save location"}</h3>
-            {saveFolder?<strong>{saveFolder.folder?(pl?"Folder ręczny":"Custom folder"):(pl?"Wykrywanie automatyczne":"Automatic detection")}</strong>:<small>{pl?"Sprawdzanie ustawień…":"Checking preferences…"}</small>}
-            {saveFolder?.folder?<small style={{overflowWrap:"anywhere",userSelect:"text"}}>{saveFolder.folder}</small>:<small>{pl?"Krysta wyszukuje zapisy według reguł konkretnej gry. Wskaż folder tylko wtedy, gdy automatyczne wykrywanie nie działa.":"Krysta uses game-specific save rules. Choose a folder only if automatic detection fails."}</small>}
-            <div style={{display:"flex",flexWrap:"wrap",gap:8}}>
-              <Button theme="outline" disabled={busy||saveFolderBusy||!saveFolder} onClick={()=>void manageSaveFolder("scan")}>{pl?"Sprawdź wykryte pliki":"Check detected files"}</Button>
-              <Button theme="outline" disabled={busy||saveFolderBusy||!saveFolder} onClick={()=>void manageSaveFolder("choose")}>{pl?"Wybierz folder":"Choose folder"}</Button>
-              {saveFolder?.folder&&<Button theme="outline" disabled={busy||saveFolderBusy} onClick={()=>void manageSaveFolder("reset")}>{pl?"Przywróć automatyczne wykrywanie":"Restore automatic detection"}</Button>}
+            <div className="krysta-cloud-panel__metrics">
+              <div><small>{pl?"Automatyczna synchronizacja":"Automatic sync"}</small><strong>{cfg.autoBackup&&(selection?.effective.backupSaves!==false)?(pl?"Włączona":"On"):(pl?"Wyłączona":"Off")}</strong></div>
+              <div><small>{pl?"Wykrywanie zapisów":"Save detection"}</small><strong>{saveFolder?(saveFolder.folder?(pl?"Ręczne":"Custom"):(pl?"Automatyczne":"Automatic")):"—"}</strong></div>
+              <div><small>{pl?"Kopie zapisów":"Save backups"}</small><strong>{entries.length}</strong></div>
             </div>
-            {saveFolderBusy&&<small role="status">{pl?"Sprawdzanie…":"Checking…"}</small>}
-            {saveFolderError&&<small role="alert">{/KRYSTA_UNSAFE_SAVE_FOLDER|KRYSTA_SAVE_FOLDER_TOO_BROAD/.test(saveFolderError)?(pl?"Wybierz mniejszy, dedykowany folder zapisów, a nie cały dysk lub profil użytkownika.":"Choose a dedicated save folder, not an entire drive or user profile."):/close the game/i.test(saveFolderError)?(pl?"Zamknij grę przed sprawdzeniem zapisów.":"Close the game before scanning saves."):(pl?"Nie udało się sprawdzić lokalizacji zapisów.":"Unable to check the save location.")}</small>}
-            {savePreview&&<div style={{display:"flex",flexDirection:"column",gap:6}}>
-              <strong>{pl?"Wykryte pliki":"Detected files"}: {savePreview.count}</strong>
-              {!savePreview.count&&<small>{pl?"Nie wykryto plików. Utwórz zapis w grze lub wskaż właściwy folder.":"No files found. Create a save in-game or choose the correct folder."}</small>}
-              {savePreview.files.length>0&&<div style={{maxHeight:160,overflow:"auto",fontSize:11,overflowWrap:"anywhere",userSelect:"text"}}>{savePreview.files.map(file=><div key={file}>{file}</div>)}</div>}
-              {savePreview.count>savePreview.files.length&&<small>{pl?"Wyświetlono pierwsze 100 plików.":"Showing the first 100 files."}</small>}
-              <small>{pl?"To jest podgląd lokalny – nie przesyła plików do chmury.":"Local preview only – no files are uploaded."}</small>
-            </div>}
+            <div className="krysta-cloud-panel__actions">
+              <Button theme="primary" disabled={controlsDisabled} onClick={()=>void synchronize()}>{pl?"Synchronizuj teraz":"Sync now"}</Button>
+              <Button theme="outline" disabled={controlsDisabled} onClick={()=>void compare()}>{pl?"Porównaj zapisy":"Compare saves"}</Button>
+              <Button theme="outline" disabled={controlsDisabled} onClick={()=>void backup()}>{pl?"Utwórz kopię":"Create backup"}</Button>
+            </div>
           </div>
-          <Button theme="outline" disabled={busy||saveFolderBusy} onClick={() => void synchronize()}>
-            {pl ? "Synchronizuj teraz" : "Sync now"}
-          </Button>
-          <Button theme="outline" disabled={busy} onClick={() => void backup()}>
-            {pl ? "Utwórz kopię zapisów" : "Create save backup"}
-          </Button>
-          <Button
-            theme="outline"
-            disabled={busy}
-            onClick={() => void compare()}
-          >
-            {pl ? "Sprawdź różnice zapisów" : "Compare saves"}
-          </Button>
           {comparison && (
             <div
               role="status"
-              style={{
-                padding: 14,
-                border: "1px solid #555",
-                borderRadius: 5,
-                display: "flex",
-                flexDirection: "column",
-                gap: 10,
-              }}
+              className="krysta-cloud-panel__section-content krysta-cloud-panel__comparison"
             >
               <strong>
                 {comparison.state === "different"
@@ -338,7 +326,7 @@ export function KrystaGameCloud({
                   </p>
                   <Button
                     theme="outline"
-                    disabled={busy}
+                    disabled={controlsDisabled}
                     onClick={() => void backup()}
                   >
                     {pl
@@ -361,28 +349,59 @@ export function KrystaGameCloud({
               )}
             </div>
           )}
-          <h3>{pl ? "Ostatnie operacje w tej sesji" : "Recent operations this session"}</h3>
-          {operations.length === 0 ? <p>{pl ? "Brak operacji." : "No operations."}</p> : operations.map((op,index)=>(
-            <p key={op.at+index}>{new Date(op.at).toLocaleString(i18n.language)} · {pl ? ({compare:"Porównanie",sync:"Synchronizacja",backup:"Kopia",restore:"Przywracanie",error:"Operacja"} as Record<string,string>)[op.kind] : op.kind} · {pl ? ({same:"Zgodne",different:"Konflikt",unavailable:"Niedostępne","no-backup":"Brak kopii",created:"Utworzona (sprawdź lokalizację w historii)",restored:"Przywrócono",error:"Błąd"} as Record<string,string>)[op.result] : op.result}</p>
-          ))}
-          <h3>
-            {pl
-              ? "Historia wersji zapisów"
-              : "Save version history"}
-          </h3>
+          <details className="krysta-cloud-panel__section">
+            <summary>{pl?"Lokalizacja zapisów gry":"Game save location"}</summary>
+            <div className="krysta-cloud-panel__section-content">
+            {saveFolder?<strong>{saveFolder.folder?(pl?"Folder ręczny":"Custom folder"):(pl?"Wykrywanie automatyczne":"Automatic detection")}</strong>:<small>{pl?"Sprawdzanie ustawień…":"Checking preferences…"}</small>}
+            {saveFolder?.folder?<small style={{overflowWrap:"anywhere",userSelect:"text"}}>{saveFolder.folder}</small>:<small>{pl?"Krysta wyszukuje zapisy według reguł konkretnej gry. Wskaż folder tylko wtedy, gdy automatyczne wykrywanie nie działa.":"Krysta uses game-specific save rules. Choose a folder only if automatic detection fails."}</small>}
+            <div className="krysta-cloud-panel__actions">
+              <Button theme="outline" disabled={busy||saveFolderBusy||!saveFolder} onClick={()=>void manageSaveFolder("scan")}>{pl?"Sprawdź wykryte pliki":"Check detected files"}</Button>
+              <Button theme="outline" disabled={busy||saveFolderBusy||!saveFolder} onClick={()=>void manageSaveFolder("choose")}>{pl?"Wybierz folder":"Choose folder"}</Button>
+              {saveFolder?.folder&&<Button theme="outline" disabled={busy||saveFolderBusy} onClick={()=>void manageSaveFolder("reset")}>{pl?"Przywróć automatyczne wykrywanie":"Restore automatic detection"}</Button>}
+            </div>
+            {saveFolderBusy&&<small role="status">{pl?"Sprawdzanie…":"Checking…"}</small>}
+            {saveFolderError&&<small role="alert">{/KRYSTA_UNSAFE_SAVE_FOLDER|KRYSTA_SAVE_FOLDER_TOO_BROAD/.test(saveFolderError)?(pl?"Wybierz mniejszy, dedykowany folder zapisów, a nie cały dysk lub profil użytkownika.":"Choose a dedicated save folder, not an entire drive or user profile."):/close the game/i.test(saveFolderError)?(pl?"Zamknij grę przed sprawdzeniem zapisów.":"Close the game before scanning saves."):(pl?"Nie udało się sprawdzić lokalizacji zapisów.":"Unable to check the save location.")}</small>}
+            {savePreview&&<div style={{display:"flex",flexDirection:"column",gap:6}}>
+              <strong>{pl?"Wykryte pliki":"Detected files"}: {savePreview.count}</strong>
+              {!savePreview.count&&<small>{pl?"Nie wykryto plików. Utwórz zapis w grze lub wskaż właściwy folder.":"No files found. Create a save in-game or choose the correct folder."}</small>}
+              {savePreview.files.length>0&&<div style={{maxHeight:160,overflow:"auto",fontSize:11,overflowWrap:"anywhere",userSelect:"text"}}>{savePreview.files.map(file=><div key={file}>{file}</div>)}</div>}
+              {savePreview.count>savePreview.files.length&&<small>{pl?"Wyświetlono pierwsze 100 plików.":"Showing the first 100 files."}</small>}
+              <small>{pl?"To jest podgląd lokalny – nie przesyła plików do chmury.":"Local preview only – no files are uploaded."}</small>
+            </div>}
+          </div>
+          </details>
+          {cfg.provider==="google" && (
+            <details className="krysta-cloud-panel__section">
+              <summary>{pl?"Zakres synchronizacji":"Sync selection"}</summary>
+              <div className="krysta-cloud-panel__section-content">
+              
+              {steamCloud && <p>{pl?"Gra deklaruje Steam Cloud. Możesz wyłączyć automatyczne kopie zapisów Krysty, zachowując pozostałe dane.":"Steam Cloud is listed for this game. You can disable Krysta save backups independently."}</p>}
+              {selection && ([
+                ["backupSaves","Zapisy gry","Game saves"],["backupAchievements","Osiągnięcia","Achievements"],["backupScreenshots","Zrzuty ekranu","Screenshots"],["backupRecordings","Nagrania","Recordings"],["backupSouvenirs","Pamiątki","Souvenirs"],["backupArtwork","Grafiki i miniatury","Artwork"]
+              ] as const).map(([kind,label,en])=><label key={kind} className="krysta-cloud-panel__setting">
+                <span>{pl?label:en}<small data-enabled={selection.effective[kind]}>{selection.effective[kind]?(pl?"Włączone":"On"):(pl?"Wyłączone":"Off")}</small></span>
+                <select disabled={selectionBusy||controlsDisabled} value={selection.overrides[kind]===undefined?"inherit":selection.overrides[kind]?"on":"off"} onChange={e=>void changeSelection(kind,e.target.value==="inherit"?null:e.target.value==="on")}>
+                  <option value="inherit">{pl?"Ustawienia globalne":"Global default"}</option>
+                  <option value="on">{pl?"Włącz":"Enable"}</option>
+                  <option value="off">{pl?"Wyłącz":"Disable"}</option>
+                </select>
+              </label>)}
+              <small>{pl?"Grafiki: ":"Artwork: "}{({synced:pl?"Zsynchronizowano":"Synced",restored:pl?"Przywrócono":"Restored",empty:pl?"Brak własnych grafik":"No custom artwork",conflict:pl?"Różne wersje – zachowano lokalne":"Different versions – local preserved",error:pl?"Błąd":"Error",disabled:pl?"Wyłączono":"Off",waiting:pl?"Oczekuje":"Waiting",unavailable:pl?"Niedostępne":"Unavailable"})[artworkStatus]}</small>
+              {selectionError && <p role="alert">{pl?"Nie udało się odczytać lub zapisać ustawień.":"Could not read or save preferences."}</p>}
+              <small>{pl?"Zmiana ustawień nie usuwa istniejących kopii. Ręczne kopie i przywracanie nadal są dostępne.":"Changes do not delete existing backups. Manual backup and restore remain available."}</small>
+              </div>
+            </details>
+          )}
+          <div className="krysta-cloud-panel__history"><h3>{pl?"Historia kopii":"Backup history"} <small>({entries.length})</small></h3>
           {!entries.length ? (
             <p>{pl ? "Brak kopii." : "No backups."}</p>
           ) : (
-            entries.map((e) => (
+            (historyExpanded?orderedEntries:orderedEntries.slice(0,3)).map((e) => (
               <div
                 key={e.id}
-                style={{
-                  padding: 12,
-                  border: "1px solid #444",
-                  borderRadius: 5,
-                }}
+                className="krysta-cloud-panel__history-row"
               >
-                {new Date(e.createdAt).toLocaleString(i18n.language)} ·{" "}
+                <div><strong>{new Date(e.createdAt).toLocaleString(i18n.language)}</strong> ·{" "}
                 {e.files} {pl ? "plików" : "files"}{" "}
                 <p>
                   {e.kind === "automatic" ? (pl ? "Automatyczna" : "Automatic") :
@@ -395,10 +414,10 @@ export function KrystaGameCloud({
                     e.location === "cloud" ? (pl ? "Chmura" : "Cloud") :
                     e.location === "local" ? (pl ? "Lokalnie" : "Local") : (pl ? "Nieznane źródło" : "Unknown source")}
                   {e.deviceId && (" · " + (pl ? "Urządzenie " : "Device ") + e.deviceId.slice(0,8))}
-                </p>
+                </p></div>
                 <Button
                   theme="outline"
-                  disabled={busy}
+                  disabled={controlsDisabled} size="small"
                   onClick={() => void restore(e.id)}
                 >
                   {pl ? "Przywróć" : "Restore"}
@@ -406,22 +425,13 @@ export function KrystaGameCloud({
               </div>
             ))
           )}
+<div className="krysta-cloud-panel__actions">{entries.length>3&&<Button theme="outline" size="small" onClick={()=>setHistoryExpanded(v=>!v)}>{historyExpanded?(pl?"Pokaż mniej":"Show less"):(pl?"Pokaż wszystkie kopie":"Show all backups")}</Button>}</div></div>
+          <details className="krysta-cloud-panel__section"><summary>{pl?"Operacje w tej sesji":"Session activity"} · {operations.length}</summary><div className="krysta-cloud-panel__section-content">
+          {operations.length === 0 ? <p>{pl ? "Brak operacji." : "No operations."}</p> : operations.map((op,index)=>(
+            <p key={op.at+index}>{new Date(op.at).toLocaleString(i18n.language)} · {pl ? ({compare:"Porównanie",sync:"Synchronizacja",backup:"Kopia",restore:"Przywracanie",error:"Operacja"} as Record<string,string>)[op.kind] : op.kind} · {pl ? ({same:"Zgodne",different:"Konflikt",unavailable:"Niedostępne","no-backup":"Brak kopii",created:"Utworzona (sprawdź lokalizację w historii)",restored:"Przywrócono",error:"Błąd"} as Record<string,string>)[op.result] : op.result}</p>
+          ))}
+</div></details>
         </>
-      )}
-      {busy && phase && (
-        <div role="status" aria-live="polite" style={{display:"flex",flexDirection:"column",gap:8}}>
-          <span>{pl ? ({compare:"Sprawdzanie zapisów…",backup:"Tworzenie kopii i synchronizacja…",restore:"Przywracanie zapisów…",reload:"Odświeżanie historii…"})[phase] : ({compare:"Checking saves…",backup:"Creating backup and syncing…",restore:"Restoring saves…",reload:"Refreshing history…"})[phase]}</span>
-          <progress aria-label={pl ? "Operacja chmury w toku" : "Cloud operation in progress"} style={{width:"100%"}} />
-          <small>{pl ? "Poczekaj na zakończenie operacji." : "Wait for the operation to finish."}</small>
-        </div>
-      )}
-      {notice && <p role="status">{notice}</p>}
-      {error && (
-        <div role="alert" style={{overflowWrap:"anywhere"}}>
-          <strong>{pl ? "Diagnostyka chmury" : "Cloud diagnostics"}</strong>
-          <p>{pl ? cloudDiagnostic(error) : "Cloud operation failed. Check your cloud settings and retry."}</p>
-          <details><summary>{pl ? "Szczegóły techniczne" : "Technical details"}</summary><p>{error.replace(/(Bearer\s+)[^\s]+/gi,"$1[ukryto]").replace(/((?:access_token|refresh_token|client_secret|password)[=:]\s*)[^\s&,]+/gi,"$1[ukryto]")}</p></details>
-        </div>
       )}
     </section>
   );
