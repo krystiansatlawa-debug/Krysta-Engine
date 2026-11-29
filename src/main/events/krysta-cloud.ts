@@ -33,6 +33,7 @@ import {
 import { AchievementMemoryStore } from "@main/services/achievements/achievement-memory-store";
 import { LocalSouvenirAssetStore, PendingGroupedSouvenirStore, PrivateAchievementCaptureStore } from "@main/services/achievements/grouped-souvenir-store";
 import type { GameShop } from "@types";
+import { syncGameArtwork, type ArtworkSyncResult } from "@main/services/krysta-artwork-sync";
 
 import { getLocalScreenshots } from "@main/services/screenshots";
 import { recordingState, recordingFilePath } from "@main/services/krysta-recordings";
@@ -48,6 +49,7 @@ type Config = {
   backupSaves?: boolean;
   backupAchievements?: boolean;
   backupSouvenirs?: boolean;
+  backupArtwork?: boolean;
 };
 type Entry = { id: string; createdAt: string; files: number; kind?: string; deviceId?: string; location?: "local" | "cloud" | "both" };
 function historyMetadata(m: {kind?: unknown; deviceId?: unknown}) {
@@ -62,13 +64,13 @@ async function config(): Promise<Config> {
 async function save(c: Config) {
   return writeKrystaSettings(app.getPath("userData"), "cloud", c);
 }
-const syncKinds = ["backupSaves","backupAchievements","backupScreenshots","backupRecordings","backupSouvenirs"] as const;
+const syncKinds = ["backupSaves","backupAchievements","backupScreenshots","backupRecordings","backupSouvenirs","backupArtwork"] as const;
 type SyncKind = typeof syncKinds[number];
 type SyncSelection = Record<SyncKind,boolean>;
 type SyncOverrides = Partial<SyncSelection>;
 const gameSyncOverrides = db.sublevel<string,SyncOverrides>("krysta-google-game-sync-selection-v1",{valueEncoding:"json"});
 function globalSelection(c:Config):SyncSelection {
-  return {backupSaves:c.backupSaves!==false,backupAchievements:c.backupAchievements!==false,backupScreenshots:c.backupScreenshots===true,backupRecordings:c.backupRecordings===true,backupSouvenirs:c.backupSouvenirs!==false};
+  return {backupSaves:c.backupSaves!==false,backupAchievements:c.backupAchievements!==false,backupScreenshots:c.backupScreenshots===true,backupRecordings:c.backupRecordings===true,backupSouvenirs:c.backupSouvenirs!==false,backupArtwork:c.backupArtwork!==false};
 }
 async function effectiveSelection(c:Config,key?:string):Promise<SyncSelection> {
   const global=globalSelection(c);
@@ -1009,6 +1011,38 @@ async function backupSouvenirsToGoogle(c: Config, signal: AbortSignal) {
     await recordMediaReceipt(identity,remoteKey,"Osiągnięcia",asset.screenshotPath,hash,st);
   }
 }
+const artworkResults=db.sublevel<string,ArtworkSyncResult>("krysta-artwork-status-v1",{valueEncoding:"json"});
+let artworkBusy=false;
+async function backupArtworkToGoogle(c:Config,signal:AbortSignal){
+  if(artworkBusy||c.provider!=="google"||!c.autoBackup)return;
+  artworkBusy=true;
+  try{
+    const identity=await directCloudIdentity("google");
+    for await(const game of gamesSublevel.values()){
+      if(signal.aborted||hasTrackedGamesRunning())return;
+      const key=levelKeys.game(game.shop,game.objectId),latest=await config();
+      if(latest.provider!=="google"||!latest.autoBackup)return;
+      if(game.isDeleted||!await selected(latest,"backupArtwork",key))continue;
+      try{
+        const result=await syncGameArtwork(identity,game,signal);
+        await artworkResults.put(identity+":"+key,result);
+        if(result==="conflict")await reportCloudIssue(identity+":"+key,"Grafiki i miniatury","ARTWORK_CONFLICT",game.title);
+        else await clearCloudIssue(identity+":"+key,"Grafiki i miniatury");
+      }catch(error){
+        if(signal.aborted||hasTrackedGamesRunning())return;
+        await artworkResults.put(identity+":"+key,"error");
+        await reportCloudIssue(identity+":"+key,"Grafiki i miniatury",error,game.title);
+      }
+    }
+  }finally{artworkBusy=false;}
+}
+ipcMain.handle("krysta:artwork-status",async(_e,shop:GameShop,id:string)=>{
+  const cfg=await config(),key=levelKeys.game(shop,id);
+  if(cfg.provider!=="google"||!cfg.autoBackup||!await selected(cfg,"backupArtwork",key))return "disabled";
+  const identity=await directCloudIdentity("google").catch(()=>null);
+  if(!identity)return "unavailable";
+  return await artworkResults.get(identity+":"+key)??"waiting";
+});
 ipcMain.handle("krysta:cloud-media", async (_e, kind: unknown, enabled: unknown) => {
   if (!syncKinds.includes(kind as SyncKind) || typeof enabled !== "boolean") throw Error("Invalid media setting");
   const c = await config();
@@ -1119,7 +1153,7 @@ async function runBackgroundSync() {
     if (c.provider !== "google" || !net.isOnline() || Date.now() < metadataDue || paused() || signal.aborted) return;
     let failed = false;
     const tasks = [
-      ["Osiągnięcia",backupAchievementsToGoogle],["Biblioteka",backupLibraryToGoogle],["Ustawienia",backupSettingsToGoogle],["Zdjęcia i nagrania",backupMediaToGoogle],["Pamiątki",backupSouvenirsToGoogle]
+      ["Osiągnięcia",backupAchievementsToGoogle],["Biblioteka",backupLibraryToGoogle],["Ustawienia",backupSettingsToGoogle],["Zdjęcia i nagrania",backupMediaToGoogle],["Pamiątki",backupSouvenirsToGoogle],["Grafiki i miniatury",backupArtworkToGoogle]
     ] as const;
     for (const [category,task] of tasks) {
       if (paused() || signal.aborted) return;
@@ -1231,8 +1265,8 @@ ipcMain.handle("krysta:cloud-warning-status", async (_e,shop:GameShop,id:string)
   const key = levelKeys.game(shop,id);
   const issues:CloudIssue[] = [];
   const selection=await effectiveSelection(c,key);
-  for (const category of ["Zapisy gry","Osiągnięcia"]) {
-    if(category==="Zapisy gry" ? !selection.backupSaves : !selection.backupAchievements) continue;
+  for (const category of ["Zapisy gry","Osiągnięcia","Grafiki i miniatury"]) {
+    if(category==="Zapisy gry" ? !selection.backupSaves : category==="Osiągnięcia"? !selection.backupAchievements:!selection.backupArtwork) continue;
     const issue = await cloudIssues.get(identity+":"+key+":"+category).catch(()=>undefined);
     if (issue) issues.push(issue);
   }

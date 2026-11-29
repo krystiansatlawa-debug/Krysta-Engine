@@ -448,8 +448,8 @@ export async function directCloudIdentity(provider: DirectProvider) {
   return createHash("sha256").update(JSON.stringify(account)).digest("hex");
 }
 type GoogleGameFolder = { key: string; title: string };
-type GoogleCategory = "Zapisy gry" | "Nagrania" | "Zrzuty ekranu" | "Osiągnięcia";
-const googleCategories: GoogleCategory[] = ["Zapisy gry", "Nagrania", "Zrzuty ekranu", "Osiągnięcia"];
+type GoogleCategory = "Zapisy gry" | "Nagrania" | "Zrzuty ekranu" | "Osiągnięcia" | "Grafiki i miniatury";
+const googleCategories: GoogleCategory[] = ["Zapisy gry", "Nagrania", "Zrzuty ekranu", "Osiągnięcia", "Grafiki i miniatury"];
 const driveFolderType = "application/vnd.google-apps.folder";
 const driveEscape = (value: string) => value.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
 const folderOperations = new Map<string, Promise<string>>();
@@ -988,7 +988,7 @@ export async function uploadAchievementBackup(identity: string, payload: string,
   if (!result.id) throw Error("Google Drive backup ID missing");
 }
 
-export async function uploadGoogleMedia(identity: string, name: string, file: string, hash: string, signal: AbortSignal, game: GoogleGameFolder, category: "Nagrania" | "Zrzuty ekranu" | "Osiągnięcia") {
+export async function uploadGoogleMedia(identity: string, name: string, file: string, hash: string, signal: AbortSignal, game: GoogleGameFolder, category: "Nagrania" | "Zrzuty ekranu" | "Osiągnięcia" | "Grafiki i miniatury", artworkFolder?: ArtworkFolder) {
   const g=(await read()).google;
   if(!g || await directCloudIdentity("google")!==identity || signal.aborted)throw Error("Cloud account changed or cancelled");
   if(!/^[a-f0-9]{64}$/.test(hash))throw Error("Invalid media hash");
@@ -1000,7 +1000,7 @@ export async function uploadGoogleMedia(identity: string, name: string, file: st
     if(st.size!==before.size||st.mtimeMs!==before.mtimeMs||st.ino!==before.ino)throw Error("Media changed");
     const token=await getGoogleAccessToken(g);
     const auth={Authorization:"Bearer "+token.access_token};
-    const parent=await googleGameCategory(auth,game,category);
+    const parent=await googleMediaParent(auth,game,category,artworkFolder);
     const q="trashed = false and '"+parent+"' in parents and appProperties has { key='krystaMediaHash' and value='"+hash+"' }";
     const requestSignal=()=>AbortSignal.any([signal,AbortSignal.timeout(120000)]);
     const lookup=await fetch("https://www.googleapis.com/drive/v3/files?"+new URLSearchParams({q,fields:"files(id,size,sha256Checksum)",pageSize:"100"}),{headers:auth,signal:requestSignal(),redirect:"error"});
@@ -1039,4 +1039,49 @@ export async function uploadGoogleMedia(identity: string, name: string, file: st
     const after=await handle.stat();
     if(!completed||after.size!==st.size||after.mtimeMs!==st.mtimeMs)throw Error("Media changed during upload");
   }finally{await handle.close();}
+}
+
+export type ArtworkFolder="Okładki"|"Banery"|"Ikony"|"Logotypy";
+async function googleMediaParent(auth:{Authorization:string},game:GoogleGameFolder,category:GoogleCategory,folder?:ArtworkFolder){
+  const parent=await googleGameCategory(auth,game,category);
+  return folder?ensureDriveFolder(auth,folder,parent):parent;
+}
+async function artworkAuth(identity:string,signal:AbortSignal){
+  signal.throwIfAborted();
+  const g=(await read()).google;
+  if(!g||await directCloudIdentity("google")!==identity)throw Error("Cloud account changed");
+  return {Authorization:"Bearer "+(await getGoogleAccessToken(g)).access_token};
+}
+export async function latestGoogleArtworkManifest(identity:string,game:GoogleGameFolder,signal:AbortSignal){
+  const auth=await artworkAuth(identity,signal);
+  const parent=await googleMediaParent(auth,game,"Grafiki i miniatury");
+  const q="trashed = false and '"+driveEscape(parent)+"' in parents and name contains 'Krysta-artwork-manifest-'";
+  const response=await fetch("https://www.googleapis.com/drive/v3/files?"+new URLSearchParams({q,fields:"files(id,name,size,sha256Checksum)",orderBy:"createdTime desc",pageSize:"1"}),{headers:auth,signal:AbortSignal.any([signal,AbortSignal.timeout(30000)]),redirect:"error"});
+  if(!response.ok)throw Error("Google artwork lookup failed ("+response.status+")");
+  const file=((await response.json()) as {files?:{id:string;name:string;size:string;sha256Checksum:string}[]}).files?.[0];
+  if(!file)return null;
+  if(!/^Krysta-artwork-manifest-[a-f0-9-]+\.json$/.test(file.name)||Number(file.size)>256*1024||!file.sha256Checksum)throw Error("KRYSTA_INTEGRITY: Invalid artwork manifest");
+  const content=await fetch("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(file.id)+"?alt=media",{headers:auth,signal:AbortSignal.any([signal,AbortSignal.timeout(30000)]),redirect:"error"});
+  if(!content.ok||!content.body)throw Error("Artwork manifest unavailable");
+  const reader=content.body.getReader();const chunks:Uint8Array[]=[];let bytes=0;
+  try{for(;;){const part=await reader.read();if(part.done)break;bytes+=part.value.byteLength;if(bytes>256*1024)throw Error("Invalid artwork manifest");chunks.push(part.value);}}finally{await reader.cancel().catch(()=>{});}
+  const body=Buffer.concat(chunks);
+  if(body.length!==Number(file.size)||createHash("sha256").update(body).digest("hex")!==file.sha256Checksum)throw Error("KRYSTA_INTEGRITY: Artwork manifest checksum mismatch");
+  return {hash:file.sha256Checksum,data:JSON.parse(body.toString("utf8")) as unknown};
+}
+export async function downloadGoogleArtworkFile(identity:string,game:GoogleGameFolder,folder:ArtworkFolder,hash:string,destination:string,signal:AbortSignal){
+  if(!/^[a-f0-9]{64}$/.test(hash))throw Error("Invalid artwork hash");
+  const auth=await artworkAuth(identity,signal);
+  const parent=await googleMediaParent(auth,game,"Grafiki i miniatury",folder);
+  const q="trashed = false and '"+driveEscape(parent)+"' in parents and appProperties has { key='krystaMediaHash' and value='"+hash+"' }";
+  const lookup=await fetch("https://www.googleapis.com/drive/v3/files?"+new URLSearchParams({q,fields:"files(id,size,sha256Checksum)",pageSize:"100"}),{headers:auth,signal:AbortSignal.any([signal,AbortSignal.timeout(30000)]),redirect:"error"});
+  if(!lookup.ok)throw Error("Google artwork lookup failed ("+lookup.status+")");
+  const item=((await lookup.json()) as {files?:{id:string;size:string;sha256Checksum:string}[]}).files?.find(f=>f.sha256Checksum===hash);
+  if(!item)throw Error("KRYSTA_INTEGRITY: Artwork file missing");
+  const response=await fetch("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(item.id)+"?alt=media",{headers:auth,signal,redirect:"error"});
+  if(!response.ok||!response.body)throw Error("Artwork download failed");
+  const out=await fs.open(destination,"wx");const reader=response.body.getReader();const sha=createHash("sha256");let size=0;
+  try{for(;;){signal.throwIfAborted();const part=await reader.read();if(part.done)break;size+=part.value.length;if(size>Number(item.size))throw Error("Invalid artwork size");sha.update(part.value);await out.writeFile(part.value);}
+    if(size!==Number(item.size)||sha.digest("hex")!==hash)throw Error("KRYSTA_INTEGRITY: Artwork checksum mismatch");
+  }finally{await reader.cancel().catch(()=>{});await out.close();}
 }

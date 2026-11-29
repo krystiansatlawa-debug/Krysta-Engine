@@ -14,6 +14,7 @@ export function SettingsContextKrystaCloud() {
     backupSaves?: boolean;
     backupAchievements?: boolean;
     backupSouvenirs?: boolean;
+    backupArtwork?: boolean;
   } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
@@ -85,6 +86,7 @@ export function SettingsContextKrystaCloud() {
     backupSaves?: boolean;
     backupAchievements?: boolean;
     backupSouvenirs?: boolean;
+    backupArtwork?: boolean;
     }>
   ) => {
     setBusy(true);
@@ -245,6 +247,7 @@ export function SettingsContextKrystaCloud() {
                 <p>{pl?"Każda gra może nadpisać te ustawienia w zakładce Zapisy w chmurze.":"Each game can override these defaults in Cloud saves."}</p>
                 <CheckboxField checked={cfg.backupSaves !== false} disabled={busy || !accounts?.google} label={pl?"Synchronizuj zapisy gry":"Back up game saves"} onChange={()=>void run(()=>window.electron.krystaCloudMedia("backupSaves",cfg.backupSaves===false))} />
                 <CheckboxField checked={cfg.backupAchievements !== false} disabled={busy || !accounts?.google} label={pl?"Synchronizuj osiągnięcia":"Back up achievements"} onChange={()=>void run(()=>window.electron.krystaCloudMedia("backupAchievements",cfg.backupAchievements===false))} />
+                <CheckboxField checked={cfg.backupArtwork !== false} disabled={busy || !accounts?.google} label={pl?"Synchronizuj grafiki i miniatury":"Back up artwork"} onChange={()=>void run(()=>window.electron.krystaCloudMedia("backupArtwork",cfg.backupArtwork===false))} />
                 <CheckboxField checked={cfg.backupSouvenirs !== false} disabled={busy || !accounts?.google} label={pl?"Synchronizuj pamiątki":"Back up souvenirs"} onChange={()=>void run(()=>window.electron.krystaCloudMedia("backupSouvenirs",cfg.backupSouvenirs===false))} />
                 <CheckboxField checked={cfg.backupScreenshots === true} disabled={busy || !accounts?.google} label={pl ? "Synchronizuj zrzuty ekranu" : "Back up screenshots"} onChange={() => void run(() => window.electron.krystaCloudMedia("backupScreenshots", !cfg.backupScreenshots))} />
                 <CheckboxField checked={cfg.backupRecordings === true} disabled={busy || !accounts?.google} label={pl ? "Synchronizuj nagrania" : "Back up recordings"} onChange={() => void run(() => window.electron.krystaCloudMedia("backupRecordings", !cfg.backupRecordings))} />
