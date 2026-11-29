@@ -82,6 +82,7 @@ async function selected(c:Config,kind:SyncKind,key?:string) {
 function syncSelectionChanged() {
   backgroundController?.abort();
   metadataDue=0;
+  initialScanScope=undefined;
 }
 ipcMain.handle("krysta:cloud-selection",async(_e,shop?:GameShop,id?:string)=>{
   const c=await config();
@@ -246,6 +247,12 @@ ipcMain.handle("krysta:cloud-config", config);
 ipcMain.handle("krysta:cloud-provider", async (_e, p: unknown) => {
   if (p !== "google" && p !== "synology" && p !== "local" && p !== "hydra")
     throw Error("Invalid provider");
+  const current = await config();
+  if (current.provider === p) return current;
+  backgroundController?.abort();
+  confirmedSaveSync.clear();
+  initialScanScope = undefined;
+  metadataDue = 0;
   return save({ provider: p, autoBackup: false });
 });
 ipcMain.handle("krysta:cloud-folder", async () => {
@@ -1086,6 +1093,8 @@ async function clearCloudIssue(scope:string, category:string) {
 const autoResults = new Map<string, AutoResult>();
 type DeferredGameBackup = {provider:Provider; folder?:string; identity?:string; generation:string; attempts:number; nextAttemptAt:number};
 const deferredGameBackups = db.sublevel<string,DeferredGameBackup>("krysta-deferred-game-backups-v1",{valueEncoding:"json"});
+const initialSaveChecks = db.sublevel<string,boolean>("krysta-auto-initial-save-checks-v1",{valueEncoding:"json"});
+let initialScanScope: string | undefined;
 let previousRunning = new Set(gamesPlaytime.keys());
 let shuttingDown = false;
 let backgroundController: AbortController | undefined;
@@ -1109,6 +1118,25 @@ async function enqueueExitedGames(keys:string[]) {
   }
   metadataDue = 0;
 }
+// Seed the existing library once per Google account and game. Do not repeatedly
+// scan every game on the 15-second wake timer. A durable job is written before
+// marking the game as seeded, so an interrupted setup resumes safely.
+async function seedInitialSaveChecks(c:Config, identity:string, signal:AbortSignal) {
+  if (initialScanScope===identity || c.provider!=="google") return;
+  for await (const [key,game] of gamesSublevel.iterator()) {
+    if (paused() || signal.aborted) return;
+    if (game.isDeleted || (!game.executablePath && !(game.playTimeInMilliseconds>0))) continue;
+    if (!await selected(c,"backupSaves",key)) continue;
+    const marker=identity+":"+key;
+    if (await initialSaveChecks.get(marker)) continue;
+    const existing=await deferredGameBackups.get(key);
+    if (!existing || existing.provider!==c.provider || existing.identity!==identity) {
+      await deferredGameBackups.put(key,{provider:c.provider,folder:c.folder,identity,generation:randomUUID(),attempts:0,nextAttemptAt:Date.now()});
+    }
+    await initialSaveChecks.put(marker,true);
+  }
+  if (!paused() && !signal.aborted) initialScanScope=identity;
+}
 async function runBackgroundSync() {
   if (backgroundBusy || paused()) return;
   backgroundBusy = true;
@@ -1124,9 +1152,13 @@ async function runBackgroundSync() {
     // A failed upload already owns a persistent snapshot ID. Flush it before
     // creating another snapshot so an offline retry cannot fork the history.
     await flushPendingCloudSaves();
+    if (c.provider==="google" && identity) await seedInitialSaveChecks(c,identity,signal);
+    let processed=0;
     for await (const [key,job] of deferredGameBackups.iterator()) {
       if (paused() || signal.aborted) return;
       if (job.nextAttemptAt > Date.now() || job.provider !== c.provider || job.folder !== c.folder || job.identity !== identity) continue;
+      // Bound work per pass so a large initial queue cannot starve media sync.
+      if (processed++>=3) break;
       const game = await gamesSublevel.get(key);
       if (!game || game.isDeleted) {
         if ((await deferredGameBackups.get(key))?.generation === job.generation) await deferredGameBackups.del(key);
@@ -1188,7 +1220,7 @@ ipcMain.handle("krysta:cloud-auto", async (_e, enabled: unknown) => {
     if (answer.response !== 1) return c;
   } else backgroundController?.abort();
   const result = await save({...c,autoBackup:enabled,...(enabled && c.provider === "google" ? {syncBeforeLaunch:c.syncBeforeLaunch ?? true,backupScreenshots:c.backupScreenshots ?? true,backupRecordings:c.backupRecordings ?? true} : {})});
-  if (enabled) { metadataDue = 0; wakeBackgroundSync(); }
+  if (enabled) { initialScanScope=undefined; metadataDue = 0; wakeBackgroundSync(); }
   return result;
 });
 ipcMain.handle("krysta:cloud-auto-status", (_e,shop:GameShop,id:string) => autoResults.get(levelKeys.game(shop,id)) ?? null);
@@ -1281,13 +1313,17 @@ ipcMain.handle("krysta:cloud-warning-status", async (_e,shop:GameShop,id:string)
 });
 onTrackedGamesRunningChange(() => {
   const now = new Set(gamesPlaytime.keys());
-  if (now.size) backgroundController?.abort();
+  if (hasTrackedGamesRunning()) backgroundController?.abort();
   for (const key of now) confirmedSaveSync.delete(key);
   const exited = [...previousRunning].filter(key=>!now.has(key));
+  const started = [...now].filter(key=>!previousRunning.has(key));
   previousRunning = now;
-  if (exited.length && !shuttingDown) {
-    enqueueChain = enqueueChain.then(()=>enqueueExitedGames(exited)).catch(error=>{ console.warn("[Krysta Cloud] Cannot persist game backup job",error); });
-    if (!now.size) void enqueueChain.then(wakeBackgroundSync);
+  // Persist an intent at launch as well as exit; if Krysta is closed before
+  // the game exits, the next idle startup can still capture its saves.
+  const changed=[...new Set([...started,...exited])];
+  if (changed.length && !shuttingDown) {
+    enqueueChain = enqueueChain.then(()=>enqueueExitedGames(changed)).catch(error=>{ console.warn("[Krysta Cloud] Cannot persist game backup job",error); });
+    if (!hasTrackedGamesRunning()) void enqueueChain.then(wakeBackgroundSync);
   }
 });
 const automaticCloudTimer = setInterval(wakeBackgroundSync,15000);
