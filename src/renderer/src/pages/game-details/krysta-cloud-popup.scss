@@ -38,3 +38,7 @@
 .krysta-cloud-popup__actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .krysta-cloud-popup__actions > button { flex: 1; min-width: 145px; }
 .krysta-cloud-popup__body p { line-height: 1.5; overflow-wrap: anywhere; }
+
+.krysta-cloud-popup__message { padding: 10px 12px; border-radius: 6px; border: 1px solid rgba(128,128,128,.24); background: rgba(128,128,128,.05); }
+.krysta-cloud-popup__message--error { border-color: rgba(243,182,90,.5); }
+.krysta-cloud-popup__comparison { padding: 10px 12px; background: rgba(128,128,128,.07); border-radius: 6px; }
