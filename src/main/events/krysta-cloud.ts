@@ -1269,6 +1269,24 @@ ipcMain.handle("krysta:cloud-indicator", async (_e,shop:GameShop,id:string) => {
   if (!c.autoBackup && !c.syncBeforeLaunch) return {provider,state:"disabled" as const};
   return {provider,state:"waiting" as const};
 });
+// Hash only already indexed game photos, and reuse results while the file
+// is unchanged. Never read the contents of recordings for gallery deduplication.
+const galleryPhotoHashes = new Map<string,{size:number;mtimeMs:number;hash:string}>();
+async function galleryPhotoFingerprint(file:string):Promise<string|undefined> {
+  try {
+    const st=await fs.lstat(file);
+    if(!st.isFile()||st.isSymbolicLink()||st.size===0||st.size>40*1024**2)return undefined;
+    const cached=galleryPhotoHashes.get(file);
+    if(cached&&cached.size===st.size&&cached.mtimeMs===st.mtimeMs)return cached.hash;
+    if(hasTrackedGamesRunning())return undefined;
+    const hash=await fileHash(file);
+    const after=await fs.lstat(file);
+    if(!after.isFile()||after.isSymbolicLink()||after.size!==st.size||after.mtimeMs!==st.mtimeMs)return undefined;
+    if(galleryPhotoHashes.size>=1024)galleryPhotoHashes.delete(galleryPhotoHashes.keys().next().value!);
+    galleryPhotoHashes.set(file,{size:st.size,mtimeMs:st.mtimeMs,hash});
+    return hash;
+  }catch{return undefined;}
+}
 ipcMain.handle("krysta:game-media-status",async(_e,shop:GameShop,id:string)=>{
   const key=levelKeys.game(shop,id);
   const game=await gamesSublevel.get(key);
@@ -1305,7 +1323,13 @@ ipcMain.handle("krysta:game-media-status",async(_e,shop:GameShop,id:string)=>{
   }
   const result=await Promise.all([summarize([...photos.values()],["Zdjęcia i nagrania","Pamiątki"]),summarize(await Promise.all(clips.map(async clip=>({file:await recordingFilePath(clip.id).catch(()=>""),category:"Nagrania",enabled:selection.backupRecordings}))),["Zdjęcia i nagrania"])]);
   if((HydraApi.getAuthContext()?.userId??null)!==ownerId)return {screenshots:empty,recordings:empty,clips:[]};
-  return {screenshots:result[0],recordings:result[1],clips};
+  const fingerprints:Record<string,string>=Object.create(null);
+  for(const photo of photos.values()){
+    const hash=await galleryPhotoFingerprint(photo.file);
+    if(hash)fingerprints[photo.file]=hash;
+  }
+  if((HydraApi.getAuthContext()?.userId??null)!==ownerId)return {screenshots:empty,recordings:empty,clips:[]};
+  return {screenshots:result[0],recordings:result[1],clips,photoFingerprints:fingerprints};
 });
 ipcMain.handle("krysta:cloud-warning-status", async (_e,shop:GameShop,id:string) => {
   const c = await config();
