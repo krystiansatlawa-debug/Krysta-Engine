@@ -106,3 +106,21 @@ export function mapRelocatedSaveFiles(originals: readonly string[], locals: read
   }
   return result;
 }
+
+export type SaveFormat = "gzip" | "zip" | "sqlite" | "gvas" | "json" | "xml" | "unknown";
+export function identifySaveFormat(bytes: Uint8Array): SaveFormat {
+  const b = Buffer.from(bytes);
+  if (b.length >= 2 && b[0] === 0x1f && b[1] === 0x8b) return "gzip";
+  if (b.length >= 4 && b[0] === 0x50 && b[1] === 0x4b && ((b[2] === 3 && b[3] === 4) || (b[2] === 5 && b[3] === 6))) return "zip";
+  if (b.subarray(0,16).toString("ascii") === "SQLite format 3\0") return "sqlite";
+  if (b.subarray(0,4).toString("ascii") === "GVAS") return "gvas";
+  const text = b.toString("utf8").replace(/^\uFEFF/, "").trimStart();
+  if (/^(?:\{\s*(?:"|\})|\[\s*(?:"|\{|\[|\]|-?\d|true|false|null))/.test(text)) return "json";
+  if (/^<\?xml\s/.test(text)) return "xml";
+  return "unknown";
+}
+export function compareSaveFormats(source: Uint8Array, target: Uint8Array): "mismatch" | "matching-container" | "unknown" {
+  const a = identifySaveFormat(source), b = identifySaveFormat(target);
+  if (a === "unknown" || b === "unknown") return "unknown";
+  return a === b ? "matching-container" : "mismatch";
+}
