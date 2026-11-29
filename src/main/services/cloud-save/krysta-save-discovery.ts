@@ -84,3 +84,25 @@ export function selectAlternateGameSaveFiles(data: LudusaviBackup | null, steamI
     })
   ))];
 }
+
+/** Match only independently discovered local files, never create a path from remote input.
+ * A unique matching save filename is a relocation candidate, not proof of format compatibility.
+ */
+export function mapRelocatedSaveFiles(originals: readonly string[], locals: readonly string[], windows: boolean): Map<string,string> | null {
+  const normalize = (value: string) => {
+    const slash = value.replace(/\\/g, "/");
+    return windows ? slash.toLowerCase() : slash;
+  };
+  const basename = (value: string) => normalize(value).split("/").pop() ?? "";
+  const result = new Map<string,string>();
+  const used = new Set<string>();
+  for (const original of originals) {
+    const exact = locals.filter(local => normalize(local) === normalize(original));
+    const matches = exact.length ? exact : locals.filter(local =>
+      basename(local) === basename(original) && isKrystaSaveCandidate(local, false));
+    if (matches.length !== 1 || used.has(normalize(matches[0]))) return null;
+    used.add(normalize(matches[0]));
+    result.set(original, matches[0]);
+  }
+  return result;
+}
