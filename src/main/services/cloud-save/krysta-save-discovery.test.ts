@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { LudusaviBackup, LudusaviScanChange } from "@types";
-import { isKrystaSaveCandidate, selectLudusaviSaveFiles } from "./krysta-save-discovery.js";
+import { isKrystaSaveCandidate, selectLudusaviSaveFiles, selectAlternateGameSaveFiles } from "./krysta-save-discovery.js";
 
 const processed: LudusaviScanChange = { decision: "Processed", change: "New", bytes: 100 };
 const fixture = (games: LudusaviBackup["games"]): LudusaviBackup => ({
@@ -42,4 +42,16 @@ test("broad manifest fallback requires positive save evidence", () => {
   assert.equal(isKrystaSaveCandidate("/game/saves/slot.dat", false), true);
   assert.equal(isKrystaSaveCandidate("/game/slot.sav", false), true);
   assert.equal(isKrystaSaveCandidate("C:\\Users\\User\\Game\\SRDR30000", false), true);
+});
+
+test("alternate manifests isolate exact Steam app IDs and ignore metadata", () => {
+  const data = fixture({ "Goldberg (Emulator)": { ...processed, files: {
+    "C:/Users/User/AppData/Roaming/Goldberg SteamEmu Saves/123/remote/slot.dat": processed,
+    "C:/Users/User/AppData/Roaming/Goldberg SteamEmu Saves/1234/remote/slot.dat": processed,
+    "C:/Users/User/AppData/Roaming/Goldberg SteamEmu Saves/123/remote/achievements.json": processed,
+  } } });
+  assert.deepEqual(selectAlternateGameSaveFiles(data, "123"), [
+    "C:/Users/User/AppData/Roaming/Goldberg SteamEmu Saves/123/remote/slot.dat"
+  ]);
+  assert.deepEqual(selectAlternateGameSaveFiles(data, ""), []);
 });
