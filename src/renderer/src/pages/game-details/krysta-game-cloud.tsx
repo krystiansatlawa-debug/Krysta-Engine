@@ -398,6 +398,7 @@ function GameCloudMedia({ shop, objectId, title }: { shop: GameShop; objectId: s
   const pl = i18n.language.startsWith("pl");
   const [shots, setShots] = useState<LocalScreenshot[]>([]);
   const [clips, setClips] = useState<Recording[]>([]);
+  const [souvenirs, setSouvenirs] = useState<Awaited<ReturnType<typeof window.electron.getKrystaLocalGameSouvenirs>>>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [refresh, setRefresh] = useState(0);
@@ -409,23 +410,25 @@ function GameCloudMedia({ shop, objectId, title }: { shop: GameShop; objectId: s
     void Promise.allSettled([
       window.electron.getLocalScreenshotsForGame(shop, objectId),
       window.electron.krystaRecordingsState(),
-    ]).then(([images, recordings]) => {
+      window.electron.getKrystaLocalGameSouvenirs(shop, objectId),
+    ]).then(([images, recordings, achievements]) => {
       if (!active) return;
       setShots(images.status === "fulfilled" ? images.value : []);
       setClips(recordings.status === "fulfilled" ? recordings.value.clips.filter(c =>
         c.shop && c.objectId ? c.shop === shop && c.objectId === objectId :
           c.game === title.slice(0, 300)
       ) : []);
-      if (images.status === "rejected" || recordings.status === "rejected")
+      setSouvenirs(achievements.status === "fulfilled" ? achievements.value : []);
+      if (images.status === "rejected" || recordings.status === "rejected" || achievements.status === "rejected")
         setError(pl ? "Nie udało się wczytać części galerii." : "Some media could not be loaded.");
       setLoading(false);
     });
     return () => { active = false; };
   }, [shop, objectId, title, refresh, pl]);
-  const media: GalleryMediaItem[] = shots.map(s => ({
-    id: s.clientId, type: "image", src: toLocalScreenshotUrl(s.path),
+  const media: GalleryMediaItem[] = [...shots.map(s => ({
+    id: s.clientId, type: "image" as const, src: toLocalScreenshotUrl(s.path),
     thumbnail: toLocalScreenshotUrl(s.previewPath ?? s.path), alt: title,
-  }));
+  })), ...souvenirs.map(s => ({ id: "souvenir:" + s.id, type: "image" as const, src: toLocalScreenshotUrl(s.path), thumbnail: toLocalScreenshotUrl(s.path), alt: s.achievementNames.join(" · ") || title }))];
   const index = media.findIndex(m => m.id === selected);
   const openClip = async (id: string) => {
     try { await window.electron.krystaRecordingOpen(id); }
@@ -443,6 +446,15 @@ function GameCloudMedia({ shop, objectId, title }: { shop: GameShop; objectId: s
         {shots.map(s => <button type="button" key={s.clientId} onClick={() => setSelected(s.clientId)} style={{cursor:"pointer",textAlign:"left"}}>
           <img src={toLocalScreenshotUrl(s.previewPath ?? s.path)} alt={title} loading="lazy" style={{width:"100%",aspectRatio:"16/9",objectFit:"cover"}} />
           <span>{new Date(s.capturedAt).toLocaleString(i18n.language)}</span>
+        </button>)}
+      </div>
+      <h4>{pl ? "Pamiątki osiągnięć" : "Achievement souvenirs"} ({souvenirs.length})</h4>
+      {!loading && souvenirs.length === 0 && <p>{pl ? "Brak lokalnych zdjęć osiągnięć tej gry." : "No local achievement screenshots for this game."}</p>}
+      <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill, minmax(160px, 1fr))",gap:12}}>
+        {souvenirs.map(s => <button type="button" key={s.id} onClick={() => setSelected("souvenir:" + s.id)} style={{cursor:"pointer",textAlign:"left"}}>
+          <img src={toLocalScreenshotUrl(s.path)} alt={s.achievementNames.join(" · ") || title} loading="lazy" style={{width:"100%",aspectRatio:"16/9",objectFit:"cover"}} />
+          <span>{s.achievementNames.join(" · ")}</span>
+          <p>{new Date(s.capturedAt).toLocaleString(i18n.language)}</p>
         </button>)}
       </div>
       <h4>{pl ? "Nagrania" : "Recordings"} ({clips.length})</h4>
