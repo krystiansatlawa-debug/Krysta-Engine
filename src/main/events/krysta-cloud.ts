@@ -290,14 +290,20 @@ async function discover(shop: GameShop, id: string, signal?: AbortSignal) {
   // Use the canonical manifest title first: the launcher title or ID may not
   // be the key understood by the standalone Ludusavi database.
   const identities = [...new Set([manifestKey, game.title, game.remoteId, id].filter((value): value is string => typeof value === "string" && value.length > 0))];
-  const deadline = AbortSignal.timeout(15000);
+  const deadline = AbortSignal.timeout(90000);
   const previewSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  const resolvedTitle = await Ludusavi.findTitle(shop, game.title, id, previewSignal).catch(error => {
+    signal?.throwIfAborted();
+    console.warn("[Krysta Cloud] Ludusavi title lookup failed", error instanceof Error ? error.message : String(error));
+    return null;
+  });
+  if (resolvedTitle && !identities.includes(resolvedTitle)) identities.unshift(resolvedTitle);
   for (const identity of identities) {
     signal?.throwIfAborted();
     if (deadline.aborted) break;
     const data = await Ludusavi.getBackupPreview(shop,identity,context.pathContext.winePrefixPath,previewSignal)
-      .catch(()=>{signal?.throwIfAborted();return null;});
-    const files = await verify(selectLudusaviSaveFiles(data,identities),false);
+      .catch(error=>{signal?.throwIfAborted();console.warn("[Krysta Cloud] Ludusavi preview failed", error instanceof Error ? error.message : String(error));return null;});
+    const files = await verify(selectLudusaviSaveFiles(data,[identity]),false);
     if (files.length) return files;
   }
   return [];
