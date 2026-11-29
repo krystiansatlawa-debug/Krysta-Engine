@@ -43,7 +43,9 @@ type Settings = {
   preSeconds: number;
   quality: number;
   fps: number;
-  limitGb: number;
+  codec: "auto" | "avc" | "hevc" | "av1";
+  hardwareOnly: boolean;
+  limitGb?: number; // legacy setting, ignored
   hotkey: string;
   hotkeyVersion: 1;
   controllerCombo: ScreenshotGamepadButton[];
@@ -62,7 +64,8 @@ type Clip = {
   before?: number;
 };
 type Result = {
-  data: string;
+  data?: string;
+  exportSize?: number;
   duration: number;
   audio: boolean;
   thumbnail?: string;
@@ -88,18 +91,17 @@ const defaults: Settings = {
   preSeconds: 0,
   quality: 1080,
   fps: 30,
-  limitGb: 10,
+  codec: "auto",
+  hardwareOnly: true,
   hotkey: "F9",
   hotkeyVersion: 1,
   controllerCombo: [],
 };
 const durations = [5, 10, 15, 30, 45, 60],
   preDurations = [0, 5, 10, 15, 30],
-  qualities = [720, 1080, 1440],
-  frameRates = [30, 60],
-  limits = [1, 5, 10, 20, 50],
+  qualities = [720, 1080, 1440, 2160],
+  frameRates = [30, 60, 120],
   hotkeys = ["", "Control+Shift+F9", "Control+Shift+F8", "Alt+F9", "F9"];
-const maxBytes = 96 * 1024 * 1024;
 const root = () => path.join(app.getPath("userData"), "recordings");
 const settingsPath = () => path.join(root(), "settings.json");
 const folder = (s: Settings) => s.folder || root();
@@ -162,7 +164,8 @@ function normalize(value: unknown, migrateLegacy = false): Settings | null {
     !preDurations.includes(s.preSeconds) ||
     !qualities.includes(s.quality) ||
     !frameRates.includes(s.fps) ||
-    !limits.includes(s.limitGb) ||
+    !["auto","avc","hevc","av1"].includes(s.codec) ||
+    typeof s.hardwareOnly !== "boolean" ||
     !hotkeys.includes(s.hotkey)
   )
     return null;
@@ -206,7 +209,6 @@ let controllerCombo: Settings["controllerCombo"] = [];
 let storageQueue: Promise<unknown> = Promise.resolve();
 let spaceCache: {
   dir: string;
-  limit: number;
   checked: number;
   ok: boolean;
 } | null = null;
@@ -220,17 +222,14 @@ async function enoughSpace(s: Settings, bytes: number, cache = false) {
   if (
     cache &&
     spaceCache?.dir === dir &&
-    spaceCache.limit === s.limitGb &&
     Date.now() - spaceCache.checked < 10000
   )
     return spaceCache.ok;
   await fs.mkdir(dir, { recursive: true });
-  const used = (await list(dir)).reduce((n, c) => n + c.size, 0);
   const disk = await fs.statfs(dir);
   const ok =
-    used + bytes <= s.limitGb * 1024 ** 3 &&
     disk.bavail * disk.bsize >= bytes + 32 * 1024 ** 2;
-  if (cache) spaceCache = { dir, limit: s.limitGb, checked: Date.now(), ok };
+  if (cache) spaceCache = { dir, checked: Date.now(), ok };
   return ok;
 }
 
@@ -345,7 +344,7 @@ async function safeClip(id: unknown, dir: string, format?: RecordingFormat) {
     file = path.join(dir, `${id}.mp4`);
     return fs.lstat(file);
   });
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.size > maxBytes)
+  if (!stat.isFile() || stat.isSymbolicLink())
     throw Error("Invalid recording");
   return { file, stat };
 }
@@ -406,30 +405,19 @@ async function persist(
   names: string[],
   manual = false
 ) {
-  if (
-    !result ||
-    typeof result.data !== "string" ||
-    result.data.length > Math.ceil(maxBytes / 3) * 4 + 4 ||
-    !Number.isFinite(result.duration) ||
-    result.duration < 1 ||
-    result.duration >
-      (manual ? 60 * 60 : a.prefs.seconds + a.prefs.preSeconds + 4)
-  )
-    throw Error("Recording incomplete or too short");
-  const bytes = Buffer.from(result.data, "base64");
-  const format = result.format ?? "webm";
-  if (
-    !bytes.length ||
-    bytes.length > maxBytes ||
-    !isRecordingFormat(format) ||
-    (format === "webm"
-      ? bytes.subarray(0, 4).toString("hex") !== "1a45dfa3"
-      : bytes.length < 16 ||
-        bytes.subarray(4, 8).toString("ascii") !== "ftyp" ||
-        bytes.readUInt32BE(0) < 16 ||
-        bytes.readUInt32BE(0) > bytes.length)
-  )
-    throw Error("Invalid recording file");
+  if (!result || !Number.isFinite(result.duration) || result.duration<1 || (!manual && result.duration>a.prefs.seconds+a.prefs.preSeconds+4)) throw Error("Recording incomplete or too short");
+  const legacy=typeof result.data==="string"?Buffer.from(result.data,"base64"):null;
+  const size=legacy?.length ?? result.exportSize;
+  const format=result.format??"webm";
+  if(typeof size!=="number" || !Number.isSafeInteger(size) || size<4 || !isRecordingFormat(format)) throw Error("Invalid recording file");
+  const readChunk=async(offset:number,length:number):Promise<Buffer>=>{
+    if(legacy)return legacy.subarray(offset,offset+length);
+    const bytes=await a.win.webContents.executeJavaScript("globalThis.krystaReadExport("+offset+","+length+")",true);
+    if(!Array.isArray(bytes)||bytes.length!==length||bytes.some(v=>!Number.isInteger(v)||v<0||v>255))throw Error("Incomplete recording export");
+    return Buffer.from(bytes);
+  };
+  const prefix=await readChunk(0,Math.min(size,16));
+  if(format==="webm"?prefix.subarray(0,4).toString("hex")!=="1a45dfa3":prefix.length<16||prefix.subarray(4,8).toString("ascii")!=="ftyp"||prefix.readUInt32BE(0)<16||prefix.readUInt32BE(0)>size)throw Error("Invalid recording file");
   const dir = folder(a.prefs);
   const id = randomUUID();
   const clip: Clip = {
@@ -443,17 +431,35 @@ async function persist(
         Math.max(0, Math.min(result.before, a.prefs.preSeconds)) * 10
       ) / 10,
     audio: result.audio === true,
-    size: bytes.length,
+    size,
     format,
     thumbnail: thumbnail(result.thumbnail) ? result.thumbnail : undefined,
   };
-  await serializeStorage(async () => {
-    if (!(await enoughSpace(a.prefs, bytes.length)))
-      throw Error(
-        "Limit nagrań lub brak miejsca / Recording limit or insufficient disk space"
-      );
-    await writeClip(dir, clip, bytes);
-  });
+  try {
+    await serializeStorage(async()=>{
+      if(!await enoughSpace(a.prefs,size))throw Error("Brak miejsca na dysku / Insufficient disk space");
+      const file=path.join(dir,id+"."+format),info=path.join(dir,id+".json");
+      const handle=await fs.open(file,"wx");
+      let infoCreated=false;
+      try {
+        for(let offset=0;offset<size;offset+=1024*1024){
+          const chunk=await readChunk(offset,Math.min(1024*1024,size-offset));
+          await handle.writeFile(chunk);
+        }
+        await handle.close();
+        const meta=await fs.open(info,"wx",0o600);
+        infoCreated=true;
+        try{await meta.writeFile(JSON.stringify(clip));}finally{await meta.close();}
+      }catch(error){
+        await handle.close().catch(()=>{});
+        await fs.rm(file,{force:true}).catch(()=>{});
+        if(infoCreated)await fs.rm(info,{force:true}).catch(()=>{});
+        throw error;
+      }finally{spaceCache=null;}
+    });
+  }finally{
+    if(!legacy&&!a.win.isDestroyed())await a.win.webContents.executeJavaScript("globalThis.krystaReleaseExport()",true).catch(()=>{});
+  }
 }
 async function writeClip(dir: string, clip: Clip, bytes: Uint8Array) {
   const file = path.join(dir, `${clip.id}.${clip.format}`),
@@ -505,7 +511,6 @@ export async function saveTrimmedRecording(
     throw Error("Invalid trim range");
   if (
     !(data instanceof Uint8Array) ||
-    data.byteLength > maxBytes ||
     data.byteLength < 4 ||
     Buffer.from(data.subarray(0, 4)).toString("hex") !== "1a45dfa3"
   )
@@ -682,7 +687,7 @@ async function openCapture(
       prepareHardwareEncoder(win).then((preferNvidia) =>
         win.webContents.executeJavaScript(
           "globalThis.krystaStart(" +
-            JSON.stringify({ ...prefs, maxBytes, preferNvidia }) +
+            JSON.stringify({ ...prefs, chunkedExport:true, preferNvidia }) +
             ")",
           true
         )
@@ -968,6 +973,7 @@ export async function openRecording(id: unknown) {
   const error = await shell.openPath(file);
   if (error) throw Error(error);
 }
+export async function recordingFilePath(id:unknown) { return (await safeClip(id,folder(await settings()))).file; }
 export async function readRecording(id: unknown) {
   const { file } = await safeClip(id, folder(await settings()));
   return new Uint8Array(await fs.readFile(file));

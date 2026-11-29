@@ -96,22 +96,14 @@ export function SettingsAchievementRecordings() {
           {
             key: "quality",
             label: pl ? "Rozdzielczość (maks.)" : "Resolution (max)",
-            values: [720, 1080, 1440],
+            values: [720, 1080, 1440, 2160],
             suffix: "p",
           },
           {
             key: "fps",
             label: pl ? "Liczba klatek (maks.)" : "Frame rate (max)",
-            values: [30, 60],
+            values: [30, 60, 120],
             suffix: " FPS",
-          },
-          {
-            key: "limitGb",
-            label: pl
-              ? "Limit miejsca na nagrania"
-              : "Recordings storage limit",
-            values: [1, 5, 10, 20, 50],
-            suffix: " GB",
           },
         ] as const
       ).map((field) => (
@@ -136,6 +128,9 @@ export function SettingsAchievementRecordings() {
           }
         />
       ))}
+      <SelectField className="settings-screenshots__select" label={pl?"Kodek sprzętowy":"Hardware codec"} value={state?.settings.codec??"auto"} options={[{key:"auto",value:"auto",label:"Auto"},{key:"avc",value:"avc",label:"H.264"},{key:"hevc",value:"hevc",label:"HEVC / H.265"},{key:"av1",value:"av1",label:"AV1"}]} disabled={disabled||!state?.settings.enabled} onChange={e=>void update({codec:e.target.value as "auto"|"avc"|"hevc"|"av1"})}/>
+      <CheckboxField label={pl?"Tylko enkoder sprzętowy (minimalne obciążenie CPU)":"Hardware encoder only (low CPU overhead)"} checked={state?.settings.hardwareOnly??true} disabled={disabled||!state?.settings.enabled} onChange={()=>void update({hardwareOnly:!(state?.settings.hardwareOnly??true)})}/>
+      <small>{pl?"Brak limitu rozmiaru nagrań w Kryście; wymagane wolne miejsce na dysku. Dostępność kodeka i 120 FPS zależy od sprzętu.":"No Krysta recording size limit; free disk space required. Codec and 120 FPS availability depends on hardware."}</small>
       <SelectField
         className="settings-screenshots__select"
         label={
@@ -205,8 +200,8 @@ export function SettingsAchievementRecordings() {
       </div>
       <small>
         {pl
-          ? "Bufor działa w pamięci wyłącznie podczas gry w rozpoznanym aktywnym oknie. Zapis obejmuje do wybranej liczby sekund przed zdarzeniem (w zależności od gotowości bufora) oraz wybraną długość po nim. Po osiągnięciu limitu dysku nowe klipy nie są zapisywane; starsze nie są usuwane. Zmiana folderu nie przenosi wcześniejszych plików. Dźwięk systemowy może zawierać inne aplikacje, mikrofon nie jest nagrywany."
-          : "The in-memory buffer is active only in an identified foreground game. Clips contain up to the selected pre-event time depending on buffer readiness, plus the selected post-event duration. New clips are blocked at the storage limit; old clips are not deleted. Changing folders does not move existing files. System audio may include other apps; microphone is not recorded."}
+          ? "Bufor działa w pamięci wyłącznie podczas gry w rozpoznanym aktywnym oknie. Zapis obejmuje do wybranej liczby sekund przed zdarzeniem (w zależności od gotowości bufora) oraz wybraną długość po nim. Nagrania nie mają limitu rozmiaru narzuconego przez Krystę; wymagane jest wolne miejsce na dysku. Zmiana folderu nie przenosi wcześniejszych plików. Dźwięk systemowy może zawierać inne aplikacje, mikrofon nie jest nagrywany."
+          : "The in-memory buffer is active only in an identified foreground game. Clips contain up to the selected pre-event time depending on buffer readiness, plus the selected post-event duration. Recordings have no Krysta-imposed size cap; free disk space is required. Changing folders does not move existing files. System audio may include other apps; microphone is not recorded."}
       </small>
       {state && !state.supported && (
         <small>

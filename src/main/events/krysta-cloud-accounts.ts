@@ -988,21 +988,55 @@ export async function uploadAchievementBackup(identity: string, payload: string,
   if (!result.id) throw Error("Google Drive backup ID missing");
 }
 
-export async function uploadGoogleMedia(identity: string, name: string, bytes: Uint8Array, hash: string, signal: AbortSignal, game: GoogleGameFolder, category: "Nagrania" | "Zrzuty ekranu" | "Osiągnięcia") {
-  const g = (await read()).google;
-  if (!g || await directCloudIdentity("google") !== identity || signal.aborted) throw Error("Cloud account changed or cancelled");
-  if (bytes.byteLength > 96 * 1024 ** 2 || !/^[a-f0-9]{64}$/.test(hash)) throw Error("Invalid media");
-  const token = await getGoogleAccessToken(g);
-  const auth = { Authorization: "Bearer " + token.access_token };
-  const parent = await googleGameCategory(auth,game,category);
-  const q = "trashed = false and '" + parent + "' in parents and appProperties has { key='krystaMediaHash' and value='" + hash + "' }";
-  const lookup = await fetch("https://www.googleapis.com/drive/v3/files?" + new URLSearchParams({q, fields:"files(id)",pageSize:"1"}), {headers:auth,signal,redirect:"error"});
-  if (!lookup.ok) throw Error("Google media lookup failed");
-  if (((await lookup.json()) as {files?: {id:string}[]}).files?.length) return;
-  const boundary = "krysta_" + randomBytes(18).toString("hex");
-  const body = Buffer.concat([Buffer.from("--"+boundary+"\r\nContent-Type: application/json\r\n\r\n"+JSON.stringify({name,parents:[parent],appProperties:{krystaMediaHash:hash,krystaKind:"media-v1"}})+"\r\n--"+boundary+"\r\nContent-Type: application/octet-stream\r\n\r\n"),bytes,Buffer.from("\r\n--"+boundary+"--\r\n")]);
-  if (signal.aborted || await directCloudIdentity("google") !== identity) throw Error("Cloud account changed or cancelled");
-  const response = await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id",{method:"POST",headers:{...auth,"Content-Type":"multipart/related; boundary="+boundary},body:new Uint8Array(body),signal,redirect:"error"});
-  if (!response.ok) throw Error("Google media upload failed ("+response.status+")");
-  if (!((await response.json()) as {id?:string}).id) throw Error("Missing media ID");
+export async function uploadGoogleMedia(identity: string, name: string, file: string, hash: string, signal: AbortSignal, game: GoogleGameFolder, category: "Nagrania" | "Zrzuty ekranu" | "Osiągnięcia") {
+  const g=(await read()).google;
+  if(!g || await directCloudIdentity("google")!==identity || signal.aborted)throw Error("Cloud account changed or cancelled");
+  if(!/^[a-f0-9]{64}$/.test(hash))throw Error("Invalid media hash");
+  const before=await fs.lstat(file);
+  if(!before.isFile()||before.isSymbolicLink()||!before.size||!Number.isSafeInteger(before.size))throw Error("Invalid media file");
+  const handle=await fs.open(file,"r");
+  try{
+    const st=await handle.stat();
+    if(st.size!==before.size||st.mtimeMs!==before.mtimeMs||st.ino!==before.ino)throw Error("Media changed");
+    const token=await getGoogleAccessToken(g);
+    const auth={Authorization:"Bearer "+token.access_token};
+    const parent=await googleGameCategory(auth,game,category);
+    const q="trashed = false and '"+parent+"' in parents and appProperties has { key='krystaMediaHash' and value='"+hash+"' }";
+    const requestSignal=()=>AbortSignal.any([signal,AbortSignal.timeout(120000)]);
+    const lookup=await fetch("https://www.googleapis.com/drive/v3/files?"+new URLSearchParams({q,fields:"files(id,size,sha256Checksum)",pageSize:"100"}),{headers:auth,signal:requestSignal(),redirect:"error"});
+    if(!lookup.ok)throw Error("Google media lookup failed ("+lookup.status+")");
+    const matches=(await lookup.json()) as {files?:{id:string;size?:string;sha256Checksum?:string}[]};
+    if(matches.files?.some(f=>Number(f.size)===st.size&&f.sha256Checksum===hash))return;
+    const start=await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,size,sha256Checksum",{method:"POST",headers:{...auth,"Content-Type":"application/json; charset=UTF-8","X-Upload-Content-Type":"application/octet-stream","X-Upload-Content-Length":String(st.size)},body:JSON.stringify({name,parents:[parent],appProperties:{krystaMediaHash:hash,krystaKind:"media-v1"}}),signal:requestSignal(),redirect:"error"});
+    if(!start.ok)throw Error("Google media session failed ("+start.status+")");
+    const location=start.headers.get("location");
+    if(!location)throw Error("Missing Google upload session");
+    const url=new URL(location);
+    if(url.protocol!=="https:"||!["www.googleapis.com","googleapis.com"].includes(url.hostname)||url.username||url.password)throw Error("Invalid upload session host");
+    const chunkSize=8*1024*1024;
+    let offset=0;
+    let completed=false;
+    while(offset<st.size){
+      signal.throwIfAborted();
+      if(await directCloudIdentity("google")!==identity)throw Error("Cloud account changed");
+      const length=Math.min(chunkSize,st.size-offset);
+      const buffer=Buffer.allocUnsafe(length);
+      let read=0;
+      while(read<length){const part=await handle.read(buffer,read,length-read,offset+read);if(!part.bytesRead)throw Error("Media changed during upload");read+=part.bytesRead;}
+      const response=await fetch(url,{method:"PUT",headers:{...auth,"Content-Type":"application/octet-stream","Content-Length":String(length),"Content-Range":"bytes "+offset+"-"+(offset+length-1)+"/"+st.size},body:new Uint8Array(buffer),signal:requestSignal(),redirect:"manual"});
+      if(response.status===308){
+        const range=/^bytes=0-(\d+)$/.exec(response.headers.get("range")??"");
+        await response.body?.cancel();
+        const next=range?Number(range[1])+1:0;
+        if(next<=offset||next>offset+length||next>=st.size)throw Error("Invalid resumable upload acknowledgement");
+        offset=next;continue;
+      }
+      if(!response.ok)throw Error("Google media upload failed ("+response.status+")");
+      const result=await response.json() as {id?:string;size?:string;sha256Checksum?:string};
+      if(!result.id||Number(result.size)!==st.size||result.sha256Checksum!==hash)throw Error("KRYSTA_INTEGRITY: Google media checksum mismatch");
+      completed=true;offset=st.size;
+    }
+    const after=await handle.stat();
+    if(!completed||after.size!==st.size||after.mtimeMs!==st.mtimeMs)throw Error("Media changed during upload");
+  }finally{await handle.close();}
 }

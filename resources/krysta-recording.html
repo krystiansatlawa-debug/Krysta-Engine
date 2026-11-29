@@ -45,7 +45,7 @@
           if (ended || adaptationBusy) return;
           pressureSamples = delayed ? pressureSamples + 1 : 0;
           healthySamples = delayed ? 0 : healthySamples + 1;
-          const next = pressureSamples >= 3 ? 30 : healthySamples >= 15 ? config.fps : captureFps;
+          const next = pressureSamples >= 3 ? Math.max(30,captureFps/2) : healthySamples >= 15 ? config.fps : captureFps;
           if (next === captureFps) return;
           const track = stream?.getVideoTracks()[0];
           if (!track || track.readyState !== "live") return;
@@ -65,8 +65,8 @@
 
       function videoBitrate() {
         return Math.round(
-          ({ 720: 3000000, 1080: 5000000, 1440: 7000000 }[config.quality] ||
-            5000000) * (captureFps === 60 ? 1.3 : 1)
+          ({ 720: 6000000, 1080: 12000000, 1440: 22000000, 2160: 45000000 }[config.quality] ||
+            12000000) * Math.sqrt(captureFps / 30)
         );
       }
       function chooseMime() {
@@ -92,19 +92,14 @@
           latencyMode: "realtime",
           bitrateMode: "variable",
         };
-        // Electron's Chromium backend treats prefer-hardware as a hard
-        // requirement. It does not substitute a software video encoder.
-        if (
-          !(await muxer.canEncodeVideo("avc", {
-            ...videoConfig,
-            width,
-            height,
-            frameRate: config.fps,
-          }))
-        )
-          return null;
-
-        const audioConfig = { codec: "aac", bitrate: 128000 };
+        // Probe hardware support instead of assuming a codec is available.
+        const candidates = config.codec && config.codec !== "auto" ? [config.codec] : ["avc","hevc","av1"];
+        let codec;
+        for (const candidate of candidates) {
+          if (await muxer.canEncodeVideo(candidate,{...videoConfig,width,height,frameRate:config.fps}).catch(()=>false)) { codec=candidate; break; }
+        }
+        if (!codec) return null;
+        const audioConfig = { codec: "aac", bitrate: 192000 };
         if (audioTrack) {
           const { channelCount, sampleRate } = audioTrack.getSettings();
           const audioOptions = {
@@ -114,7 +109,52 @@
           };
           if (!(await muxer.canEncodeAudio("aac", audioOptions))) return null;
         }
-        return { muxer, videoTrack, audioTrack, videoConfig, audioConfig };
+        return { muxer, videoTrack, audioTrack, videoConfig, audioConfig, codec };
+      }
+      // Spool hardware MP4 fragments to browser-private disk storage, when
+      // available, rather than retaining the entire recording in memory.
+      let spoolCounter=0;
+      async function createSpool() {
+        if (!config.chunkedExport || !navigator.storage?.getDirectory || !globalThis.krystaRecordingMuxer?.StreamTarget) return null;
+        let root,name;
+        try {
+          root=await navigator.storage.getDirectory();
+          name="krysta-"+Date.now()+"-"+(++spoolCounter)+".mp4";
+          const handle=await root.getFileHandle(name,{create:true});
+          const writer=await handle.createWritable();
+          return {handle,writer,remove:async()=>{try{await root.removeEntry(name);}catch{}}};
+        } catch {
+          if(root&&name) await root.removeEntry(name).catch(()=>{});
+          return null;
+        }
+      }
+      let exportBlob=null, exportCleanup=null;
+      async function releaseExport(){
+        exportBlob=null;
+        const cleanup=exportCleanup;exportCleanup=null;
+        if(cleanup) await cleanup();
+      }
+      globalThis.krystaReleaseExport=releaseExport;
+      globalThis.krystaReadExport=async(offset,length)=>{
+        if(!exportBlob || !Number.isSafeInteger(offset) || offset<0 || !Number.isSafeInteger(length) || length<1 || length>4*1024*1024) throw Error("Invalid export range");
+        return Array.from(new Uint8Array(await exportBlob.slice(offset,offset+length).arrayBuffer()));
+      };
+      async function exportSegment(s) {
+        const blob=s.file ?? new Blob(s.chunks,{type:"video/"+s.format});
+        s.chunks=[];
+        if(config.chunkedExport){
+          await releaseExport();
+          exportBlob=blob;exportCleanup=s.cleanup??null;
+          return {exportSize:blob.size};
+        }
+        const data=await new Promise((resolve,reject)=>{
+          const reader=new FileReader();
+          reader.onload=()=>resolve(String(reader.result).split(",")[1]);
+          reader.onerror=()=>reject(reader.error);
+          reader.readAsDataURL(blob);
+        });
+        await s.cleanup?.();
+        return {data};
       }
       function stopSegment(s) {
         if (!s?.recording()) return;
@@ -144,13 +184,7 @@
           recorder.ondataavailable = (e) => {
             if (s.discard || !e.data.size) return;
             s.size += e.data.size;
-            if (s.size > config.maxBytes) {
-              s.error = Error("Recording size limit reached");
-              s.chunks = [];
-              stopSegment(s);
-              return;
-            }
-            s.chunks.push(e.data);
+             s.chunks.push(e.data);
           };
           recorder.onerror = (e) => {
             s.error = e.error || Error("Recording failed");
@@ -164,11 +198,12 @@
         return s;
       }
       async function nvidiaSegment(encoder) {
-        const { muxer, videoTrack, audioTrack, videoConfig, audioConfig } =
+        const { muxer, videoTrack, audioTrack, videoConfig, audioConfig, codec } =
           encoder;
-        const target = new muxer.BufferTarget();
+        const spool = await createSpool();
+        const target = spool ? new muxer.StreamTarget(spool.writer,{chunked:true,chunkSize:1024*1024}) : new muxer.BufferTarget();
         const output = new muxer.Output({
-          format: new muxer.Mp4OutputFormat(),
+          format: new muxer.Mp4OutputFormat(spool ? {fastStart:"fragmented",minimumFragmentDuration:2} : undefined),
           target,
         });
         const finishSignal = Promise.withResolvers();
@@ -197,16 +232,14 @@
         }
         function packetWritten(packet) {
           s.size += packet.byteLength;
-          if (s.size > config.maxBytes)
-            fail(Error("Recording size limit reached"));
-          else if (hasAudio && hasVideo) ready.resolve();
+          if (hasAudio && hasVideo) ready.resolve();
         }
         const video = new muxer.MediaStreamVideoTrackSource(
           videoTrack,
           {
             ...videoConfig,
             bitrate: videoBitrate(),
-            codec: "avc",
+            codec,
             sizeChangeBehavior: "contain",
             onEncodedPacket(packet) {
               hasVideo = true;
@@ -236,15 +269,20 @@
         s.done = finishSignal.promise.then(async () => {
           const duration = Math.max(0, (performance.now() - s.start) / 1000);
           try {
-            if (s.discard || s.error) await output.cancel();
-            else {
+            if (s.discard || s.error) {
+              await output.cancel();
+              await spool?.remove();
+            } else {
               await output.finalize();
-              if (!target.buffer || target.buffer.byteLength > config.maxBytes)
-                throw Error("Recording size limit reached");
-              if (!s.discard) s.chunks = [target.buffer];
+              if (spool) { s.file=await spool.handle.getFile(); s.cleanup=spool.remove; }
+              else {
+                if (!target.buffer) throw Error("Recording incomplete");
+                if (!s.discard) s.chunks = [target.buffer];
+              }
             }
           } catch (error) {
             s.error ||= error;
+            await spool?.remove().catch(()=>{});
           }
           return duration;
         });
@@ -279,18 +317,20 @@
         if (nvidiaEncoder) {
           try {
             return await nvidiaSegment(nvidiaEncoder);
-          } catch {
+          } catch (error) {
             nvidiaEncoder = null;
+            if (config.hardwareOnly) throw error;
             if (!stream?.active || ended) throw Error("Capture stream ended");
           }
         }
+        if (config.hardwareOnly) throw Error("Brak sprzętowego enkodera dla wybranego kodeka / Hardware encoder unavailable");
         return webmSegment();
       }
       function discard(s) {
         s.discard = true;
         s.chunks = [];
         stopSegment(s);
-        return s.done;
+        return s.done.then(async()=>{await s.cleanup?.();});
       }
       function stopRotation() {
         if (rotation) clearTimeout(rotation);
@@ -418,7 +458,7 @@
           });
         chosenMime = chooseMime();
         nvidiaEncoder = await chooseNvidiaEncoder().catch(() => null);
-        if (ended || (!chosenMime && !nvidiaEncoder)) {
+        if (ended || (!chosenMime && !nvidiaEncoder) || (config.hardwareOnly && !nvidiaEncoder)) {
           globalThis.krystaStop();
           throw Error("Video encoder unavailable");
         }
@@ -459,18 +499,9 @@
           const duration = await selectedManual.done;
           if (selectedManual.error) throw selectedManual.error;
           const format = selectedManual.format;
-          const blob = new Blob(selectedManual.chunks, {
-            type: "video/" + format,
-          });
-          selectedManual.chunks = [];
-          const data = await new Promise((resolve, reject) => {
-            const r = new FileReader();
-            r.onload = () => resolve(String(r.result).split(",")[1]);
-            r.onerror = () => reject(r.error);
-            r.readAsDataURL(blob);
-          });
+          const exported=await exportSegment(selectedManual);
           return {
-            data,
+            ...exported,
             duration,
             audio: stream.getAudioTracks().length > 0,
             before: 0,
@@ -513,15 +544,8 @@
           const duration = await selected.done;
           if (selected.error) throw selected.error;
           const format = selected.format;
-          const blob = new Blob(selected.chunks, { type: "video/" + format });
-          selected.chunks = [];
-          const data = await new Promise((resolve, reject) => {
-            const r = new FileReader();
-            r.onload = () => resolve(String(r.result).split(",")[1]);
-            r.onerror = () => reject(r.error);
-            r.readAsDataURL(blob);
-          });
-          return { data, duration, audio, thumbnail, before, format };
+          const exported=await exportSegment(selected);
+          return { ...exported, duration, audio, thumbnail, before, format };
         } finally {
           finish();
           stopPreview();

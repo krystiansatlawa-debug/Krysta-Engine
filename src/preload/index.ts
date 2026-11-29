@@ -187,7 +187,9 @@ contextBridge.exposeInMainWorld("electron", {
     preSeconds: number;
     quality: number;
     fps: number;
-    limitGb: number;
+    codec?: "auto" | "avc" | "hevc" | "av1";
+    hardwareOnly?: boolean;
+    limitGb?: number;
     hotkey: string;
     controllerCombo: ScreenshotGamepadButton[];
     folder?: string;

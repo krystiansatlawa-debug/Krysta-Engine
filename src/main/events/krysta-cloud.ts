@@ -34,7 +34,7 @@ import { LocalSouvenirAssetStore, PendingGroupedSouvenirStore } from "@main/serv
 import type { AutomaticGameStoryProgress, GameStoryProgress, GameShop } from "@types";
 
 import { getLocalScreenshots } from "@main/services/screenshots";
-import { recordingState, readRecording } from "@main/services/krysta-recordings";
+import { recordingState, recordingFilePath } from "@main/services/krysta-recordings";
 
 type Provider = "google" | "synology" | "local" | "hydra";
 type Config = {
@@ -940,6 +940,11 @@ async function backupSettingsToGoogle(expected: Config, signal: AbortSignal) {
     await achievementBackupState.put(stateKey, hash);
   } finally { settingsBackupBusy = false; }
 }
+async function hashMediaFile(file:string,signal:AbortSignal){
+  const hash=createHash("sha256");
+  for await(const chunk of createReadStream(file,{signal,highWaterMark:1024*1024})){signal.throwIfAborted();hash.update(chunk);}
+  return hash.digest("hex");
+}
 let mediaBusy = false;
 async function backupMediaToGoogle(c: Config, signal: AbortSignal) {
   if (mediaBusy || c.provider !== "google" || !c.autoBackup) return;
@@ -951,11 +956,11 @@ async function backupMediaToGoogle(c: Config, signal: AbortSignal) {
       const latest = await config();
       return !signal.aborted && !hasTrackedGamesRunning() && latest.provider === "google" && latest.autoBackup && (await effectiveSelection(latest,key))[kind];
     };
-    const send = async (name: string, bytes: Uint8Array, game: {key:string;title:string}, category: "Nagrania" | "Zrzuty ekranu") => {
-      const hash = createHash("sha256").update(bytes).digest("hex");
+    const send = async (name: string, file: string, game: {key:string;title:string}, category: "Nagrania" | "Zrzuty ekranu") => {
+      const hash = await hashMediaFile(file,signal);
       const key = "media-v2:" + identity + ":" + game.key + ":" + category + ":" + hash;
       if (await achievementBackupState.get(key).catch(() => undefined)) return;
-      await uploadGoogleMedia(identity, name, bytes, hash, AbortSignal.any([signal, AbortSignal.timeout(120000)]),game,category);
+      await uploadGoogleMedia(identity, name, file, hash, signal,game,category);
       await achievementBackupState.put(key, hash);
     };
     {
@@ -967,25 +972,23 @@ async function backupMediaToGoogle(c: Config, signal: AbortSignal) {
         const ext = path.extname(shot.path).toLowerCase();
         if (![".png",".jpg",".jpeg",".webp"].includes(ext)) continue;
         const st = await fs.lstat(shot.path).catch(() => null);
-        if (!st?.isFile() || st.isSymbolicLink() || st.size > 16 * 1024 ** 2) continue;
-        const bytes = await fs.readFile(shot.path);
-        if (game && !game.isDeleted && await allowed("backupScreenshots",gameKey)) await send("Krysta-screenshot-" + shot.clientId + ext, bytes,{key:digest(game.shop + ":" + game.objectId),title:game.title},"Zrzuty ekranu");
-        else if (!game && await allowed("backupScreenshots",gameKey)) await send("Krysta-screenshot-" + shot.clientId + ext,bytes,{key:digest("unassigned-media"),title:"Nieprzypisane"},"Zrzuty ekranu");
+        if (!st?.isFile() || st.isSymbolicLink()) continue;
+        if (game && !game.isDeleted && await allowed("backupScreenshots",gameKey)) await send("Krysta-screenshot-" + shot.clientId + ext, shot.path,{key:digest(game.shop + ":" + game.objectId),title:game.title},"Zrzuty ekranu");
+        else if (!game && await allowed("backupScreenshots",gameKey)) await send("Krysta-screenshot-" + shot.clientId + ext,shot.path,{key:digest("unassigned-media"),title:"Nieprzypisane"},"Zrzuty ekranu");
       }
     }
     {
       const library = (await gamesSublevel.values().all()).filter(game => !game.isDeleted);
       for (const clip of (await recordingState()).clips) {
         if (signal.aborted || hasTrackedGamesRunning()) break;
-        if (clip.size > 96 * 1024 ** 2) continue;
         const matches = library.filter(game => game.title.slice(0,300) === clip.game);
         const game = matches.length === 1 ? matches[0] : undefined;
         // Do not guess the owner of a legacy recording with ambiguous title.
         if (matches.length > 1) continue;
         const gameKey = game ? levelKeys.game(game.shop,game.objectId):undefined;
         if (!await allowed("backupRecordings",gameKey)) continue;
-        const bytes = await readRecording(clip.id);
-        if (await allowed("backupRecordings",gameKey)) await send("Krysta-recording-" + clip.id + "." + clip.format,bytes,game ? {key:digest(game.shop + ":" + game.objectId),title:game.title} : {key:digest("unassigned-media"),title:"Nieprzypisane"},"Nagrania");
+        const file = await recordingFilePath(clip.id);
+        if (await allowed("backupRecordings",gameKey)) await send("Krysta-recording-" + clip.id + "." + clip.format,file,game ? {key:digest(game.shop + ":" + game.objectId),title:game.title} : {key:digest("unassigned-media"),title:"Nieprzypisane"},"Nagrania");
       }
     }
   } finally { mediaBusy = false; }
@@ -1004,16 +1007,15 @@ async function backupSouvenirsToGoogle(c: Config, signal: AbortSignal) {
     const ext = path.extname(asset.screenshotPath).toLowerCase();
     if (![".png",".jpg",".jpeg",".webp"].includes(ext)) continue;
     const st = await fs.lstat(asset.screenshotPath).catch(() => null);
-    if (!st?.isFile() || st.isSymbolicLink() || st.size > 16 * 1024 ** 2) continue;
-    const bytes = await fs.readFile(asset.screenshotPath);
+    if (!st?.isFile() || st.isSymbolicLink()) continue;
     signal.throwIfAborted();
     if (hasTrackedGamesRunning()) return;
-    const hash = createHash("sha256").update(bytes).digest("hex");
+    const hash = await hashMediaFile(asset.screenshotPath,signal);
     const remoteKey = digest(game.shop + ":" + game.objectId);
     const stateKey = "souvenir-v1:" + identity + ":" + remoteKey + ":" + hash;
     if (await achievementBackupState.get(stateKey).catch(() => undefined) === hash) continue;
     if (!await selected(await config(),"backupSouvenirs",asset.gameKey)) continue;
-    await uploadGoogleMedia(identity,"Krysta-pamiatka-" + digest(asset.clientId).slice(0,32) + ext,bytes,hash,AbortSignal.any([signal,AbortSignal.timeout(120000)]),{key:remoteKey,title:game.title},"Osiągnięcia");
+    await uploadGoogleMedia(identity,"Krysta-pamiatka-" + digest(asset.clientId).slice(0,32) + ext,asset.screenshotPath,hash,signal,{key:remoteKey,title:game.title},"Osiągnięcia");
     await achievementBackupState.put(stateKey,hash);
   }
 }
