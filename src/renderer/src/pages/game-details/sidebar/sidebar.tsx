@@ -38,7 +38,6 @@ import "./sidebar.scss";
 import { GameLanguageSection } from "./game-language-section";
 import { isAchievementConcealed } from "@shared";
 import { ControllerSupportSection } from "./controller-support-section";
-import { GameScreenshots } from "../game-screenshots/game-screenshots";
 import { LeaderboardSection } from "../leaderboard/leaderboard-section";
 import { AchievementsSkeletonList } from "./achievements-skeleton-list";
 
@@ -141,10 +140,6 @@ export function Sidebar() {
     stats,
     achievements,
   } = useContext(gameDetailsContext);
-  const myScreenshotsGame = game ?? catalogueGame;
-  const communityScreenshotsGame = catalogueGame.objectId
-    ? catalogueGame
-    : myScreenshotsGame;
   const userPreferences = useAppSelector(
     (state) => state.userPreferences.value
   );
@@ -428,13 +423,6 @@ export function Sidebar() {
           </div>
         </SidebarSection>
       )}
-
-      {myScreenshotsGame.shop !== "custom" && myScreenshotsGame.objectId ? (
-        <GameScreenshots
-          libraryGame={myScreenshotsGame}
-          catalogueGame={communityScreenshotsGame}
-        />
-      ) : null}
 
       {shop === "launchbox" && (
         <LaunchboxDetailsSection

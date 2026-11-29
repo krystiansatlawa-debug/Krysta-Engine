@@ -32,7 +32,7 @@ import {
 } from "./krysta-cloud-accounts";
 import { AchievementMemoryStore } from "@main/services/achievements/achievement-memory-store";
 import { LocalSouvenirAssetStore, PendingGroupedSouvenirStore, PrivateAchievementCaptureStore } from "@main/services/achievements/grouped-souvenir-store";
-import type { AutomaticGameStoryProgress, GameStoryProgress, GameShop } from "@types";
+import type { GameShop } from "@types";
 
 import { getLocalScreenshots } from "@main/services/screenshots";
 import { recordingState, recordingFilePath } from "@main/services/krysta-recordings";
@@ -858,33 +858,6 @@ async function backupAchievementsToGoogle(expected: Config, signal: AbortSignal)
     }
   } finally { achievementBackupBusy = false; }
 }
-const automaticStoryBackup = db.sublevel<string, AutomaticGameStoryProgress | { automatic: AutomaticGameStoryProgress | null }>("automatic-story-progress", { valueEncoding: "json" });
-const manualStoryBackup = db.sublevel<string, GameStoryProgress>("game-story-progress", { valueEncoding: "json" });
-let storyBackupBusy = false;
-async function backupStoryToGoogle(expected: Config, signal: AbortSignal) {
-  if (storyBackupBusy || signal.aborted || expected.provider !== "google" || !expected.autoBackup) return;
-  storyBackupBusy = true;
-  try {
-    await waitForGameBoostBackgroundSync(signal);
-    const current = await config();
-    if (signal.aborted || current.provider !== "google" || !current.autoBackup || gamesPlaytime.size) return;
-    const identity = await directCloudIdentity("google");
-    const automatic = (await automaticStoryBackup.iterator().all()).flatMap(([key, value]) => {
-      const a = "automatic" in value ? value.automatic : value;
-      if (!a) return [];
-      return [{ key, percent: a.percent, saveTitle: a.saveTitle, saveTitleKind: a.saveTitleKind, missionDescription: a.missionDescription, progressKind: a.progressKind, completedMissions: a.completedMissions, totalMissions: a.totalMissions, savedAt: a.savedAt, trackedQuestId: a.trackedQuestId, summaryKey: a.summaryKey }];
-    });
-    const manual = (await manualStoryBackup.iterator().all()).map(([key, a]) => ({ key, percent: a.percent, missionName: a.missionName, missionDescription: a.missionDescription }));
-    if (!automatic.length && !manual.length) return;
-    const hash = digest(JSON.stringify({ automatic, manual }));
-    const stateKey = "story:" + identity;
-    if (await achievementBackupState.get(stateKey).catch(() => undefined) === hash) return;
-    const latest = await config();
-    if (signal.aborted || gamesPlaytime.size || latest.provider !== "google" || !latest.autoBackup) return;
-    await uploadAchievementBackup(identity, JSON.stringify({ version: 1, createdAt: new Date().toISOString(), automatic, manual }), "story", undefined, signal, hash);
-    await achievementBackupState.put(stateKey, hash);
-  } finally { storyBackupBusy = false; }
-}
 let libraryBackupBusy = false;
 async function backupLibraryToGoogle(expected: Config, signal: AbortSignal) {
   if (libraryBackupBusy || signal.aborted || expected.provider !== "google" || !expected.autoBackup) return;
@@ -941,6 +914,14 @@ async function backupSettingsToGoogle(expected: Config, signal: AbortSignal) {
     await achievementBackupState.put(stateKey, hash);
   } finally { settingsBackupBusy = false; }
 }
+type MediaReceipt={size:number;mtimeMs:number;hash:string};
+const mediaReceipts=db.sublevel<string,MediaReceipt>("krysta-media-receipts-v1",{valueEncoding:"json"});
+const mediaReceiptKey=(identity:string,key:string,category:string,file:string)=>digest(JSON.stringify([identity,key,category,file]));
+async function recordMediaReceipt(identity:string,key:string,category:string,file:string,hash:string,before:{size:number;mtimeMs:number}){
+  const after=await fs.lstat(file);
+  if(after.isFile()&&!after.isSymbolicLink()&&before.size===after.size&&before.mtimeMs===after.mtimeMs)
+    await mediaReceipts.put(mediaReceiptKey(identity,key,category,file),{size:after.size,mtimeMs:after.mtimeMs,hash});
+}
 async function hashMediaFile(file:string,signal:AbortSignal){
   const hash=createHash("sha256");
   for await(const chunk of createReadStream(file,{signal,highWaterMark:1024*1024})){signal.throwIfAborted();hash.update(chunk);}
@@ -958,11 +939,14 @@ async function backupMediaToGoogle(c: Config, signal: AbortSignal) {
       return !signal.aborted && !hasTrackedGamesRunning() && latest.provider === "google" && latest.autoBackup && (await effectiveSelection(latest,key))[kind];
     };
     const send = async (name: string, file: string, game: {key:string;title:string}, category: "Nagrania" | "Zrzuty ekranu") => {
+      const before=await fs.lstat(file);
       const hash = await hashMediaFile(file,signal);
       const key = "media-v2:" + identity + ":" + game.key + ":" + category + ":" + hash;
-      if (await achievementBackupState.get(key).catch(() => undefined)) return;
-      await uploadGoogleMedia(identity, name, file, hash, signal,game,category);
-      await achievementBackupState.put(key, hash);
+      if (!await achievementBackupState.get(key).catch(() => undefined)) {
+        await uploadGoogleMedia(identity, name, file, hash, signal,game,category);
+        await achievementBackupState.put(key, hash);
+      }
+      await recordMediaReceipt(identity,game.key,category,file,hash,before);
     };
     {
       for (const shot of await getLocalScreenshots()) {
@@ -982,7 +966,7 @@ async function backupMediaToGoogle(c: Config, signal: AbortSignal) {
       const library = (await gamesSublevel.values().all()).filter(game => !game.isDeleted);
       for (const clip of (await recordingState()).clips) {
         if (signal.aborted || hasTrackedGamesRunning()) break;
-        const matches = library.filter(game => game.title.slice(0,300) === clip.game);
+        const matches = library.filter(game => clip.gameKey ? levelKeys.game(game.shop,game.objectId)===clip.gameKey : game.title.slice(0,300) === clip.game);
         const game = matches.length === 1 ? matches[0] : undefined;
         // Do not guess the owner of a legacy recording with ambiguous title.
         if (matches.length > 1) continue;
@@ -1015,11 +999,14 @@ async function backupSouvenirsToGoogle(c: Config, signal: AbortSignal) {
     const hash = await hashMediaFile(asset.screenshotPath,signal);
     const remoteKey = digest(game.shop + ":" + game.objectId);
     const stateKey = "souvenir-v1:" + identity + ":" + remoteKey + ":" + hash;
-    if (await achievementBackupState.get(stateKey).catch(() => undefined) === hash) continue;
+    if (await achievementBackupState.get(stateKey).catch(() => undefined) === hash) {
+      await recordMediaReceipt(identity,remoteKey,"Osiągnięcia",asset.screenshotPath,hash,st);continue;
+    }
     if ((HydraApi.getAuthContext()?.userId??null)!==ownerId) return;
     if (!await selected(await config(),"backupSouvenirs",asset.gameKey)) continue;
     await uploadGoogleMedia(identity,"Krysta-pamiatka-" + digest(asset.clientId).slice(0,32) + ext,asset.screenshotPath,hash,signal,{key:remoteKey,title:game.title},"Osiągnięcia");
     await achievementBackupState.put(stateKey,hash);
+    await recordMediaReceipt(identity,remoteKey,"Osiągnięcia",asset.screenshotPath,hash,st);
   }
 }
 ipcMain.handle("krysta:cloud-media", async (_e, kind: unknown, enabled: unknown) => {
@@ -1132,7 +1119,7 @@ async function runBackgroundSync() {
     if (c.provider !== "google" || !net.isOnline() || Date.now() < metadataDue || paused() || signal.aborted) return;
     let failed = false;
     const tasks = [
-      ["Osiągnięcia",backupAchievementsToGoogle],["Postęp fabularny",backupStoryToGoogle],["Biblioteka",backupLibraryToGoogle],["Ustawienia",backupSettingsToGoogle],["Zdjęcia i nagrania",backupMediaToGoogle],["Pamiątki",backupSouvenirsToGoogle]
+      ["Osiągnięcia",backupAchievementsToGoogle],["Biblioteka",backupLibraryToGoogle],["Ustawienia",backupSettingsToGoogle],["Zdjęcia i nagrania",backupMediaToGoogle],["Pamiątki",backupSouvenirsToGoogle]
     ] as const;
     for (const [category,task] of tasks) {
       if (paused() || signal.aborted) return;
@@ -1196,6 +1183,44 @@ ipcMain.handle("krysta:cloud-indicator", async (_e,shop:GameShop,id:string) => {
   if (!c.autoBackup && !c.syncBeforeLaunch) return {provider,state:"disabled" as const};
   return {provider,state:"waiting" as const};
 });
+ipcMain.handle("krysta:game-media-status",async(_e,shop:GameShop,id:string)=>{
+  const key=levelKeys.game(shop,id);
+  const game=await gamesSublevel.get(key);
+  const empty={state:"empty" as const,total:0,synced:0};
+  if(!game||game.isDeleted)return {screenshots:empty,recordings:empty,clips:[]};
+  const cfg=await config(),selection=await effectiveSelection(cfg,key),remoteKey=digest(shop+":"+id);
+  const ownerId=HydraApi.getAuthContext()?.userId??null;
+  const [shots,privateAssets,recordings,library]=await Promise.all([getLocalScreenshots(),PrivateAchievementCaptureStore.list(),recordingState(),gamesSublevel.values().all()]);
+  const otherAssets=ownerId?[...await LocalSouvenirAssetStore.list(),...await PendingGroupedSouvenirStore.list()].filter(x=>x.ownerId===ownerId):[];
+  const uniqueTitle=library.filter(g=>!g.isDeleted&&g.title.slice(0,300)===game.title.slice(0,300)).length===1;
+  const clips=recordings.clips.filter(clip=>clip.gameKey?clip.gameKey===key:uniqueTitle&&clip.game===game.title.slice(0,300));
+  const photos=new Map<string,{file:string;category:string;enabled:boolean}>();
+  for(const shot of shots)if(shot.shop===shop&&shot.objectId===id)photos.set(shot.path,{file:shot.path,category:"Zrzuty ekranu",enabled:selection.backupScreenshots});
+  for(const asset of [...privateAssets,...otherAssets])if(asset.gameKey===key) {
+    const existing=photos.get(asset.screenshotPath);
+    if(!existing?.enabled)photos.set(asset.screenshotPath,{file:asset.screenshotPath,category:"Osiągnięcia",enabled:selection.backupSouvenirs});
+  }
+  let identity:string|undefined;
+  if(cfg.provider==="google"&&cfg.autoBackup)identity=await directCloudIdentity("google").catch(()=>undefined);
+  async function summarize(files:{file:string;category:string;enabled:boolean}[],issueCategories:string[]){
+    const active=files.filter(f=>f.enabled);
+    if(!files.length)return empty;
+    if(cfg.provider!=="google"||!cfg.autoBackup||!active.length)return {state:"disabled" as const,total:files.length,synced:0};
+    if(!identity)return {state:"unavailable" as const,total:active.length,synced:0};
+    let synced=0;
+    for(const f of active){
+      if(!f.file)continue;
+      const receipt=await mediaReceipts.get(mediaReceiptKey(identity,remoteKey,f.category,f.file)).catch(()=>undefined);
+      const stat=await fs.lstat(f.file).catch(()=>null);
+      if(receipt&&stat?.isFile()&&!stat.isSymbolicLink()&&receipt.size===stat.size&&receipt.mtimeMs===stat.mtimeMs)synced++;
+    }
+    const issues=await Promise.all(issueCategories.map(category=>cloudIssues.get(identity+":global:"+category).catch(()=>undefined)));
+    return {state:synced===active.length?"synced" as const:issues.some(Boolean)?"error" as const:!net.isOnline()?"unavailable" as const:mediaBusy?"syncing" as const:"waiting" as const,total:active.length,synced};
+  }
+  const result=await Promise.all([summarize([...photos.values()],["Zdjęcia i nagrania","Pamiątki"]),summarize(await Promise.all(clips.map(async clip=>({file:await recordingFilePath(clip.id).catch(()=>""),category:"Nagrania",enabled:selection.backupRecordings}))),["Zdjęcia i nagrania"])]);
+  if((HydraApi.getAuthContext()?.userId??null)!==ownerId)return {screenshots:empty,recordings:empty,clips:[]};
+  return {screenshots:result[0],recordings:result[1],clips};
+});
 ipcMain.handle("krysta:cloud-warning-status", async (_e,shop:GameShop,id:string) => {
   const c = await config();
   if (c.provider !== "google") return {provider:c.provider,enabled:false,achievementVerified:false,issues:[] as CloudIssue[]};
@@ -1211,7 +1236,7 @@ ipcMain.handle("krysta:cloud-warning-status", async (_e,shop:GameShop,id:string)
     const issue = await cloudIssues.get(identity+":"+key+":"+category).catch(()=>undefined);
     if (issue) issues.push(issue);
   }
-  for (const category of ["Postęp fabularny","Biblioteka","Ustawienia","Zdjęcia i nagrania","Pamiątki"]) {
+  for (const category of ["Biblioteka","Ustawienia","Zdjęcia i nagrania","Pamiątki"]) {
     if(category==="Pamiątki" && !selection.backupSouvenirs || category==="Zdjęcia i nagrania" && !selection.backupScreenshots && !selection.backupRecordings) continue;
     const issue = await cloudIssues.get(identity+":global:"+category).catch(()=>undefined);
     if (issue) issues.push(issue);

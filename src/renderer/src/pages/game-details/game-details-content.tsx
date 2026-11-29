@@ -13,8 +13,7 @@ import { useSearchParams } from "react-router-dom";
 import { HeroPanel } from "./hero";
 import { KrystaGameUpdates } from "./krysta-game-updates";
 import { GameJournal } from "./game-journal";
-import { GameStoryProgress } from "./game-story-progress";
-import { getStoryAchievementMilestone } from "./story-achievement-milestones";
+import { KrystaGameMedia } from "./krysta-game-media";
 import { KrystaUbisoftAchievements } from "./krysta-ubisoft-achievements";
 import { KrystaRockstarAchievements } from "./krysta-rockstar-achievements";
 import { KrystaGameCloud } from "./krysta-game-cloud";
@@ -90,7 +89,6 @@ export function GameDetailsContent() {
   const {
     objectId,
     shopDetails,
-    achievements,
     game,
     presentation,
     catalogueGame,
@@ -162,14 +160,6 @@ export function GameDetailsContent() {
       return null;
     })
     .find((id) => ["gtav-legacy", "gtav-enhanced", "rdr2", "gtaiv", "maxpayne3", "lanoire"].includes(id ?? "")) ?? null;
-  const storyGame =
-    presentation?.members.find(
-      (member) =>
-        member.shop === presentation.catalogueGame.shop &&
-        member.objectId === presentation.catalogueGame.objectId
-    ) ??
-    presentation?.members[0] ??
-    game;
   const journalGameKeys = useMemo(
     () =>
       (presentation?.members ?? (game ? [game] : []))
@@ -641,18 +631,8 @@ export function GameDetailsContent() {
           style={detailTab !== "description" ? { display: "none" } : undefined}
         >
           <div className="game-details__description-content">
-            {detailTab === "description" && storyGame && (
-              <GameStoryProgress
-                key={`${storyGame.shop}:${storyGame.objectId}`}
-                shop={storyGame.shop}
-                objectId={storyGame.objectId}
-                milestone={getStoryAchievementMilestone(
-                  storyGame,
-                  achievements
-                )}
-              />
-            )}
             <DescriptionHeader />
+            {detailTab === "description" && game && !hasNSFWContentBlocked && <KrystaGameMedia key={`${game.shop}:${game.objectId}`} game={game} catalogueGame={catalogueGame} /> }
             {detailTab === "description" && !hasNSFWContentBlocked && (
               <GallerySlider key={`${shop}:${objectId}`} />
             )}
