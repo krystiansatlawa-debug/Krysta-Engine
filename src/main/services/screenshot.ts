@@ -21,6 +21,7 @@ import {
 import { captureWindowsGameWindowFrame } from "./windows-game-capture";
 import { BlankScreenshotFrameError } from "./screenshots/screenshot-frame-script";
 import { ScreenshotFrameWorker } from "./screenshots/screenshot-frame-worker";
+import { grabDesktopDuplicationFrame } from "./screenshots/desktop-duplication-frame";
 import {
   cropToWindowClientArea,
   getSourceClientAreaCrop,
@@ -408,6 +409,22 @@ const captureGameImage = async (
 
   if (process.platform === "win32") {
     const source = await getGameWindowSource(captureTarget);
+    // Only use desktop duplication with a verified game window handle.
+    if (captureTarget.windowHandle) {
+      const active = NativeAddon.getWindowsForegroundWindow();
+      if (active?.windowHandle === captureTarget.windowHandle && active?.processId === captureTarget.processId) {
+        const frame = await grabDesktopDuplicationFrame(captureTarget.windowHandle).catch(() => null);
+        if (frame) {
+          try {
+            const { jpeg } = await frame.encode(HELD_WORKER_JPEG_QUALITY);
+            const image = nativeImage.createFromBuffer(jpeg);
+            if (!image.isEmpty() && !isBlankImage(image)) return image;
+          } catch (error) {
+            logger.warn("Achievement desktop duplication failed; trying window capture", error);
+          } finally { frame.discard(); }
+        }
+      }
+    }
     if (ScreenshotFrameWorker.isHeld()) {
       return captureWithHeldWorker(source.id, captureTarget.cropToClientArea);
     }
