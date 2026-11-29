@@ -15,3 +15,22 @@ export function chooseSyncAction(local:string,remote:string|null,anchor:{version
   if(remote===anchor.version)return local===anchor.fingerprint?"none":"upload";
   return local===anchor.fingerprint?"restore":"conflict";
 }
+
+// Match portable identities only against independently detected local files.
+export function portableSaveId(file:string,roots:Record<string,string|undefined>):string|undefined {
+  const choices=Object.entries(roots).filter((entry):entry is [string,string]=>!!entry[1]&&path.isAbsolute(entry[1])).sort((a,b)=>b[1].length-a[1].length);
+  for(const [kind,root] of choices){
+    const relative=path.relative(root,file);
+    if(relative&&relative!==".."&&!relative.startsWith(".."+path.sep)&&!path.isAbsolute(relative))
+      return kind+":"+relative.split(path.sep).join("/");
+  }
+  return undefined;
+}
+export function matchDetectedSave(entry:{original:string;portable?:string},files:string[],portable:Map<string,string>):string|undefined {
+  const normalize=(value:string)=>process.platform==="win32"?path.normalize(value).toLowerCase():path.normalize(value);
+  const direct=files.filter(file=>normalize(file)===normalize(entry.original));
+  if(direct.length===1)return direct[0];
+  if(!entry.portable)return undefined;
+  const candidates=files.filter(file=>portable.get(file)===entry.portable);
+  return candidates.length===1?candidates[0]:undefined;
+}

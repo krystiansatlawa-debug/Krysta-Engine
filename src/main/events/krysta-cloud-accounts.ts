@@ -663,7 +663,7 @@ export async function uploadCloudSnapshot(
 type RemoteManifest = {
   id: string;
   createdAt: string;
-  files: { name: string; original: string; size: number; sha256?: string; encoding?: "gzip"; storedSize?: number }[];
+  files: { name: string; original: string; size: number; sha256?: string; portable?:string; encoding?: "gzip"; storedSize?: number }[];
 };
 const uuidPattern = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 async function boundedBody(response: Response, limit: number) {
@@ -711,6 +711,7 @@ function validateRemoteManifest(value: unknown, id: string): RemoteManifest {
       !/^\d+$/.test(f.name) ||
       names.has(f.name) ||
       typeof f.original !== "string" ||
+      (f.portable!==undefined&&(typeof f.portable!=="string"||f.portable.length>4096)) ||
       !Number.isSafeInteger(f.size) ||
       f.size < 0 ||
       f.size > 64 * 1024 ** 2 ||

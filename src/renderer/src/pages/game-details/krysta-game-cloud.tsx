@@ -33,7 +33,7 @@ export function KrystaGameCloud({
   const pl = i18n.language.startsWith("pl");
   const {shopDetails}=useContext(gameDetailsContext);
   const steamCloud=shop==="steam" && !!shopDetails?.categories?.some(category=>category.id===23);
-  const [cfg, setCfg] = useState<{ provider: string; folder?: string } | null>(
+  const [cfg, setCfg] = useState<{ provider: string; folder?: string; autoBackup?:boolean; syncBeforeLaunch?:boolean } | null>(
     null
   );
   const [selection,setSelection]=useState<Awaited<ReturnType<typeof window.electron.krystaCloudSelection>> | null>(null);
@@ -225,6 +225,7 @@ export function KrystaGameCloud({
                 : pl
                   ? "Folder lokalny"
                   : "Local folder"}
+            <small style={{display:"block",marginTop:8,fontSize:13}}>{cfg.autoBackup?(pl?"Automatyczna synchronizacja aktywna":"Automatic sync enabled"):(pl?"Automatyczna synchronizacja wyłączona":"Automatic sync disabled")}</small>
           </div>
           {cfg.provider==="google" && (
             <details className="krysta-cloud-panel__settings">
