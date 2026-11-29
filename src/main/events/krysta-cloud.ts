@@ -11,7 +11,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { db, gamesSublevel, levelKeys } from "@main/level";
 import { publishKrystaNotification } from "@main/services/notifications/krysta-notifications";
 import { Ludusavi } from "@main/services/ludusavi";
-import { getCloudSavePathContext } from "@main/services/cloud-save/cloud-save-game-context";
+import { getCloudSavePathContext, getCloudSaveGameContext } from "@main/services/cloud-save/cloud-save-game-context";
+import { discoverEmulatorSaveFiles } from "@main/services/cloud-save/emulator-save-provider";
+import { isKrystaSaveCandidate, selectLudusaviSaveFiles } from "@main/services/cloud-save/krysta-save-discovery";
 import { NativeAddon } from "@main/services/native-addon";
 import { SystemPath } from "@main/services/system-path";
 import { getRecompilationSaveRules } from "@main/services/cloud-save/recompilation-cloud-save";
@@ -190,34 +192,52 @@ async function safeDirectory(root: string, dir: string) {
     throw Error("Unsafe cloud directory");
   return actual;
 }
-async function discover(shop: GameShop, id: string) {
-  const context = await getCloudSavePathContext(id, shop).catch(() => undefined);
-  const game = context?.game;
-  const data = await Ludusavi.getBackupPreview(shop, id, context?.pathContext.winePrefixPath).catch(() => null);
-  const matches = data?.games ?? {};
-  const values = Object.values(matches);
-  const match = matches[id] ?? (values.length === 1 ? values[0] : undefined);
-  const paths = Object.keys(match?.files ?? {});
-  if (context && game && !context.emulatorProvider) {
-    const native = await (async () => {
-      const { rules } = await NativeAddon.getSaveRulesForGame({
-        shop, objectId: id, title: game.title, remoteId: game.remoteId ?? undefined,
-        userDataPath: SystemPath.getPath("userData"),
-        recompilationRules: getRecompilationSaveRules(context.pathContext, game.executablePath)
-      });
-      return NativeAddon.scanLocalSaveRuleFiles(context.pathContext, rules.filter(({ tags }) => tags.includes("save")));
-    })().catch(() => []);
-    paths.push(...native);
+async function discover(shop: GameShop, id: string, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const context = await getCloudSavePathContext(id, shop);
+  const game = context.game;
+  if (!game || game.isDeleted) return [];
+  const verify = async (paths: string[], precise: boolean) => {
+    if (paths.length > 5000) throw Error("Too many detected save files");
+    const files = new Map<string,string>();
+    for (const p of new Set(paths)) {
+      signal?.throwIfAborted();
+      if (!path.isAbsolute(p) || !isKrystaSaveCandidate(p, precise)) continue;
+      const info = await fs.lstat(p).catch(() => null);
+      if (!info?.isFile() || info.isSymbolicLink()) continue;
+      const actual = await fs.realpath(p);
+      // Reject paths redirected through a symlink/junction to another location.
+      if (comparablePath(actual) !== comparablePath(p)) continue;
+      files.set(comparablePath(actual), actual);
+    }
+    return [...files.values()].sort();
+  };
+  if (context.emulatorProvider) {
+    const environment = await getCloudSaveGameContext(id,shop);
+    const { discovery } = await discoverEmulatorSaveFiles(game,environment.environmentId);
+    return verify(discovery.files.filter(file=>file.confidence==="exact").map(file=>file.absolutePath),true);
   }
-  if (paths.length > 5000) throw Error("Too many detected save files");
-  const files: string[] = [];
-  for (const p of [...new Set(paths)]) {
-    if (!path.isAbsolute(p)) continue;
-    const info = await fs.lstat(p).catch(() => null);
-    if (info?.isFile() && !info.isSymbolicLink())
-      files.push(await fs.realpath(p));
+  const native = await (async () => {
+    const { rules } = await NativeAddon.getSaveRulesForGame({
+      shop, objectId: id, title: game.title, remoteId: game.remoteId ?? undefined,
+      userDataPath: SystemPath.getPath("userData"),
+      recompilationRules: getRecompilationSaveRules(context.pathContext, game.executablePath)
+    });
+    signal?.throwIfAborted();
+    return NativeAddon.scanLocalSaveRuleFiles(context.pathContext, rules.filter(({ tags }) => tags.includes("save")));
+  })().catch(error=>{signal?.throwIfAborted();console.warn("[Krysta Cloud] Save rule scan unavailable",error);return [];});
+  const preciseFiles = await verify(native,true);
+  if (preciseFiles.length) return preciseFiles;
+  // Only fall back to a manifest result matching the actual game ID or exact
+  // title. Never assume that an unrelated single returned entry belongs to it.
+  for (const identity of new Set([id,game.title].filter(Boolean))) {
+    signal?.throwIfAborted();
+    const data = await Ludusavi.getBackupPreview(shop,identity,context.pathContext.winePrefixPath,signal)
+      .catch(()=>{signal?.throwIfAborted();return null;});
+    const files = await verify(selectLudusaviSaveFiles(data,[identity]),false);
+    if (files.length) return files;
   }
-  return [...new Set(files)];
+  return [];
 }
 // A green status means a confirmed save backup/comparison in this session,
  // not merely a connected account or an offline local snapshot.
@@ -430,7 +450,7 @@ async function backupGame(
       }
     }
     if (automatic && hasTrackedGamesRunning()) throw Error("KRYSTA_CLOUD_PAUSED");
-    const files = await discover(shop, id);
+    const files = await discover(shop, id, signal);
     if (signal?.aborted || (automatic && hasTrackedGamesRunning())) throw Error("KRYSTA_CLOUD_PAUSED");
     if (!files.length) {
       if (automatic) return false;
