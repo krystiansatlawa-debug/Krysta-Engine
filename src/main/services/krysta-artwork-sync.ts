@@ -65,7 +65,8 @@ async function localSnapshot(game:Game,signal:AbortSignal){
   const url=manual??chosen?.url;
   if(url?.startsWith("local:"))slot.image=await add(url.slice(6),folder);
   else if(trustedUrl(url))slot.url=url;
-  if(game[originalField])slot.original=await add(game[originalField]!,folder);
+  const originalPath=game[originalField]??(game.shop==="custom"?(kind==="icon"?game.originalIconPath:kind==="logo"?game.originalLogoPath:kind==="hero"?game.originalHeroPath:undefined):undefined);
+  if(originalPath)slot.original=await add(originalPath,folder);
   if(chosen&&Number.isSafeInteger(chosen.artworkId)&&(slot.image||slot.url))slot.artworkId=chosen.artworkId;
   if(slot.image||slot.original||slot.url)slots[kind]=slot;
  }
@@ -107,7 +108,7 @@ export async function syncGameArtwork(identity:string,game:Game,signal:AbortSign
     const original=slot.original?await retrieve(slot.original,folder):null;
     const url=image?"local:"+image:slot.url;
     if(url)patch[game.shop==="custom"?customField:urlField]=url;
-    if(original)patch[originalField]=original;
+    if(original){patch[originalField]=original;if(game.shop==="custom"){if(kind==="icon")patch.originalIconPath=original;else if(kind==="logo")patch.originalLogoPath=original;else if(kind==="hero")patch.originalHeroPath=original;}}
     if(url&&slot.artworkId!==undefined)selection[kind]={url,artworkId:slot.artworkId};
    }
    await check(identity,signal);
@@ -126,7 +127,7 @@ export async function syncGameArtwork(identity:string,game:Game,signal:AbortSign
  if(local.missing)return "conflict";
  if(remote&&(!prior||prior.remote!==remote.hash))return "conflict";
  if(!remote&&!hasLocal)return "empty";
- if(prior&&prior.local===local.hash&&remote)return "synced";
+ // A matching remote manifest was checked above; never claim sync on a different manifest.
  for(const item of local.files){
   await check(identity,signal);await uploadGoogleMedia(identity,"Krysta-"+item.ref.hash+"."+item.ref.ext,item.file,item.ref.hash,signal,remoteGame,"Grafiki i miniatury",item.folder);
  }

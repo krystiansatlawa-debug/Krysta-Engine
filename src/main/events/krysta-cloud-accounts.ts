@@ -1052,9 +1052,22 @@ async function artworkAuth(identity:string,signal:AbortSignal){
   if(!g||await directCloudIdentity("google")!==identity)throw Error("Cloud account changed");
   return {Authorization:"Bearer "+(await getGoogleAccessToken(g)).access_token};
 }
+async function findArtworkFolder(auth:{Authorization:string},parent:string,name:string,signal:AbortSignal,gameKey?:string){
+  const q="trashed = false and mimeType = '"+driveFolderType+"' and '"+driveEscape(parent)+"' in parents and "+(gameKey?"appProperties has { key='krystaGameKey' and value='"+gameKey+"' }":"name = '"+driveEscape(name)+"'");
+  const r=await fetch("https://www.googleapis.com/drive/v3/files?"+new URLSearchParams({q,fields:"files(id),nextPageToken",pageSize:"2"}),{headers:auth,signal:AbortSignal.any([signal,AbortSignal.timeout(30000)]),redirect:"error"});
+  if(!r.ok)throw Error("Google artwork folder lookup failed ("+r.status+")");
+  const data=await r.json() as {files?:{id:string}[];nextPageToken?:string};
+  if(!Array.isArray(data.files)||data.files.length>1||data.nextPageToken)throw Error("Ambiguous Google artwork folder");
+  return data.files[0]?.id??null;
+}
 export async function latestGoogleArtworkManifest(identity:string,game:GoogleGameFolder,signal:AbortSignal){
   const auth=await artworkAuth(identity,signal);
-  const parent=await googleMediaParent(auth,game,"Grafiki i miniatury");
+  const root=await findArtworkFolder(auth,"root","Zapisy Krysta",signal);
+  if(!root)return null;
+  const gameFolder=await findArtworkFolder(auth,root,game.title,signal,game.key);
+  if(!gameFolder)return null;
+  const parent=await findArtworkFolder(auth,gameFolder,"Grafiki i miniatury",signal);
+  if(!parent)return null;
   const q="trashed = false and '"+driveEscape(parent)+"' in parents and name contains 'Krysta-artwork-manifest-'";
   const response=await fetch("https://www.googleapis.com/drive/v3/files?"+new URLSearchParams({q,fields:"files(id,name,size,sha256Checksum)",orderBy:"createdTime desc",pageSize:"1"}),{headers:auth,signal:AbortSignal.any([signal,AbortSignal.timeout(30000)]),redirect:"error"});
   if(!response.ok)throw Error("Google artwork lookup failed ("+response.status+")");
