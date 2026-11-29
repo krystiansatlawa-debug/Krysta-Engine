@@ -113,7 +113,7 @@ export class Ludusavi {
     await this.copyBinaryToUserData();
     const args = ["--config", this.configPath, "--try-manifest-update", "find", "--backup", "--multiple"];
     if (shop === "steam" && /^\d+$/.test(id)) args.push("--steam-id", id);
-    else if (shop === "gog" && /^\d+$/.test(id)) args.push("--gog-id", id);
+    else if (String(shop) === "gog" && /^\d+$/.test(id)) args.push("--gog-id", id);
     if (title.trim()) args.push("--normalized", "--", title);
     else if (args.length === 6) return null;
     return new Promise((resolve, reject) => {
