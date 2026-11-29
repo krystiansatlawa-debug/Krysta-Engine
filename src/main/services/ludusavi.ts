@@ -27,12 +27,15 @@ export class Ludusavi {
     const config = (YAML.parse(fs.readFileSync(file, "utf-8")) ?? {}) as LudusaviConfig;
     config.customGames ??= [];
     config.manifest ??= { enable: true, secondary: [] };
-    // Keep the official manifest available even if Hydra\'s secondary CDN fails.
-    if (!config.manifest.enable) {
-      config.manifest.enable = true;
-      fs.writeFileSync(file, YAML.stringify(config));
+    config.manifest.secondary ??= [];
+    const alternateUrl = "https://raw.githubusercontent.com/DogancanYr/ludusavi-piracy-manifest/main/Piracy-manifest.yaml";
+    let changed = !config.manifest.enable;
+    config.manifest.enable = true;
+    if (process.platform === "win32" && !config.manifest.secondary.some(entry => entry.url === alternateUrl)) {
+      config.manifest.secondary.push({ url: alternateUrl, enable: true });
+      changed = true;
     }
-
+    if (changed) fs.writeFileSync(file, YAML.stringify(config));
     return config;
   }
 
