@@ -601,7 +601,7 @@ const grabScreenshot = async (
     logger.debug("Screenshot hotkey ignored: screenshots disabled", { source });
     return null;
   }
-  if (!(await isScreenshotsFeatureEnabled())) {
+  if (process.platform !== "win32" && !(await isScreenshotsFeatureEnabled())) {
     logger.debug("Screenshot hotkey ignored: feature flag off", { source });
     return null;
   }
