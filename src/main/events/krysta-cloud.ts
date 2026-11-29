@@ -269,17 +269,25 @@ async function discover(shop: GameShop, id: string, signal?: AbortSignal) {
       recompilationRules: getRecompilationSaveRules(context.pathContext, game.executablePath)
     });
     signal?.throwIfAborted();
-    return NativeAddon.scanLocalSaveRuleFiles(context.pathContext, rules.filter(({ tags }) => tags.includes("save")));
+    const exactRules = rules.filter(({ tags }) => tags.includes("save"));
+    const untaggedRules = rules.filter(({ tags }) => !tags.includes("save") && !tags.includes("config"));
+    const exact = exactRules.length ? await NativeAddon.scanLocalSaveRuleFiles(context.pathContext, exactRules) : [];
+    const additional = untaggedRules.length ? await NativeAddon.scanLocalSaveRuleFiles(context.pathContext, untaggedRules).catch(error => {
+      signal?.throwIfAborted();
+      console.warn("[Krysta Cloud] Additional manifest scan unavailable", error);
+      return [];
+    }) : [];
+    return [...exact, ...additional.filter(file => isKrystaSaveCandidate(file, false))];
   })().catch(error=>{signal?.throwIfAborted();console.warn("[Krysta Cloud] Save rule scan unavailable",error);return [];});
   const preciseFiles = await verify(native,true);
   if (preciseFiles.length) return preciseFiles;
   // Only fall back to a manifest result matching the actual game ID or exact
   // title. Never assume that an unrelated single returned entry belongs to it.
-  for (const identity of new Set([id,game.title].filter(Boolean))) {
+  for (const identity of new Set([game.title,game.remoteId,id].filter((value): value is string => typeof value === "string" && value.length > 0))) {
     signal?.throwIfAborted();
     const data = await Ludusavi.getBackupPreview(shop,identity,context.pathContext.winePrefixPath,signal)
       .catch(()=>{signal?.throwIfAborted();return null;});
-    const files = await verify(selectLudusaviSaveFiles(data,[identity]),false);
+    const files = await verify(selectLudusaviSaveFiles(data,[identity,game.title,id]),false);
     if (files.length) return files;
   }
   return [];
@@ -546,7 +554,7 @@ async function backupGame(
     if (!files.length) {
       if (automatic) return false;
       throw Error(
-        "KRYSTA_NO_SAVE_FILES: Ludusavi nie wykrył plików zapisów / No save files detected"
+        "KRYSTA_NO_SAVE_FILES: Hydra i Ludusavi nie wykryły plików zapisów / No save files detected"
       );
     }
     if (files.length > 5000) throw Error("Too many save files");
