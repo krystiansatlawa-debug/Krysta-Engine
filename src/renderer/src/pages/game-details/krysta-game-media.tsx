@@ -1,36 +1,143 @@
-import { useEffect,useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Camera,Film,Cloud,CloudCheck,CloudOff,Clock,AlertTriangle,RefreshCw } from "lucide-react";
-import { GameScreenshots } from "./game-screenshots/game-screenshots";
+import { Camera, Film, Cloud, CloudCheck, CloudOff, Clock, AlertTriangle, RefreshCw } from "lucide-react";
+import { createScreenshotWriteBus, toLocalScreenshotUrl } from "@shared";
+import { useFeature } from "@renderer/hooks";
 import type { ScreenshotsGame } from "./game-screenshots/game-screenshots-modal";
+import { GameScreenshotThumbnail } from "./game-screenshots/game-screenshot-thumbnail";
+import { LocalScreenshotTile } from "./game-screenshots/local-screenshot-tile";
+import { useMyGameScreenshots } from "./game-screenshots/use-my-game-screenshots";
+import { useLocalScreenshotActions } from "./game-screenshots/use-local-screenshot-actions";
+import { useMyScreenshotsViewer } from "./game-screenshots/use-my-screenshots-viewer";
+import { MyScreenshotsLightbox } from "./game-screenshots/my-screenshots-lightbox";
+import { getMyScreenshotsEntryKey, type MyScreenshotsEntry } from "./game-screenshots/my-screenshots-entries";
+import { GalleryLightbox } from "./gallery-slider/gallery-lightbox";
+import type { GalleryMediaItem } from "./gallery-slider/gallery-slider";
+import "./game-screenshots/game-screenshots.scss";
 import "./krysta-game-media.scss";
-type Data=Awaited<ReturnType<typeof window.electron.krystaGameMediaStatus>>;
-const states={empty:["Brak plików","No files"],disabled:["Kopia Google Drive wyłączona","Google Drive backup off"],unavailable:["Chmura niedostępna","Cloud unavailable"],synced:["Zsynchronizowano","Synced"],error:["Błąd synchronizacji","Sync error"],syncing:["Synchronizowanie…","Syncing…"],waiting:["Oczekuje na synchronizację","Waiting for sync"]} as const;
-function MediaStatus({data,pl}:{data?:Data["screenshots"];pl:boolean}){
- const state=data?.state;
- const Icon=state==="synced"?CloudCheck:state==="disabled"||state==="unavailable"?CloudOff:state==="error"?AlertTriangle:state==="syncing"?RefreshCw:state==="waiting"?Clock:Cloud;
- return <small className="krysta-game-media__status" data-state={state}><Icon size={16}/>{state?states[state][pl?0:1]:pl?"Sprawdzanie…":"Checking…"}{data&&data.total>0&&state!=="disabled"?" · "+data.synced+"/"+data.total:""}</small>;
+
+type Data = Awaited<ReturnType<typeof window.electron.krystaGameMediaStatus>>;
+type Souvenir = Awaited<ReturnType<typeof window.electron.getKrystaSouvenirGallery>>[number];
+type Tile =
+  | { kind: "screenshot"; id: string; time: number; entry: MyScreenshotsEntry }
+  | { kind: "achievement"; id: string; time: number; item: Souvenir }
+  | { kind: "recording"; id: string; time: number; clip: Data["clips"][number] };
+
+const states = {empty:["Brak plików","No files"],disabled:["Kopia Google Drive wyłączona","Google Drive backup off"],unavailable:["Chmura niedostępna","Cloud unavailable"],synced:["Zsynchronizowano","Synced"],error:["Błąd synchronizacji","Sync error"],syncing:["Synchronizowanie…","Syncing…"],waiting:["Oczekuje na synchronizację","Waiting for sync"]} as const;
+function MediaStatus({data,pl}:{data?:Data["screenshots"];pl:boolean}) {
+  const state = data?.state;
+  const Icon = state==="synced"?CloudCheck:state==="disabled"||state==="unavailable"?CloudOff:state==="error"?AlertTriangle:state==="syncing"?RefreshCw:state==="waiting"?Clock:Cloud;
+  return <small className="krysta-game-media__status" data-state={state}><Icon size={16}/>{state?states[state][pl?0:1]:pl?"Sprawdzanie…":"Checking…"}{data&&data.total>0&&state!=="disabled"?" · "+data.synced+"/"+data.total:""}</small>;
 }
-export function KrystaGameMedia({game,catalogueGame}:{game:ScreenshotsGame;catalogueGame:ScreenshotsGame}){
- const {i18n}=useTranslation();const pl=i18n.language.startsWith("pl");
- const [data,setData]=useState<Data>();const [expanded,setExpanded]=useState(false);const [error,setError]=useState(false);
- useEffect(()=>{
-  let active=true,busy=false;
-  const load=async()=>{if(!active||busy||document.hidden)return;busy=true;try{const value=await window.electron.krystaGameMediaStatus(game.shop,game.objectId);if(active){setData(value);setError(false);}}catch{if(active)setError(true);}finally{busy=false;}};
-  void load();const timer=setInterval(()=>void load(),30000);const unsub=window.electron.onLocalScreenshotsChange(()=>void load());window.addEventListener("focus",load);
-  return()=>{active=false;clearInterval(timer);unsub();window.removeEventListener("focus",load);};
- },[game.shop,game.objectId]);
- const clips=data?.clips??[];
- return <section className="krysta-game-media">
-   <div className="krysta-game-media__heading"><span><Camera size={18}/>{pl?"Moje zrzuty ekranu":"My screenshots"}</span><MediaStatus data={data?.screenshots} pl={pl}/></div>
-   <GameScreenshots libraryGame={game} catalogueGame={catalogueGame} privateOnly/>
-   <div className="krysta-game-media__heading"><span><Film size={18}/>{pl?"Moje nagrania":"My recordings"}</span><MediaStatus data={data?.recordings} pl={pl}/></div>
-   {error&&<small role="alert">{pl?"Nie udało się odczytać statusu multimediów.":"Could not load media status."}</small>}
-   {data&&!clips.length&&<small>{pl?"Brak nagrań tej gry.":"No recordings for this game."}</small>}
-   <div className="krysta-game-media__grid">{(expanded?clips:clips.slice(0,4)).map(clip=><button key={clip.id} type="button" onClick={()=>void window.electron.krystaRecordingOpen(clip.id).catch(()=>setError(true))} title={pl?"Otwórz w odtwarzaczu":"Open in player"}>
-     {clip.thumbnail?<img src={clip.thumbnail} loading="lazy" alt=""/>:<Film size={32}/>}
-     <strong>{clip.achievement||new Date(clip.createdAt).toLocaleString(i18n.language)}</strong><small>{Math.floor(clip.duration/60)}:{String(Math.floor(clip.duration%60)).padStart(2,"0")}</small>
-   </button>)}</div>
-   {clips.length>4&&<button type="button" onClick={()=>setExpanded(x=>!x)}>{expanded?(pl?"Pokaż mniej":"Show less"):(pl?"Pokaż wszystkie":"Show all")}</button>}
- </section>;
+
+export function KrystaGameMedia({game}:{game:ScreenshotsGame;catalogueGame:ScreenshotsGame}) {
+  const { i18n } = useTranslation();
+  const pl = i18n.language.startsWith("pl");
+  const { isFeatureEnabled, Feature } = useFeature();
+  const [writeBus] = useState(createScreenshotWriteBus);
+  const [data,setData] = useState<Data>();
+  const [souvenirs,setSouvenirs] = useState<Souvenir[]>([]);
+  const [limit,setLimit] = useState(4);
+  const [selected,setSelected] = useState<string|null>(null);
+  const [error,setError] = useState(false);
+  const mine = useMyGameScreenshots({shop:game.shop,objectId:game.objectId,sort:"recent",take:40,isEnabled:true,writeBus});
+  const { collection } = mine;
+  const local = useLocalScreenshotActions();
+  const viewer = useMyScreenshotsViewer({
+    lightbox:collection.lightbox,feed:collection.feed,localScreenshots:mine.localScreenshots,
+    hasLocalLoaded:mine.hasLoaded,uploadedItems:collection.feed.items,getUploadStatus:local.getUploadStatus,
+  });
+  useEffect(()=>{
+    let active=true,busy=false,revision=0;
+    const load=async()=>{
+      if(!active||busy||document.hidden)return;
+      busy=true;
+      const started=revision;
+      try {
+        const [status, captures] = await Promise.allSettled([
+          window.electron.krystaGameMediaStatus(game.shop,game.objectId),
+          window.electron.getKrystaSouvenirGallery(),
+        ]);
+        if(!active||started!==revision)return;
+        if(status.status==="fulfilled")setData(status.value);
+        if(captures.status==="fulfilled")setSouvenirs(captures.value.filter(row=>row.gameKey===game.shop+":"+game.objectId));
+        setError(status.status==="rejected"||captures.status==="rejected");
+      } finally {
+        busy=false;
+        if(active&&started!==revision)void load();
+      }
+    };
+    const onChange=()=>{revision++;setSouvenirs([]);void load();};
+    const unsub=window.electron.onLocalScreenshotsChange(onChange);
+    void load();
+    const timer=setInterval(()=>void load(),30000);
+    window.addEventListener("focus",load);
+    document.addEventListener("visibilitychange",load);
+    return()=>{active=false;clearInterval(timer);unsub();window.removeEventListener("focus",load);document.removeEventListener("visibilitychange",load);};
+  },[game.shop,game.objectId]);
+
+  const entries = useMemo<MyScreenshotsEntry[]>(()=>mine.items.map(item=>item.kind==="local"
+    ? {kind:"local",time:item.screenshot.capturedAt,screenshot:item.screenshot}
+    : {kind:"uploaded",time:item.screenshot.capturedAt,screenshot:item.screenshot}),[mine.items]);
+  const tiles = useMemo<Tile[]>(()=>{
+    const paths=new Set<string>();
+    const publishedIds=new Set(entries.flatMap(entry=>entry.kind==="uploaded"?[entry.screenshot.id]:[]));
+    for(const screenshot of mine.localScreenshots) {
+      if(screenshot.screenshotId&&publishedIds.has(screenshot.screenshotId))paths.add(screenshot.path.toLowerCase());
+    }
+    const result:Tile[]=[];
+    for(const entry of entries){
+      if(entry.kind==="local"){
+        const path=entry.screenshot.path.toLowerCase();
+        if(paths.has(path))continue;
+        paths.add(path);
+      }
+      result.push({kind:"screenshot",id:getMyScreenshotsEntryKey(entry),time:entry.time,entry});
+    }
+    for(const item of souvenirs){
+      const path=item.path.toLowerCase();
+      if(paths.has(path))continue;
+      paths.add(path);
+      result.push({kind:"achievement",id:"achievement:"+item.id,time:item.capturedAt,item});
+    }
+    for(const clip of data?.clips??[]){
+      result.push({kind:"recording",id:"recording:"+clip.id,time:Date.parse(clip.createdAt)||0,clip});
+    }
+    return result.sort((a,b)=>b.time-a.time||a.id.localeCompare(b.id));
+  },[entries,mine.localScreenshots,souvenirs,data]);
+  const achievementMedia = useMemo<GalleryMediaItem[]>(()=>tiles.flatMap(tile=>tile.kind==="achievement"?[{
+    id:tile.id,type:"image" as const,src:toLocalScreenshotUrl(tile.item.path),alt:tile.item.achievementNames.join(", ")||tile.item.gameTitle,
+  }]:[]),[tiles]);
+  const activeIndex=selected?achievementMedia.findIndex(item=>item.id===selected):-1;
+  const hasPhotos=tiles.some(tile=>tile.kind!=="recording");
+  const hasRecordings=tiles.some(tile=>tile.kind==="recording");
+  const { feed,actions,lightbox }=collection;
+  if(!tiles.length)return null;
+  const date=(time:number)=>time>0?new Date(time).toLocaleString(i18n.language):"";
+  return <section className="krysta-game-media">
+    <div className="krysta-game-media__heading"><span><Camera size={18}/>{pl?"Moje zdjęcia i nagrania":"My screenshots and recordings"}</span></div>
+    <div className="krysta-game-media__heading">
+      {hasPhotos&&<span><Camera size={16}/><MediaStatus data={data?.screenshots} pl={pl}/></span>}
+      {hasRecordings&&<span><Film size={16}/><MediaStatus data={data?.recordings} pl={pl}/></span>}
+    </div>
+    {(error||mine.hasFailed||mine.isPartial)&&<small role="alert">{pl?"Nie udało się wczytać części multimediów.":"Some media could not be loaded."}</small>}
+    <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(150px,1fr))",gap:12}}>
+      {tiles.slice(0,limit).map(tile=><div key={tile.id} style={{minWidth:0,display:"flex",flexDirection:"column",gap:5}}>
+        {tile.kind==="recording"?<button type="button" className="game-screenshots-box__thumbnail" title={pl?"Odtwórz nagranie":"Play recording"} aria-label={pl?"Odtwórz nagranie":"Play recording"} onClick={()=>void window.electron.krystaRecordingOpen(tile.clip.id).catch(()=>setError(true))}>
+          {tile.clip.thumbnail?<img className="game-screenshots-box__thumbnail-image" src={tile.clip.thumbnail} loading="lazy" alt=""/>:<span className="game-screenshots-box__thumbnail-placeholder"><Film size={32}/></span>}
+        </button>:tile.kind==="achievement"?<button type="button" className="game-screenshots-box__thumbnail" onClick={()=>setSelected(tile.id)}><img className="game-screenshots-box__thumbnail-image" src={toLocalScreenshotUrl(tile.item.path)} loading="lazy" alt={tile.item.achievementNames.join(", ")||tile.item.gameTitle}/></button>:tile.entry.kind==="local"?<LocalScreenshotTile
+          screenshot={tile.entry.screenshot} alt={local.describe(tile.entry.screenshot)} isBusy={local.busyIds.has(tile.entry.screenshot.clientId)} uploadStatus={local.getUploadStatus(tile.entry.screenshot)}
+          onOpen={screenshot=>viewer.openEntry({kind:"local",time:screenshot.capturedAt,screenshot})} onDelete={local.requestDelete}
+        />:<GameScreenshotThumbnail screenshot={tile.entry.screenshot} isLiking={actions.likingIds.has(tile.entry.screenshot.id)} showCommentCount={isFeatureEnabled(Feature.ScreenshotComments)}
+          onOpen={screenshot=>viewer.openEntry({kind:"uploaded",time:screenshot.capturedAt,screenshot})} onLike={screenshot=>void actions.toggleLike(screenshot)} onImageError={lightbox.refreshScreenshot}/>}
+        <small style={{display:"flex",alignItems:"center",gap:5}}>{tile.kind==="recording"?<><Film size={14}/>{pl?"Nagranie":"Recording"} · {Math.floor(tile.clip.duration/60)}:{String(Math.floor(tile.clip.duration%60)).padStart(2,"0")}</>:<><Camera size={14}/>{pl?"Zdjęcie":"Screenshot"}</>}</small>
+        <small>{date(tile.time)}</small>
+      </div>)}
+    </div>
+    {(tiles.length>limit||feed.hasMore)&&<button type="button" disabled={feed.isLoading} onClick={()=>{setLimit(n=>n+20);if(feed.hasMore)void feed.loadMore();}}>{pl?"Pokaż więcej":"Show more"}</button>}
+    {limit>4&&<button type="button" onClick={()=>setLimit(4)}>{pl?"Pokaż mniej":"Show less"}</button>}
+    <MyScreenshotsLightbox collection={collection} entries={entries} openLocal={viewer.openLocal} describeLocal={local.describe} onOpenEntry={viewer.openEntry} onClose={viewer.close}/>
+    {local.elements}
+    {activeIndex>=0&&<GalleryLightbox visible items={achievementMedia} index={activeIndex} showFilmstrip={false} trapFocus onClose={()=>setSelected(null)} onNavigate={i=>setSelected(achievementMedia[i]?.id??null)}/>}
+  </section>;
 }
