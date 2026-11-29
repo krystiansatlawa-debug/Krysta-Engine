@@ -1,0 +1,13 @@
+.krysta-cloud-modal { width: min(820px, 92vw); max-width: 92vw; }
+.krysta-cloud-panel { display:flex; flex-direction:column; gap:16px; min-width:0; }
+.krysta-cloud-panel h3 { margin: 6px 0 0; font-size:15px; }
+.krysta-cloud-panel__provider { font-size:18px; font-weight:600; padding:16px; border:1px solid var(--border-color, #444); border-radius:10px; }
+.krysta-cloud-panel__actions { display:flex; flex-wrap:wrap; gap:8px; }
+.krysta-cloud-panel__settings { border:1px solid var(--border-color,#444); border-radius:10px; padding:12px 14px; }
+.krysta-cloud-panel__settings summary { cursor:pointer; font-weight:600; }
+.krysta-cloud-panel__selection { display:flex; flex-direction:column; gap:10px; padding-top:14px; }
+.krysta-cloud-panel select { background:var(--background-color,#242424); color:inherit; padding:6px 8px; border:1px solid var(--border-color,#555); border-radius:6px; max-width:48%; }
+.krysta-cloud-panel__version { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:6px 16px; align-items:center; border-bottom:1px solid var(--border-color,#444); padding:12px 0; }
+.krysta-cloud-panel__version p { grid-column:1; font-size:12px; opacity:.8; }
+.krysta-cloud-panel__version button { grid-column:2; grid-row:1 / span 2; }
+.krysta-cloud-panel small { line-height:1.5; opacity:.85; }

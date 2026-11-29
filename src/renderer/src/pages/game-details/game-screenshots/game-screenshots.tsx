@@ -283,6 +283,7 @@ function GameScreenshotsBox({
   };
 
   const renderContent = () => {
+    if (privateOnly && (!mine.hasLoaded || mine.hasFailed || topItems.length === 0)) return null;
     if (!mine.hasLoaded) return renderSkeleton();
 
     if (mine.hasFailed) {

@@ -2,6 +2,7 @@ import { useContext, useEffect, useState } from "react";
 import { gameDetailsContext } from "@renderer/context";
 import { useTranslation } from "react-i18next";
 import { Button } from "@renderer/components";
+import "./krysta-game-cloud.scss";
 
 type Entry = { id: string; createdAt: string; files: number; kind?: string; deviceId?: string; location?: "local" | "cloud" | "both" };
 function cloudDiagnostic(error:string):string {
@@ -188,8 +189,7 @@ export function KrystaGameCloud({
     }
   };
   return (
-    <section className="krysta-game-extra">
-      <h2>Krysta Cloud</h2>
+    <section className="krysta-cloud-panel">
       {!cfg ? (
         <p>{pl ? "Ładowanie..." : "Loading..."}</p>
       ) : cfg.provider === "hydra" ? (
@@ -206,7 +206,7 @@ export function KrystaGameCloud({
         </p>
       ) : (
         <>
-          <p>
+          <div className="krysta-cloud-panel__provider">
             {cfg.provider === "google"
               ? "Google Drive"
               : cfg.provider === "synology"
@@ -214,10 +214,12 @@ export function KrystaGameCloud({
                 : pl
                   ? "Folder lokalny"
                   : "Local folder"}
-          </p>
+          </div>
           {cfg.provider==="google" && (
-            <div style={{display:"flex",flexDirection:"column",gap:8}}>
-              <h3>{pl?"Co synchronizować w tej grze":"What to sync for this game"}</h3>
+            <details className="krysta-cloud-panel__settings">
+              <summary>{pl?"Ustawienia synchronizacji":"Sync settings"}</summary>
+              <div className="krysta-cloud-panel__selection">
+
               {steamCloud && <p>{pl?"Gra deklaruje Steam Cloud. Możesz wyłączyć automatyczne kopie zapisów Krysty, zachowując pozostałe dane.":"Steam Cloud is listed for this game. You can disable Krysta save backups independently."}</p>}
               {selection && ([
                 ["backupSaves","Zapisy gry","Game saves"],["backupAchievements","Osiągnięcia","Achievements"],["backupScreenshots","Zrzuty ekranu","Screenshots"],["backupRecordings","Nagrania","Recordings"],["backupSouvenirs","Pamiątki","Souvenirs"],["backupArtwork","Grafiki i miniatury","Artwork"]
@@ -232,9 +234,11 @@ export function KrystaGameCloud({
               <small>{pl?"Grafiki: ":"Artwork: "}{({synced:pl?"Zsynchronizowano":"Synced",restored:pl?"Przywrócono":"Restored",empty:pl?"Brak własnych grafik":"No custom artwork",conflict:pl?"Różne wersje – zachowano lokalne":"Different versions – local preserved",error:pl?"Błąd":"Error",disabled:pl?"Wyłączono":"Off",waiting:pl?"Oczekuje":"Waiting",unavailable:pl?"Niedostępne":"Unavailable"})[artworkStatus]}</small>
               {selectionError && <p role="alert">{pl?"Nie udało się odczytać lub zapisać ustawień.":"Could not read or save preferences."}</p>}
               <small>{pl?"Zmiana ustawień nie usuwa istniejących kopii. Ręczne kopie i przywracanie nadal są dostępne.":"Changes do not delete existing backups. Manual backup and restore remain available."}</small>
-            </div>
+              </div>
+            </details>
           )}
-          <Button theme="outline" disabled={busy} onClick={() => void synchronize()}>
+          <div className="krysta-cloud-panel__actions">
+          <Button theme="primary" disabled={busy} onClick={() => void synchronize()}>
             {pl ? "Synchronizuj teraz" : "Sync now"}
           </Button>
           <Button theme="outline" disabled={busy} onClick={() => void backup()}>
@@ -247,6 +251,7 @@ export function KrystaGameCloud({
           >
             {pl ? "Sprawdź różnice zapisów" : "Compare saves"}
           </Button>
+          </div>
           {comparison && (
             <div
               role="status"
@@ -319,10 +324,11 @@ export function KrystaGameCloud({
               )}
             </div>
           )}
-          <h3>{pl ? "Ostatnie operacje w tej sesji" : "Recent operations this session"}</h3>
+          {operations.length>0 && <details className="krysta-cloud-panel__settings"><summary>{pl ? "Ostatnie operacje" : "Recent operations"}</summary>
           {operations.length === 0 ? <p>{pl ? "Brak operacji." : "No operations."}</p> : operations.map((op,index)=>(
             <p key={op.at+index}>{new Date(op.at).toLocaleString(i18n.language)} · {pl ? ({compare:"Porównanie",sync:"Synchronizacja",backup:"Kopia",restore:"Przywracanie",error:"Operacja"} as Record<string,string>)[op.kind] : op.kind} · {pl ? ({same:"Zgodne",different:"Konflikt",unavailable:"Niedostępne","no-backup":"Brak kopii",created:"Utworzona (sprawdź lokalizację w historii)",restored:"Przywrócono",error:"Błąd"} as Record<string,string>)[op.result] : op.result}</p>
           ))}
+          </details>}
           <h3>
             {pl
               ? "Historia wersji zapisów"
@@ -334,11 +340,7 @@ export function KrystaGameCloud({
             entries.map((e) => (
               <div
                 key={e.id}
-                style={{
-                  padding: 12,
-                  border: "1px solid #444",
-                  borderRadius: 5,
-                }}
+                className="krysta-cloud-panel__version"
               >
                 {new Date(e.createdAt).toLocaleString(i18n.language)} ·{" "}
                 {e.files} {pl ? "plików" : "files"}{" "}

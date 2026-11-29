@@ -21,16 +21,19 @@ export function KrystaGameMedia({game,catalogueGame}:{game:ScreenshotsGame;catal
   return()=>{active=false;clearInterval(timer);unsub();window.removeEventListener("focus",load);};
  },[game.shop,game.objectId]);
  const clips=data?.clips??[];
+ const hasPhotos=(data?.screenshots.total??0)>0;
+ if(!hasPhotos&&!clips.length)return null;
  return <section className="krysta-game-media">
-   <div className="krysta-game-media__heading"><span><Camera size={18}/>{pl?"Moje zrzuty ekranu":"My screenshots"}</span><MediaStatus data={data?.screenshots} pl={pl}/></div>
-   <GameScreenshots libraryGame={game} catalogueGame={catalogueGame} privateOnly/>
+   {hasPhotos&&<><div className="krysta-game-media__heading"><span><Camera size={18}/>{pl?"Moje zrzuty ekranu":"My screenshots"}</span><MediaStatus data={data?.screenshots} pl={pl}/></div>
+   <GameScreenshots libraryGame={game} catalogueGame={catalogueGame} privateOnly/></>}
+   {clips.length>0&&<>
    <div className="krysta-game-media__heading"><span><Film size={18}/>{pl?"Moje nagrania":"My recordings"}</span><MediaStatus data={data?.recordings} pl={pl}/></div>
    {error&&<small role="alert">{pl?"Nie udało się odczytać statusu multimediów.":"Could not load media status."}</small>}
-   {data&&!clips.length&&<small>{pl?"Brak nagrań tej gry.":"No recordings for this game."}</small>}
    <div className="krysta-game-media__grid">{(expanded?clips:clips.slice(0,4)).map(clip=><button key={clip.id} type="button" onClick={()=>void window.electron.krystaRecordingOpen(clip.id).catch(()=>setError(true))} title={pl?"Otwórz w odtwarzaczu":"Open in player"}>
      {clip.thumbnail?<img src={clip.thumbnail} loading="lazy" alt=""/>:<Film size={32}/>}
      <strong>{clip.achievement||new Date(clip.createdAt).toLocaleString(i18n.language)}</strong><small>{Math.floor(clip.duration/60)}:{String(Math.floor(clip.duration%60)).padStart(2,"0")}</small>
    </button>)}</div>
    {clips.length>4&&<button type="button" onClick={()=>setExpanded(x=>!x)}>{expanded?(pl?"Pokaż mniej":"Show less"):(pl?"Pokaż wszystkie":"Show all")}</button>}
+   </>}
  </section>;
 }

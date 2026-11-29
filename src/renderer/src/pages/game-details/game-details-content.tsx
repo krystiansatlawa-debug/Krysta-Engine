@@ -16,6 +16,7 @@ import { KrystaGameMedia } from "./krysta-game-media";
 import { KrystaUbisoftAchievements } from "./krysta-ubisoft-achievements";
 import { KrystaRockstarAchievements } from "./krysta-rockstar-achievements";
 import { KrystaGameCloud } from "./krysta-game-cloud";
+import { Modal } from "@renderer/components";
 import { DescriptionHeader } from "./description-header/description-header";
 import { GallerySlider } from "./gallery-slider/gallery-slider";
 import { Sidebar } from "./sidebar/sidebar";
@@ -128,12 +129,14 @@ export function GameDetailsContent() {
   const initialTab =
     searchParams.get("tab") === "updates" ? "updates" : "description";
   const [detailTab, setDetailTab] = useState(initialTab);
+  const [cloudModalKey, setCloudModalKey] = useState<string | null>(null);
 
   useEffect(() => {
     setDetailTab(initialTab);
   }, [initialTab]);
   useEffect(() => {
     setDetailTab("description");
+    setCloudModalKey(null);
   }, [shop, objectId]);
   const ubisoftGame =
     presentation?.members.find(
@@ -529,7 +532,7 @@ export function GameDetailsContent() {
                     <span>{t("settings_category_downloads")}</span>
                   </button>
                 )}
-                {game && <KrystaCloudIndicator shop={game.shop} objectId={game.objectId} onOpen={()=>setDetailTab("cloud")} native={<> 
+                {game && <KrystaCloudIndicator shop={game.shop} objectId={game.objectId} onOpen={()=>setCloudModalKey(`${game.shop}:${game.objectId}`)} native={<> 
                 {cloudSaveVisibility?.hero === "legacy" && (
                   <button
                     type="button"
@@ -564,7 +567,6 @@ export function GameDetailsContent() {
           {[
             ["description", "Opis", "Description"],
             ["updates", "Aktualizacje", "Updates"],
-            ["cloud", "Zapisy w chmurze", "Cloud saves"],
             ...(ubisoftGame
               ? [["ubisoft-achievements", "Osiągnięcia Ubisoft", "Ubisoft achievements"]]
               : []),
@@ -606,18 +608,11 @@ export function GameDetailsContent() {
             title={game?.title ?? shopDetails?.name ?? ""}
           />
         )}
-        {detailTab === "cloud" &&
-          (game && shop && objectId ? (
-            <KrystaGameCloud
-              key={`${shop}:${objectId}`}
-              shop={shop}
-              objectId={String(objectId)}
-            />
-          ) : (
-            <div className="krysta-game-extra">
-              Dodaj grę do biblioteki / Add game to library
-            </div>
-          ))}
+        {game && cloudModalKey === `${game.shop}:${game.objectId}` && (
+          <Modal visible large className="krysta-cloud-modal" title="Krysta Cloud" description={game.title} onClose={()=>setCloudModalKey(null)}>
+            <KrystaGameCloud key={cloudModalKey} shop={game.shop} objectId={game.objectId}/>
+          </Modal>
+        )}
         <div
           className="game-details__description-container"
           style={detailTab !== "description" ? { display: "none" } : undefined}
