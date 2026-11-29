@@ -962,7 +962,7 @@ export async function downloadCloudSnapshot(
 }
 
 // Dedicated metadata snapshot; never includes credentials or raw save paths.
-export async function uploadAchievementBackup(identity: string, payload: string, kind: "achievement" | "story" | "library" | "settings" = "achievement", game?: GoogleGameFolder) {
+export async function uploadAchievementBackup(identity: string, payload: string, kind: "achievement" | "story" | "library" | "settings" = "achievement", game?: GoogleGameFolder, signal?: AbortSignal, contentHash?: string) {
   const c = await read();
   const g = c.google;
   if (!g || await directCloudIdentity("google") !== identity) throw Error("Cloud account changed");
@@ -971,15 +971,24 @@ export async function uploadAchievementBackup(identity: string, payload: string,
   const boundary = "krysta_" + randomBytes(18).toString("hex");
   const auth = {Authorization:"Bearer " + token.access_token};
   const parent = game ? await googleGameCategory(auth,game,"Osiągnięcia") : await ensureDriveFolder(auth,"Zapisy Krysta");
-  const metadata = { parents:[parent], name: "Krysta-" + (kind === "achievement" ? "achievements" : kind) + "-" + new Date().toISOString().replace(/[:.]/g, "-") + ".json", mimeType: "application/json", appProperties: { krystaKind: kind + "-backup-v1" } };
+  signal?.throwIfAborted();
+  if (await directCloudIdentity("google") !== identity) throw Error("Cloud account changed");
+  const requestSignal = signal ? AbortSignal.any([signal,AbortSignal.timeout(120000)]) : AbortSignal.timeout(120000);
+  if (contentHash && /^[a-f0-9]{64}$/.test(contentHash)) {
+    const q = "trashed = false and '" + parent + "' in parents and appProperties has { key='krystaMetadataHash' and value='" + contentHash + "' } and appProperties has { key='krystaKind' and value='" + kind + "-backup-v1' }";
+    const lookup = await fetch("https://www.googleapis.com/drive/v3/files?" + new URLSearchParams({q,fields:"files(id)",pageSize:"1"}),{headers:auth,signal:requestSignal,redirect:"error"});
+    if (!lookup.ok) throw Error("Google metadata lookup failed ("+lookup.status+")");
+    if (((await lookup.json()) as {files?:{id:string}[]}).files?.length) return;
+  }
+  const metadata = { parents:[parent], name: "Krysta-" + (kind === "achievement" ? "achievements" : kind) + "-" + new Date().toISOString().replace(/[:.]/g, "-") + ".json", mimeType: "application/json", appProperties: { krystaKind: kind + "-backup-v1", ...(contentHash ? {krystaMetadataHash:contentHash} : {}) } };
   const body = "--" + boundary + "\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n" + JSON.stringify(metadata) + "\r\n--" + boundary + "\r\nContent-Type: application/json\r\n\r\n" + payload + "\r\n--" + boundary + "--\r\n";
-  const response = await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id", { method: "POST", headers: { Authorization: "Bearer " + token.access_token, "Content-Type": "multipart/related; boundary=" + boundary }, body, redirect: "error", signal: AbortSignal.timeout(120000) });
+  const response = await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id", { method: "POST", headers: { Authorization: "Bearer " + token.access_token, "Content-Type": "multipart/related; boundary=" + boundary }, body, redirect: "error", signal: requestSignal });
   if (!response.ok) { await response.body?.cancel(); throw Error("Google Drive achievement backup failed (" + response.status + ")"); }
   const result = await response.json() as { id?: string };
   if (!result.id) throw Error("Google Drive backup ID missing");
 }
 
-export async function uploadGoogleMedia(identity: string, name: string, bytes: Uint8Array, hash: string, signal: AbortSignal, game: GoogleGameFolder, category: "Nagrania" | "Zrzuty ekranu") {
+export async function uploadGoogleMedia(identity: string, name: string, bytes: Uint8Array, hash: string, signal: AbortSignal, game: GoogleGameFolder, category: "Nagrania" | "Zrzuty ekranu" | "Osiągnięcia") {
   const g = (await read()).google;
   if (!g || await directCloudIdentity("google") !== identity || signal.aborted) throw Error("Cloud account changed or cancelled");
   if (bytes.byteLength > 96 * 1024 ** 2 || !/^[a-f0-9]{64}$/.test(hash)) throw Error("Invalid media");
