@@ -27,6 +27,7 @@ import { useReviewPrompt } from "./use-review-prompt";
 import { useUserReviewStatus } from "./use-user-review-status";
 import { GameLogo } from "./game-logo";
 import { CloudSaveWidget } from "./cloud-save-v2";
+import { KrystaCloudIndicator } from "./krysta-cloud-indicator";
 import { getCloudSaveVisibility } from "./cloud-save-visibility";
 import { SimilarGames } from "./similar-games/similar-games";
 
@@ -531,7 +532,8 @@ export function GameDetailsContent() {
                   </button>
                 )}
 
-                {game && cloudSaveVisibility?.hero === "legacy" && (
+                {game && <KrystaCloudIndicator shop={game.shop} objectId={game.objectId} onOpen={()=>setDetailTab("cloud")} native={<> 
+                {cloudSaveVisibility?.hero === "legacy" && (
                   <button
                     type="button"
                     className="game-details__cloud-sync-button"
@@ -548,9 +550,10 @@ export function GameDetailsContent() {
                   </button>
                 )}
 
-                {game && objectId && cloudSaveVisibility?.hero === "v2" && (
+                {objectId && cloudSaveVisibility?.hero === "v2" && (
                   <CloudSaveWidget />
                 )}
+                </>} /> }
               </div>
             </div>
 

@@ -255,6 +255,7 @@ contextBridge.exposeInMainWorld("electron", {
     ipcRenderer.invoke("krysta:cloud-auto", enabled),
   krystaCloudSyncBeforeLaunch: (enabled: boolean) =>
     ipcRenderer.invoke("krysta:cloud-sync-before-launch", enabled),
+  krystaCloudIndicator: (shop:string,id:string): Promise<{provider:string;state:"native"|"unavailable"|"syncing"|"error"|"waiting"|"synced"|"disabled";at?:string;reason?:string}> => ipcRenderer.invoke("krysta:cloud-indicator",shop,id),
   krystaCloudWarningStatus: (shop: string,id: string): Promise<{provider:string;enabled:boolean;achievementVerified:boolean;issues:{category:string;reason:string;at:string}[]}> => ipcRenderer.invoke("krysta:cloud-warning-status",shop,id),
   krystaCloudAutoStatus: (shop: string, id: string) =>
     ipcRenderer.invoke("krysta:cloud-auto-status", shop, id),

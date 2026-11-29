@@ -173,6 +173,12 @@ async function discover(shop: GameShop, id: string) {
   }
   return [...new Set(files)];
 }
+// A green status means a confirmed save backup/comparison in this session,
+ // not merely a connected account or an offline local snapshot.
+const confirmedSaveSync = new Map<string,{identity:string;version:string;at:string}>();
+function confirmSaveSync(key:string,identity:string,version:string) {
+  confirmedSaveSync.set(key,{identity,version,at:new Date().toISOString()});
+}
 const locks = new Set<string>();
 async function locked<T>(key: string, fn: () => Promise<T>) {
   if (locks.has(key)) throw Error("Backup operation already running");
@@ -295,7 +301,7 @@ async function flushPendingCloudSaves() {
         await locked(ctx.key,async () => {
           if (hasTrackedGamesRunning()) return;
           const remote = await listRemoteCloudSnapshots(item.provider,item.identity,ctx.remoteKey);
-          if (remote.some(m=>m.id===item.version)) { await pendingCloudSaves.del(queueKey); await clearCloudIssue(item.identity+":"+ctx.key,"Zapisy gry"); return; }
+          if (remote.some(m=>m.id===item.version)) { await pendingCloudSaves.del(queueKey); if (remote[0]?.id===item.version) confirmSaveSync(ctx.key,item.identity,item.version); await clearCloudIssue(item.identity+":"+ctx.key,"Zapisy gry"); return; }
           if ((remote[0]?.id ?? null) !== item.expectedRemote) {
             await reportCloudIssue(item.identity+":"+ctx.key,"Zapisy gry","SAVE_CONFLICT",ctx.game.title);
             await pendingCloudSaves.put(queueKey,{...item,nextAttemptAt:Date.now()+15*60_000});
@@ -327,6 +333,7 @@ async function flushPendingCloudSaves() {
           if (hasTrackedGamesRunning() || latest.provider!==item.provider || (item.automatic && !latest.autoBackup)) return;
           await uploadCloudSnapshot(item.provider,item.identity,ctx.remoteKey,item.version,dir,names, () => hasTrackedGamesRunning() || isGameBoostBackgroundSyncPaused(),ctx.game.title);
           await pendingCloudSaves.del(queueKey);
+          confirmSaveSync(ctx.key,item.identity,item.version);
           await clearCloudIssue(item.identity+":"+ctx.key,"Zapisy gry");
         });
       } catch (error) {
@@ -403,8 +410,11 @@ async function backupGame(
       });
       if (remote[0] && remote[0].files.length > files.length)
         throw Error("SAVE_CONFLICT: Brakuje lokalnych plików zapisów. Poprzednia kopia w chmurze została zachowana.");
-      if (comparison.state === "same" && remote[0]?.id === comparison.version)
+      if (comparison.state === "same" && remote[0] && remote[0].id === comparison.version) {
+        confirmSaveSync(key,identity!,remote[0].id);
+        await clearCloudIssue(identity!+":"+key,"Zapisy gry");
         return false;
+      }
       // A remote version unknown to this PC must not become superseded
       // by an automatic upload from an older local installation.
       if (remote.length && remote[0]?.id !== comparison.version)
@@ -499,6 +509,7 @@ async function backupGame(
           try {
             await uploadCloudSnapshot(provider,identity!,remoteKey,uuid,destination,entries.map(e=>e.name), () => !!signal?.aborted || (automatic && (hasTrackedGamesRunning() || isGameBoostBackgroundSyncPaused())),game.title);
             await pendingCloudSaves.del(queueKey);
+            confirmSaveSync(key,identity!,uuid);
             await clearCloudIssue(identity!+":"+key,"Zapisy gry");
             return true;
           } catch { /* keep the same snapshot ID for retry */ }
@@ -1012,6 +1023,7 @@ async function enqueueExitedGames(keys:string[]) {
   if (!c.autoBackup || c.provider === "hydra" || (c.provider === "local" && !c.folder)) return;
   const identity = c.provider === "google" || c.provider === "synology" ? await directCloudIdentity(c.provider) : undefined;
   for (const key of keys) {
+    confirmedSaveSync.delete(key);
     await deferredGameBackups.put(key,{provider:c.provider,folder:c.folder,identity,generation:randomUUID(),attempts:0,nextAttemptAt:Date.now()+15000});
   }
   metadataDue = 0;
@@ -1099,6 +1111,30 @@ ipcMain.handle("krysta:cloud-auto", async (_e, enabled: unknown) => {
   return result;
 });
 ipcMain.handle("krysta:cloud-auto-status", (_e,shop:GameShop,id:string) => autoResults.get(levelKeys.game(shop,id)) ?? null);
+ipcMain.handle("krysta:cloud-indicator", async (_e,shop:GameShop,id:string) => {
+  const c = await config();
+  const provider = c.provider ?? "hydra";
+  if (provider !== "google" && provider !== "synology")
+    return {provider,state:"native" as const};
+  const key = levelKeys.game(shop,id);
+  let identity:string;
+  try { identity = await directCloudIdentity(provider); }
+  catch { return {provider,state:"unavailable" as const}; }
+  if (locks.has(key) || launchSyncs.has(key)) return {provider,state:"syncing" as const};
+  const issue = await cloudIssues.get(identity+":"+key+":Zapisy gry").catch(()=>undefined);
+  if (issue) return {provider,state:"error" as const,reason:issue.reason};
+  const job = await deferredGameBackups.get(key).catch(()=>undefined);
+  let queued = !!job && c.autoBackup === true && job.identity === identity && job.provider === provider;
+  if (!queued) for await (const item of pendingCloudSaves.values()) {
+    if (item.shop===shop && item.id===id && item.provider===provider && item.identity===identity && (!item.automatic || c.autoBackup)) { queued=true; break; }
+  }
+  if (queued || isTrackedGameKeyRunning(key)) return {provider,state:"waiting" as const};
+  if (!net.isOnline()) return {provider,state:"unavailable" as const};
+  const confirmed=confirmedSaveSync.get(key);
+  if (confirmed?.identity===identity) return {provider,state:"synced" as const,at:confirmed.at};
+  if (!c.autoBackup && !c.syncBeforeLaunch) return {provider,state:"disabled" as const};
+  return {provider,state:"waiting" as const};
+});
 ipcMain.handle("krysta:cloud-warning-status", async (_e,shop:GameShop,id:string) => {
   const c = await config();
   if (c.provider !== "google") return {provider:c.provider,enabled:false,achievementVerified:false,issues:[] as CloudIssue[]};
@@ -1123,6 +1159,7 @@ ipcMain.handle("krysta:cloud-warning-status", async (_e,shop:GameShop,id:string)
 onTrackedGamesRunningChange(() => {
   const now = new Set(gamesPlaytime.keys());
   if (now.size) backgroundController?.abort();
+  for (const key of now) confirmedSaveSync.delete(key);
   const exited = [...previousRunning].filter(key=>!now.has(key));
   previousRunning = now;
   if (exited.length && !shuttingDown) {
@@ -1301,6 +1338,8 @@ ipcMain.handle(
             const after = await fs.lstat(target);
             if (before.size !== after.size || before.mtimeMs !== after.mtimeMs) return result;
           }
+          if (same) { confirmSaveSync(key,identity,remote.id); await clearCloudIssue(identity+":"+key,"Zapisy gry"); }
+          else { confirmedSaveSync.delete(key); await reportCloudIssue(identity+":"+key,"Zapisy gry","SAVE_CONFLICT","Krysta Cloud"); }
           return {...result,state:same ? "same" : "different"};
         } finally { await fs.rm(temp,{recursive:true,force:true}); }
       } catch {
@@ -1393,6 +1432,8 @@ export async function syncKrystaCloudBeforeLaunch(
           throw Error("Incomplete snapshot");
         if ((await fileHash(target)) !== (await fileHash(source))) same = false;
       }
+      if (same) { confirmSaveSync(key,identity,remote.id); await clearCloudIssue(identity+":"+key,"Zapisy gry"); }
+      else confirmedSaveSync.delete(key);
       return same ? null : { remote, canRestore, title: game.title };
     });
     if (!latest) return true;
