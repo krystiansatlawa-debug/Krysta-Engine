@@ -26,7 +26,6 @@ import "./get-game-by-object-id";
 import "./get-game-review-playtime";
 import "./has-game-installer";
 import "./has-download-folder";
-import "./krysta-download-folder";
 import "./has-source-archive";
 import "./recheck-installed-executable";
 import "./get-executable-picker-path";

@@ -6,7 +6,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { PencilIcon } from "@primer/octicons-react";
+import { PencilIcon, DownloadIcon } from "@primer/octicons-react";
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router-dom";
 
@@ -26,7 +26,6 @@ import { useUserReviewStatus } from "./use-user-review-status";
 import { GameLogo } from "./game-logo";
 import { CloudSaveWidget } from "./cloud-save-v2";
 import { KrystaCloudIndicator } from "./krysta-cloud-indicator";
-import { KrystaDownloadFolder } from "./krysta-download-folder";
 import { getCloudSaveVisibility } from "./cloud-save-visibility";
 import { SimilarGames } from "./similar-games/similar-games";
 
@@ -515,7 +514,21 @@ export function GameDetailsContent() {
                   </button>
                 )}
 
-                {game && <KrystaDownloadFolder key={`${game.shop}:${game.objectId}`} shop={game.shop} objectId={game.objectId} />}
+                {game && game.shop !== "custom" && (
+                  <button
+                    type="button"
+                    className="game-details__cloud-sync-button game-details__download-folder-button"
+                    title={t("settings_category_downloads")}
+                    aria-label={t("settings_category_downloads")}
+                    onClick={() => {
+                      setGameOptionsInitialCategory("downloads");
+                      setShowGameOptionsModal(true);
+                    }}
+                  >
+                    <DownloadIcon size={18} />
+                    <span>{t("settings_category_downloads")}</span>
+                  </button>
+                )}
                 {game && <KrystaCloudIndicator shop={game.shop} objectId={game.objectId} onOpen={()=>setDetailTab("cloud")} native={<> 
                 {cloudSaveVisibility?.hero === "legacy" && (
                   <button
