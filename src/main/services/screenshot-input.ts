@@ -221,7 +221,7 @@ export class ScreenshotInputService {
   }
 
   private static triggerInput(source: ScreenshotTriggerSource) {
-    if (!this.featureEnabled || !this.settings.enabled) {
+    if ((!this.featureEnabled && process.platform !== "win32") || !this.settings.enabled) {
       logger.debug("Screenshot trigger ignored: input disabled", {
         source,
         featureEnabled: this.featureEnabled,
@@ -360,7 +360,7 @@ export class ScreenshotInputService {
     return (
       this.initialized &&
       !this.shuttingDown &&
-      this.featureEnabled &&
+      (this.featureEnabled || process.platform === "win32") &&
       this.settings.enabled &&
       this.gamesRunning
     );
@@ -389,10 +389,11 @@ export class ScreenshotInputService {
 
     if (
       !isSameScreenshotHotkey(previous.hotkey, this.settings.hotkey) &&
-      this.nativeStatus
+      (this.nativeStatus || process.platform === "win32")
     ) {
       this.unregisterPortalShortcut();
-      this.applyListeningStatus(this.nativeStatus);
+      if (this.nativeStatus) this.applyListeningStatus(this.nativeStatus);
+      else this.registerPortalShortcut();
     }
 
     if (
@@ -431,8 +432,8 @@ export class ScreenshotInputService {
       });
     } catch (error) {
       logger.error("Failed to start screenshot input", error);
-      this.listening = false;
-      this.setStatus({ ...INACTIVE_STATUS, hint: "hotkey_unavailable" });
+      this.listening = process.platform === "win32" && this.registerPortalShortcut();
+      this.setStatus(this.listening ? { ...INACTIVE_STATUS, active: true, keyboardBackend: "global-shortcuts-portal" } : { ...INACTIVE_STATUS, hint: "hotkey_unavailable" });
     }
   }
 
@@ -440,7 +441,7 @@ export class ScreenshotInputService {
     nativeStatus: ScreenshotInputNativeStatus
   ) {
     const effectiveStatus =
-      shouldUsePortalShortcut(nativeStatus) && this.registerPortalShortcut()
+      (process.platform === "win32" || shouldUsePortalShortcut(nativeStatus)) && this.registerPortalShortcut()
         ? withPortalKeyboard(nativeStatus)
         : nativeStatus;
     const status = toScreenshotInputStatus(
@@ -465,7 +466,7 @@ export class ScreenshotInputService {
     this.unregisterPortalShortcut();
     try {
       const registered = globalShortcut.register(accelerator, () => {
-        if (this.listening) this.trigger("portal");
+        if (this.listening) this.trigger(process.platform === "win32" ? "keyboard" : "portal");
       });
       if (!registered) {
         logger.warn("Screenshot portal shortcut was not registered", {
