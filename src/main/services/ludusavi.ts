@@ -22,15 +22,20 @@ export class Ludusavi {
   private static binaryPath = path.join(this.configPath, this.binaryName);
 
   public static async getConfig() {
-    const config = YAML.parse(
-      fs.readFileSync(path.join(this.configPath, "config.yaml"), "utf-8")
-    ) as LudusaviConfig;
+    await this.copyConfigFileToUserData();
+    const file = path.join(this.configPath, "config.yaml");
+    const config = YAML.parse(fs.readFileSync(file, "utf-8")) as LudusaviConfig;
+    // Keep the official manifest available even if Hydra\'s secondary CDN fails.
+    if (config.manifest && !config.manifest.enable) {
+      config.manifest.enable = true;
+      fs.writeFileSync(file, YAML.stringify(config));
+    }
 
     return config;
   }
 
   public static async copyConfigFileToUserData() {
-    if (!fs.existsSync(this.configPath)) {
+    if (!fs.existsSync(path.join(this.configPath, "config.yaml"))) {
       fs.mkdirSync(this.configPath, { recursive: true });
 
       fs.cpSync(
@@ -98,6 +103,7 @@ export class Ludusavi {
   ): Promise<LudusaviBackup | null> {
     const config = await this.getConfig();
 
+    await this.copyBinaryToUserData();
     const backupData = await this.backupGame(
       _shop,
       objectId,
