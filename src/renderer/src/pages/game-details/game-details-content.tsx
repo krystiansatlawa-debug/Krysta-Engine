@@ -634,6 +634,7 @@ export function GameDetailsContent() {
               key={`${shop}:${objectId}`}
               shop={shop}
               objectId={String(objectId)}
+              title={game.title}
             />
             </>
           ) : (
