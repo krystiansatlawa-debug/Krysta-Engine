@@ -21,16 +21,18 @@ function KrystaCloudPopup({shop,objectId,status,onClose,onAdvanced}:{shop:string
   const pl=i18n.language.startsWith("pl");
   const [cfg,setCfg]=useState<Awaited<ReturnType<typeof window.electron.krystaCloudConfig>>|null>(null);
   const [folder,setFolder]=useState<{folder:string|null}|null>(null);
+  const [selection,setSelection]=useState<Awaited<ReturnType<typeof window.electron.krystaCloudSelection>>|null>(null);
   const [busy,setBusy]=useState(false);
   const [notice,setNotice]=useState("");
   const [error,setError]=useState(false);
   const [comparison,setComparison]=useState<Awaited<ReturnType<typeof window.electron.krystaCloudCompare>>|null>(null);
   useEffect(()=>{
     let active=true;
-    void Promise.allSettled([window.electron.krystaCloudConfig(),window.electron.krystaSaveFolderStatus(shop,objectId)]).then(([c,f])=>{
+    void Promise.allSettled([window.electron.krystaCloudConfig(),window.electron.krystaSaveFolderStatus(shop,objectId),window.electron.krystaCloudSelection(shop,objectId)]).then(([c,f,sel])=>{
       if(!active)return;
       if(c.status==="fulfilled")setCfg(c.value);
       if(f.status==="fulfilled")setFolder(f.value);
+      if(sel.status==="fulfilled")setSelection(sel.value);
     });
     return()=>{active=false;};
   },[shop,objectId]);
@@ -54,7 +56,7 @@ function KrystaCloudPopup({shop,objectId,status,onClose,onAdvanced}:{shop:string
     }catch{setError(true);}
     finally{setBusy(false);}
   };
-  return <Modal visible title={pl?"Synchronizacja zapisów":"Save synchronization"} description={providerName} onClose={onClose} className="krysta-cloud-popup">
+  return <Modal visible title={pl?"Synchronizacja zapisów":"Save synchronization"} description={providerName} onClose={onClose} clickOutsideToClose={!busy} className="krysta-cloud-popup">
     <div className="krysta-cloud-popup__body">
       <div className="krysta-cloud-popup__status" data-state={status?.state??"loading"} role="status">
         <CloudSaveStatusIcon icon={busy?"spinner":view?.icon??"spinner"} size={30}/>
@@ -62,16 +64,16 @@ function KrystaCloudPopup({shop,objectId,status,onClose,onAdvanced}:{shop:string
         {status?.at&&<small>{pl?"Ostatnie potwierdzenie: ":"Last verified: "}{new Date(status.at).toLocaleString(i18n.language)}</small>}</div>
       </div>
       <dl className="krysta-cloud-popup__details">
-        <div><dt>{pl?"Automatyczna synchronizacja":"Automatic synchronization"}</dt><dd>{cfg?(cfg.autoBackup?(pl?"Włączona":"On"):(pl?"Wyłączona":"Off")):"—"}</dd></div>
+        <div><dt>{pl?"Automatyczna synchronizacja":"Automatic synchronization"}</dt><dd>{cfg?(cfg.autoBackup&&selection?.effective.backupSaves!==false?(pl?"Włączona":"On"):(pl?"Wyłączona":"Off")):"—"}</dd></div>
         <div><dt>{pl?"Lokalizacja zapisów":"Save location"}</dt><dd>{folder?(folder.folder?(pl?"Ręczna":"Custom"):(pl?"Automatyczna":"Automatic")):"—"}</dd></div>
       </dl>
       {folder?.folder&&<small className="krysta-cloud-popup__path">{folder.folder}</small>}
       {comparison&&<div className="krysta-cloud-popup__comparison"><span>{pl?"Lokalnie":"Local"}: <strong>{comparison.localFiles}</strong></span><span>{pl?"W chmurze":"Cloud"}: <strong>{comparison.cloudFiles}</strong></span></div>}
-      {notice&&<p role="status">{notice}</p>}
-      {error&&<p role="alert">{pl?"Nie udało się zsynchronizować zapisów. Otwórz szczegóły, aby sprawdzić przyczynę.":"Save synchronization failed. Open details to investigate."}</p>}
+      {notice&&<p className="krysta-cloud-popup__message" role="status">{notice}</p>}
+      {error&&<p className="krysta-cloud-popup__message krysta-cloud-popup__message--error" role="alert">{pl?"Nie udało się zsynchronizować zapisów. Otwórz szczegóły, aby sprawdzić przyczynę.":"Save synchronization failed. Open details to investigate."}</p>}
       <div className="krysta-cloud-popup__actions">
-        <Button theme="outline" disabled={busy||status?.state==="syncing"} onClick={()=>void synchronize()}>{pl?"Synchronizuj teraz":"Sync now"}</Button>
-        <Button theme="outline" onClick={onAdvanced}>{pl?"Szczegóły i historia":"Details and history"}</Button>
+        <Button theme="primary" disabled={busy||!cfg||status?.state==="syncing"} onClick={()=>void synchronize()}>{pl?"Synchronizuj teraz":"Sync now"}</Button>
+        <Button theme="outline" disabled={busy} onClick={onAdvanced}>{pl?"Szczegóły i historia":"Details and history"}</Button>
       </div>
     </div>
   </Modal>;
