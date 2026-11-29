@@ -194,6 +194,13 @@ export function KrystaGameCloud({
                   ? "Folder lokalny"
                   : "Local folder"}
           </p>
+          <div role="status" style={{ padding: 12, border: "1px solid #555", borderRadius: 5 }}>
+            <strong>{pl ? "Stan kopii zapisów" : "Save backup status"}</strong>
+            <p>{entries.some(entry => entry.location === "cloud" || entry.location === "both")
+              ? (pl ? "Historia zawiera kopię w chmurze. Aktualność względem gry nie została potwierdzona." : "History contains a cloud backup. Its freshness has not been verified.")
+              : (pl ? "Historia nie potwierdza kopii w chmurze." : "History does not confirm a cloud backup.")}</p>
+            <p>{pl ? "Użyj porównania, aby sprawdzić liczbę i zgodność plików." : "Compare saves to check file counts and consistency."}</p>
+          </div>
           <Button theme="outline" disabled={busy} onClick={() => void synchronize()}>
             {pl ? "Synchronizuj teraz" : "Sync now"}
           </Button>
