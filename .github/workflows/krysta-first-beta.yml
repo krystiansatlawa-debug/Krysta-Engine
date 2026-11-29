@@ -1,5 +1,6 @@
 name: Krysta Release
 # Publish Krysta 1.0.41 only after Windows tests and packaging succeed.
+# Retry with the corrected achievement foreground resolver fixture.
 on:
   workflow_dispatch:
   push:
