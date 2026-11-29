@@ -338,6 +338,9 @@ declare global {
     setWindowsGameBarControllerEnabled: (
       enabled: boolean
     ) => Promise<boolean | null>;
+    krystaSavePaths: (shop:string,id:string)=>Promise<{manual:{path:string;kind:"file"|"folder"}[];files:string[]}>;
+    krystaSavePathAdd: (shop:string,id:string,kind:"file"|"folder")=>Promise<boolean>;
+    krystaSavePathRemove: (shop:string,id:string,target:string)=>Promise<void>;
     krystaCloudSelection: (shop?: string, id?: string) => Promise<{ global: Record<"backupSaves" | "backupAchievements" | "backupScreenshots" | "backupRecordings" | "backupSouvenirs" | "backupArtwork", boolean>; overrides: Partial<Record<"backupSaves" | "backupAchievements" | "backupScreenshots" | "backupRecordings" | "backupSouvenirs" | "backupArtwork", boolean>>; effective: Record<"backupSaves" | "backupAchievements" | "backupScreenshots" | "backupRecordings" | "backupSouvenirs" | "backupArtwork", boolean> }>;
     krystaCloudGameSelection: (shop: string, id: string, kind: string, value: boolean | null) => Promise<{ global: Record<"backupSaves" | "backupAchievements" | "backupScreenshots" | "backupRecordings" | "backupSouvenirs" | "backupArtwork", boolean>; overrides: Partial<Record<"backupSaves" | "backupAchievements" | "backupScreenshots" | "backupRecordings" | "backupSouvenirs" | "backupArtwork", boolean>>; effective: Record<"backupSaves" | "backupAchievements" | "backupScreenshots" | "backupRecordings" | "backupSouvenirs" | "backupArtwork", boolean> }>;
     krystaArtworkStatus: (shop: string, id: string) => Promise<"synced" | "restored" | "empty" | "conflict" | "error" | "disabled" | "waiting" | "unavailable">;

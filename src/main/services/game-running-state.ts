@@ -61,6 +61,8 @@ export const onTrackedGamesRunningChange = (listener: () => void) => {
   };
 };
 
+export const getTrackedGameKeys=()=>new Set([...mutableGamesPlaytime.keys(),...emulatorGamesRunning,...Array.from(recompilationGameSessions.values(),s=>s.gameKey)]);
+
 export const hasTrackedGamesRunning = () =>
   mutableGamesPlaytime.size > 0 ||
   emulatorGamesRunning.size > 0 ||

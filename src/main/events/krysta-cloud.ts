@@ -11,6 +11,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { db, gamesSublevel, levelKeys } from "@main/level";
 import { publishKrystaNotification } from "@main/services/notifications/krysta-notifications";
 import { Ludusavi } from "@main/services/ludusavi";
+import { isLikelySaveFile,saveFingerprint,chooseSyncAction } from "@main/services/krysta-save-policy";
 import { getCloudSavePathContext } from "@main/services/cloud-save/cloud-save-game-context";
 import { NativeAddon } from "@main/services/native-addon";
 import { SystemPath } from "@main/services/system-path";
@@ -18,6 +19,7 @@ import { getRecompilationSaveRules } from "@main/services/cloud-save/recompilati
 import { waitForGameBoostBackgroundSync, isGameBoostBackgroundSyncPaused } from "@main/services/game-boost-background-sync";
 import {
   gamesPlaytime,
+  getTrackedGameKeys,
   hasTrackedGamesRunning,
   onTrackedGamesRunningChange,
   isTrackedGameKeyRunning,
@@ -189,6 +191,59 @@ async function safeDirectory(root: string, dir: string) {
     throw Error("Unsafe cloud directory");
   return actual;
 }
+type ManualSavePath={path:string;kind:"file"|"folder"};
+const manualSavePaths=db.sublevel<string,ManualSavePath[]>("krysta-approved-save-paths-v1",{valueEncoding:"json"});
+async function scanApprovedPath(entry:ManualSavePath):Promise<string[]> {
+  const st=await fs.lstat(entry.path).catch(()=>null);
+  if(!st||st.isSymbolicLink()||await fs.realpath(entry.path)!==entry.path)return [];
+  if(entry.kind==="file")return st.isFile()?[entry.path]:[];
+  if(!st.isDirectory())return [];
+  const files:string[]=[];let visited=0;
+  async function walk(dir:string,depth:number){
+    if(depth>12)throw Error("Save folder exceeds safe scan depth");
+    for(const item of await fs.readdir(dir,{withFileTypes:true})){
+      if(++visited>12000)throw Error("Save folder too broad");
+      const file=path.join(dir,item.name);
+      if(item.isSymbolicLink()||!isLikelySaveFile(file))continue;
+      if(item.isDirectory())await walk(file,depth+1);
+      else if(item.isFile())files.push(file);
+      if(files.length>5000)throw Error("Too many detected save files");
+    }
+  }
+  await walk(entry.path,0);
+  return files;
+}
+async function manualPathsFor(shop:GameShop,id:string){
+  return await manualSavePaths.get(levelKeys.game(shop,id))??[];
+}
+async function checkSaveGame(shop:GameShop,id:string){
+  const key=levelKeys.game(shop,id),game=await gamesSublevel.get(key);
+  if(!game||game.isDeleted||isTrackedGameKeyRunning(key))throw Error("Close the game before inspecting save files");
+  return key;
+}
+ipcMain.handle("krysta:save-paths",async(_e,shop:GameShop,id:string)=>{
+  const key=await checkSaveGame(shop,id);
+  return {manual:await manualSavePaths.get(key)??[],files:await discover(shop,id)};
+});
+ipcMain.handle("krysta:save-path-add",async(_e,shop:GameShop,id:string,kind:unknown)=>{
+  const key=await checkSaveGame(shop,id);
+  if(kind!=="file"&&kind!=="folder")throw Error("Invalid save path kind");
+  const result=await dialog.showOpenDialog({title:"Wybierz dokładny plik lub folder zapisów gry / Select exact save file or folder",properties:[kind==="file"?"openFile":"openDirectory"]});
+  if(result.canceled||!result.filePaths[0])return false;
+  const target=await fs.realpath(result.filePaths[0]),st=await fs.lstat(target);
+  if(kind==="file"?!st.isFile():!st.isDirectory())throw Error("Invalid save location");
+  if(kind==="folder"&&(target===path.parse(target).root||target===await fs.realpath(app.getPath("home"))))throw Error("Select a specific game save folder, not a drive or home folder");
+  const entry:ManualSavePath={path:target,kind};
+  await scanApprovedPath(entry);
+  const current=await manualSavePaths.get(key)??[];
+  if(!current.some(x=>x.path===target)){await manualSavePaths.put(key,[...current,entry]);confirmedSaveSync.delete(key);}
+  return true;
+});
+ipcMain.handle("krysta:save-path-remove",async(_e,shop:GameShop,id:string,target:unknown)=>{
+  const key=await checkSaveGame(shop,id);
+  await manualSavePaths.put(key,(await manualSavePaths.get(key)??[]).filter(x=>x.path!==target));
+  confirmedSaveSync.delete(key);
+});
 async function discover(shop: GameShop, id: string) {
   const context = await getCloudSavePathContext(id, shop).catch(() => undefined);
   const game = context?.game;
@@ -196,7 +251,7 @@ async function discover(shop: GameShop, id: string) {
   const matches = data?.games ?? {};
   const values = Object.values(matches);
   const match = matches[id] ?? (values.length === 1 ? values[0] : undefined);
-  const paths = Object.keys(match?.files ?? {});
+  const paths = Object.keys(match?.files ?? {}).filter(isLikelySaveFile);
   if (context && game && !context.emulatorProvider) {
     const native = await (async () => {
       const { rules } = await NativeAddon.getSaveRulesForGame({
@@ -206,8 +261,9 @@ async function discover(shop: GameShop, id: string) {
       });
       return NativeAddon.scanLocalSaveRuleFiles(context.pathContext, rules.filter(({ tags }) => tags.includes("save")));
     })().catch(() => []);
-    paths.push(...native);
+    paths.push(...native.filter(isLikelySaveFile));
   }
+  for(const entry of await manualPathsFor(shop,id))paths.push(...await scanApprovedPath(entry));
   if (paths.length > 5000) throw Error("Too many detected save files");
   const files: string[] = [];
   for (const p of [...new Set(paths)]) {
@@ -221,6 +277,24 @@ async function discover(shop: GameShop, id: string) {
 // A green status means a confirmed save backup/comparison in this session,
  // not merely a connected account or an offline local snapshot.
 const confirmedSaveSync = new Map<string,{identity:string;version:string;at:string}>();
+const saveSyncAnchors=db.sublevel<string,{version:string;fingerprint:string}>("krysta-save-sync-anchors-v1",{valueEncoding:"json"});
+const anchorKey=(key:string,identity:string)=>identity+":"+key;
+async function fingerprintPaths(files:string[]){
+  const records:{original:string;sha256:string}[]=[];
+  for(const file of files){
+    const before=await fs.lstat(file);
+    if(!before.isFile()||before.isSymbolicLink()||await fs.realpath(file)!==file)throw Error("Unsafe save file");
+    const sha256=await fileHash(file),after=await fs.lstat(file);
+    if(before.size!==after.size||before.mtimeMs!==after.mtimeMs)throw Error("Save changed during verification");
+    records.push({original:file,sha256});
+  }
+  return digest(saveFingerprint(records));
+}
+async function recordAnchor(key:string,identity:string,version:string,files:{original:string;sha256?:string}[]){
+  if(files.every(f=>typeof f.sha256==="string"&&/^[a-f0-9]{64}$/.test(f.sha256))){
+    await saveSyncAnchors.put(anchorKey(key,identity),{version,fingerprint:digest(saveFingerprint(files as {original:string;sha256:string}[]))});
+  }
+}
 function confirmSaveSync(key:string,identity:string,version:string) {
   confirmedSaveSync.set(key,{identity,version,at:new Date().toISOString()});
 }
@@ -246,7 +320,11 @@ ipcMain.handle("krysta:cloud-config", config);
 ipcMain.handle("krysta:cloud-provider", async (_e, p: unknown) => {
   if (p !== "google" && p !== "synology" && p !== "local" && p !== "hydra")
     throw Error("Invalid provider");
-  return save({ provider: p, autoBackup: false });
+  const previous=await config();
+  const connected=p==="google"||p==="synology"?!!await directCloudIdentity(p).catch(()=>null):false;
+  const result=await save({...previous,provider:p,autoBackup:connected,syncBeforeLaunch:connected});
+  if(connected){metadataDue=0;wakeBackgroundSync();}
+  return result;
 });
 ipcMain.handle("krysta:cloud-folder", async () => {
   const c = await config();
@@ -378,6 +456,7 @@ async function flushPendingCloudSaves() {
           if (hasTrackedGamesRunning() || latest.provider!==item.provider || (item.automatic && (!latest.autoBackup || !await selected(latest,"backupSaves",ctx.key)))) return;
           await uploadCloudSnapshot(item.provider,item.identity,ctx.remoteKey,item.version,dir,names, () => hasTrackedGamesRunning() || isGameBoostBackgroundSyncPaused(),ctx.game.title);
           await pendingCloudSaves.del(queueKey);
+          await recordAnchor(ctx.key,item.identity,item.version,m.files);
           confirmSaveSync(ctx.key,item.identity,item.version);
           await clearCloudIssue(item.identity+":"+ctx.key,"Zapisy gry");
         });
@@ -456,13 +535,15 @@ async function backupGame(
       if (remote[0] && remote[0].files.length > files.length)
         throw Error("SAVE_CONFLICT: Brakuje lokalnych plików zapisów. Poprzednia kopia w chmurze została zachowana.");
       if (comparison.state === "same" && remote[0] && remote[0].id === comparison.version) {
+        await saveSyncAnchors.put(anchorKey(key,identity!),{version:remote[0].id,fingerprint:await fingerprintPaths(files)});
         confirmSaveSync(key,identity!,remote[0].id);
         await clearCloudIssue(identity!+":"+key,"Zapisy gry");
         return false;
       }
       // A remote version unknown to this PC must not become superseded
       // by an automatic upload from an older local installation.
-      if (remote.length && remote[0]?.id !== comparison.version)
+      const anchor=await saveSyncAnchors.get(anchorKey(key,identity!))??null;
+      if (remote.length && remote[0]?.id !== comparison.version && remote[0]?.id!==anchor?.version)
         throw Error("SAVE_CONFLICT: Wykryto kopię z innego komputera. Wybierz wersję w menu Chmura.");
 
     }
@@ -547,7 +628,7 @@ async function backupGame(
         )
           throw Error("Cloud provider changed");
         const queueKey = identity+":"+uuid;
-        const item: PendingCloudSave = {shop,id,provider,identity:identity!,version:uuid,expectedRemote:comparison.version ?? null,automatic};
+        const item: PendingCloudSave = {shop,id,provider,identity:identity!,version:uuid,expectedRemote:automatic?(await saveSyncAnchors.get(anchorKey(key,identity!)))?.version??comparison.version??null:comparison.version??null,automatic};
         const destination = path.join(base,uuid);
         await fs.rename(temp,destination);
         await pendingCloudSaves.put(queueKey,item);
@@ -555,6 +636,7 @@ async function backupGame(
           try {
             await uploadCloudSnapshot(provider,identity!,remoteKey,uuid,destination,entries.map(e=>e.name), () => !!signal?.aborted || (automatic && (hasTrackedGamesRunning() || isGameBoostBackgroundSyncPaused())),game.title);
             await pendingCloudSaves.del(queueKey);
+            await recordAnchor(key,identity!,uuid,entries);
             confirmSaveSync(key,identity!,uuid);
             await clearCloudIssue(identity!+":"+key,"Zapisy gry");
             return true;
@@ -616,7 +698,7 @@ ipcMain.handle("krysta:cloud-recovery-export", async (_e, shop:GameShop,id:strin
 
 /* Restore only files independently detected for this game on this PC.
  * The remote manifest is never trusted to choose a writable destination. */
-async function restoreGame(shop: GameShop, id: string, version: unknown) {
+async function restoreGame(shop: GameShop, id: string, version: unknown, automatic?:{identity:string;anchor:{version:string;fingerprint:string}}) {
   if (
     typeof version !== "string" ||
     !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(
@@ -676,6 +758,11 @@ async function restoreGame(shop: GameShop, id: string, version: unknown) {
     )
       throw Error("Invalid backup manifest");
     const current = await discover(shop, id);
+    if(automatic){
+      if(identity!==automatic.identity||!provider||await fingerprintPaths(current)!==automatic.anchor.fingerprint)throw Error("SAVE_CONFLICT: Local saves changed");
+      const remote=(await listRemoteCloudSnapshots(provider,identity,remoteKey))[0];
+      if(remote?.id!==version)throw Error("SAVE_CONFLICT: Cloud version changed");
+    }
     const allowed = new Set(
       current.map((p) => (process.platform === "win32" ? p.toLowerCase() : p))
     );
@@ -728,7 +815,7 @@ async function restoreGame(shop: GameShop, id: string, version: unknown) {
     }
     const backupDate = typeof m.createdAt === "string" ? Date.parse(m.createdAt) : NaN;
     const possiblyNewer = !Number.isFinite(backupDate) || [...restoreBaseline.values()].some(st => st.mtimeMs > backupDate);
-    const answer = await dialog.showMessageBox({
+    const answer = automatic ? {response:1} : await dialog.showMessageBox({
       type: "warning",
       buttons: ["Cancel / Anuluj", "Restore / Przywróć"],
       defaultId: 0,
@@ -802,6 +889,7 @@ async function restoreGame(shop: GameShop, id: string, version: unknown) {
         await replace(f.src, f.dst);
         changed.push(i);
       }
+      if(provider&&identity){await saveSyncAnchors.put(anchorKey(key,identity),{version,fingerprint:await fingerprintPaths(await discover(shop,id))});confirmSaveSync(key,identity,version);await clearCloudIssue(identity+":"+key,"Zapisy gry");}
       return true;
     } catch (e) {
       const failures: number[] = [];
@@ -1086,7 +1174,7 @@ async function clearCloudIssue(scope:string, category:string) {
 const autoResults = new Map<string, AutoResult>();
 type DeferredGameBackup = {provider:Provider; folder?:string; identity?:string; generation:string; attempts:number; nextAttemptAt:number};
 const deferredGameBackups = db.sublevel<string,DeferredGameBackup>("krysta-deferred-game-backups-v1",{valueEncoding:"json"});
-let previousRunning = new Set(gamesPlaytime.keys());
+let previousRunning = new Set(getTrackedGameKeys());
 let shuttingDown = false;
 let backgroundController: AbortController | undefined;
 let backgroundBusy = false;
@@ -1280,7 +1368,7 @@ ipcMain.handle("krysta:cloud-warning-status", async (_e,shop:GameShop,id:string)
   return {provider:"google",enabled:true,achievementVerified:!!unlocked.length && stored===digest(JSON.stringify(unlocked)),issues};
 });
 onTrackedGamesRunningChange(() => {
-  const now = new Set(gamesPlaytime.keys());
+  const now = new Set(getTrackedGameKeys());
   if (now.size) backgroundController?.abort();
   for (const key of now) confirmedSaveSync.delete(key);
   const exited = [...previousRunning].filter(key=>!now.has(key));
@@ -1461,7 +1549,7 @@ ipcMain.handle(
             const after = await fs.lstat(target);
             if (before.size !== after.size || before.mtimeMs !== after.mtimeMs) return result;
           }
-          if (same) { confirmSaveSync(key,identity,remote.id); await clearCloudIssue(identity+":"+key,"Zapisy gry"); }
+          if (same) { await saveSyncAnchors.put(anchorKey(key,identity),{version:remote.id,fingerprint:await fingerprintPaths(files)});confirmSaveSync(key,identity,remote.id); await clearCloudIssue(identity+":"+key,"Zapisy gry"); }
           else { confirmedSaveSync.delete(key); await reportCloudIssue(identity+":"+key,"Zapisy gry","SAVE_CONFLICT","Krysta Cloud"); }
           return {...result,state:same ? "same" : "different"};
         } finally { await fs.rm(temp,{recursive:true,force:true}); }
@@ -1556,11 +1644,16 @@ export async function syncKrystaCloudBeforeLaunch(
           throw Error("Incomplete snapshot");
         if ((await fileHash(target)) !== (await fileHash(source))) same = false;
       }
-      if (same) { confirmSaveSync(key,identity,remote.id); await clearCloudIssue(identity+":"+key,"Zapisy gry"); }
+      if (same) { await saveSyncAnchors.put(anchorKey(key,identity),{version:remote.id,fingerprint:await fingerprintPaths(current)});confirmSaveSync(key,identity,remote.id); await clearCloudIssue(identity+":"+key,"Zapisy gry"); }
       else confirmedSaveSync.delete(key);
-      return same ? null : { remote, canRestore, title: game.title };
+      const anchor=await saveSyncAnchors.get(anchorKey(key,identity))??null;
+      const action=chooseSyncAction(await fingerprintPaths(current),remote.id,anchor);
+      return same ? null : { remote, canRestore, title: game.title,anchor,action };
     });
     if (!latest) return true;
+    if(latest.action==="upload"||latest.action==="none")return true; // remote unchanged; upload on exit
+    if(latest.action==="restore"&&latest.canRestore&&latest.anchor)
+      return restoreGame(shop,id,latest.remote.id,{identity,anchor:latest.anchor});
     const options = latest.canRestore
       ? [
           "Cancel / Anuluj",

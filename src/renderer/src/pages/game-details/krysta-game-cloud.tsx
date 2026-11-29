@@ -54,6 +54,17 @@ export function KrystaGameCloud({
     catch {setSelectionError(true);}
     finally {setSelectionBusy(false);}
   };
+  const [savePaths,setSavePaths]=useState<Awaited<ReturnType<typeof window.electron.krystaSavePaths>>|null>(null);
+  const [pathBusy,setPathBusy]=useState(false);
+  const [pathError,setPathError]=useState(false);
+  const inspectPaths=async(kind?:"file"|"folder",remove?:string)=>{
+    setPathBusy(true);setPathError(false);
+    try {
+      if(kind)await window.electron.krystaSavePathAdd(shop,objectId,kind);
+      if(remove)await window.electron.krystaSavePathRemove(shop,objectId,remove);
+      setSavePaths(await window.electron.krystaSavePaths(shop,objectId));
+    }catch{setPathError(true);}finally{setPathBusy(false);}
+  };
   const [entries, setEntries] = useState<Entry[]>([]);
   const [busy, setBusy] = useState(false);
   const [phase,setPhase] = useState<"compare"|"backup"|"restore"|"reload"|null>(null);
@@ -237,6 +248,20 @@ export function KrystaGameCloud({
               </div>
             </details>
           )}
+          <details className="krysta-cloud-panel__settings">
+            <summary>{pl?"Lokalizacja i wykryte zapisy":"Save locations and detected files"}</summary>
+            <div className="krysta-cloud-panel__selection">
+              <small>{pl?"Wybierz dokładny folder zapisów lub pojedynczy plik. Nie wybieraj całego katalogu instalacji.":"Select the exact save folder or file, not the whole installation."}</small>
+              <div className="krysta-cloud-panel__actions">
+                <Button theme="outline" disabled={pathBusy} onClick={()=>void inspectPaths()}>{pl?"Wykryj zapisy":"Detect saves"}</Button>
+                <Button theme="outline" disabled={pathBusy} onClick={()=>void inspectPaths("folder")}>{pl?"Dodaj folder":"Add folder"}</Button>
+                <Button theme="outline" disabled={pathBusy} onClick={()=>void inspectPaths("file")}>{pl?"Dodaj plik":"Add file"}</Button>
+              </div>
+              {pathError&&<small role="alert">{pl?"Nie udało się sprawdzić lokalizacji. Zamknij grę i wybierz dokładny folder zapisów.":"Unable to inspect locations. Close the game and select the exact save directory."}</small>}
+              {savePaths?.manual.map(entry=><div key={entry.path} className="krysta-cloud-panel__actions"><small style={{overflowWrap:"anywhere",flex:1}}>{entry.path}</small><Button theme="outline" disabled={pathBusy} onClick={()=>void inspectPaths(undefined,entry.path)}>{pl?"Usuń":"Remove"}</Button></div>)}
+              {savePaths&&<details><summary>{pl?"Wykryte pliki":"Detected files"} ({savePaths.files.length})</summary><div style={{maxHeight:180,overflow:"auto",overflowWrap:"anywhere"}}>{savePaths.files.map(file=><p key={file}><small>{file}</small></p>)}</div></details>}
+            </div>
+          </details>
           <div className="krysta-cloud-panel__actions">
           <Button theme="primary" disabled={busy} onClick={() => void synchronize()}>
             {pl ? "Synchronizuj teraz" : "Sync now"}
