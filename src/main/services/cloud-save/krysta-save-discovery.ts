@@ -63,3 +63,24 @@ export function isKrystaSaveCandidate(filePath: string, precise: boolean): boole
   if (/\.(?:ini|cfg|conf|vdf)$/i.test(lower) && !saveExtension.test(lower)) return false;
   return precise || saveExtension.test(lower) || saveName.test(name) || hasSaveLocation;
 }
+
+/** Shared emulator directories are not game-specific; require a verified store ID. */
+export const alternateSaveManifestTitles = [
+  "Goldberg Fork (Emulator)", "Goldberg (Emulator)", "OnlineFix (Emulator)",
+  "EMPRESS (Emulator)", "Rune (Emulator)", "Codex (Emulator)",
+  "SkidRow (Emulator)", "SmartSteamEmu (Emulator)", "CreamApi (Dlc Unlocker)",
+  "Razor1911 (Emulator)", "FLT (Emulator)", "TENOKE (Emulator)", "UniverseLAN (Emulator)",
+] as const;
+
+export function selectAlternateGameSaveFiles(data: LudusaviBackup | null, steamId: string): string[] {
+  if (!/^\d+$/.test(steamId)) return [];
+  return [...new Set(alternateSaveManifestTitles.flatMap(title =>
+    selectLudusaviSaveFiles(data, [title]).filter(file => {
+      const parts = file.replace(/\\/g, "/").split("/");
+      const name = parts.pop() ?? "";
+      return parts.includes(steamId) &&
+        !/^(?:achievements|stats|user_stats|steam_settings|account_name|user_steam_id)(?:\.|$)/i.test(name) &&
+        isKrystaSaveCandidate(file, false);
+    })
+  ))];
+}
