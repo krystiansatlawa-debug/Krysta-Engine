@@ -46,13 +46,19 @@ export function KrystaGameCloud({
   const [comparison, setComparison] = useState<Awaited<
     ReturnType<typeof window.electron.krystaCloudCompare>
   > | null>(null);
+  const [checkedAt, setCheckedAt] = useState<string | null>(null);
+  useEffect(() => { setComparison(null); setCheckedAt(null); }, [shop, objectId]);
   const compare = async () => {
     setPhase("compare");
     setBusy(true);
     setError("");
+    setNotice("");
+    setComparison(null);
+    setCheckedAt(null);
     try {
       const result = await window.electron.krystaCloudCompare(shop, objectId);
       setComparison(result);
+      setCheckedAt(new Date().toISOString());
       recordOperation("compare",result.state);
     } catch (e) {
       recordOperation("error","error");
@@ -93,12 +99,15 @@ export function KrystaGameCloud({
     setBusy(true);
     setError("");
     setNotice("");
+    setComparison(null);
+    setCheckedAt(null);
     try {
       if (await window.electron.krystaCloudBackup(shop, objectId)) {
         recordOperation("backup","created");
         setPhase("reload");
         await reload();
         setComparison(null);
+        setCheckedAt(null);
         setNotice(
           pl
             ? "Kopia utworzona. Sprawdź historię, aby potwierdzić dostępność w chmurze."
@@ -119,9 +128,11 @@ export function KrystaGameCloud({
     setError("");
     setNotice("");
     setComparison(null);
+    setCheckedAt(null);
     try {
       const result = await window.electron.krystaCloudCompare(shop,objectId);
       setComparison(result);
+      setCheckedAt(new Date().toISOString());
       recordOperation("sync",result.state);
       if (result.state === "same") {
         setNotice(pl ? "Zapisy są już zsynchronizowane." : "Saves are already synchronized.");
@@ -148,6 +159,8 @@ export function KrystaGameCloud({
     setBusy(true);
     setError("");
     setNotice("");
+    setComparison(null);
+    setCheckedAt(null);
     try {
       if (await window.electron.krystaCloudRestore(shop, objectId, version)) {
         recordOperation("restore","restored");
@@ -196,10 +209,21 @@ export function KrystaGameCloud({
           </p>
           <div role="status" style={{ padding: 12, border: "1px solid #555", borderRadius: 5 }}>
             <strong>{pl ? "Stan kopii zapisów" : "Save backup status"}</strong>
-            <p>{entries.some(entry => entry.location === "cloud" || entry.location === "both")
-              ? (pl ? "Historia zawiera kopię w chmurze. Aktualność względem gry nie została potwierdzona." : "History contains a cloud backup. Its freshness has not been verified.")
-              : (pl ? "Historia nie potwierdza kopii w chmurze." : "History does not confirm a cloud backup.")}</p>
-            <p>{pl ? "Użyj porównania, aby sprawdzić liczbę i zgodność plików." : "Compare saves to check file counts and consistency."}</p>
+            <p>{busy
+              ? (pl ? "Trwa operacja — wynik jeszcze niepotwierdzony." : "Operation in progress — result not confirmed yet.")
+              : comparison?.state === "same"
+                ? (pl ? "Pliki były zgodne podczas ostatniego porównania." : "Files matched at the last comparison.")
+                : comparison?.state === "different"
+                  ? (pl ? "Wykryto różnice między plikami." : "File differences detected.")
+                  : comparison?.state === "unavailable"
+                    ? (pl ? "Nie udało się potwierdzić zgodności." : "Could not verify consistency.")
+                    : comparison?.state === "no-backup"
+                      ? (pl ? "Nie znaleziono kopii podczas sprawdzania." : "No backup found during comparison.")
+                      : entries.some(entry => entry.location === "cloud" || entry.location === "both")
+                        ? (pl ? "Kopia w chmurze widoczna w historii. Aktualność niezweryfikowana." : "Cloud backup visible in history. Freshness unverified.")
+                        : (pl ? "Brak potwierdzenia kopii w chmurze." : "Cloud backup not confirmed.")}</p>
+            {!busy && comparison && checkedAt && <p>{pl ? "Ostatnie sprawdzenie" : "Last checked"}: {new Date(checkedAt).toLocaleString(i18n.language)}</p>}
+            <p>{pl ? "Porównanie potwierdza stan tylko w chwili sprawdzenia." : "Comparison confirms the state only at the time of checking."}</p>
           </div>
           <Button theme="outline" disabled={busy} onClick={() => void synchronize()}>
             {pl ? "Synchronizuj teraz" : "Sync now"}
