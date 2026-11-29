@@ -660,7 +660,7 @@ async function openCapture(
     (contents, permission, _origin, details) =>
       allowed() &&
       contents === win.webContents &&
-      (String(permission) === "display-capture" || (prefs.microphone && String(permission)==="media" && details?.mediaType==="audio"))
+      (String(permission) === "display-capture" || (String(permission) === "media" && (details?.mediaType === undefined || String(details?.mediaType) === "unknown" || (prefs.microphone && details?.mediaType === "audio"))))
   );
   captureSession.setDisplayMediaRequestHandler((request, callback) => {
     if (
@@ -808,7 +808,7 @@ async function startManualRecording(source: "keyboard" | "controller") {
       500
     );
     if (a && current === a) end(a);
-    void showRecordingNotice("failed");
+    void showRecordingNotice("failed", lastError);
   }
 }
 async function finishManualRecording(a: Active) {
@@ -833,7 +833,7 @@ async function finishManualRecording(a: Active) {
     void showRecordingNotice("saved");
   } catch (e) {
     lastError = String(e).slice(0, 500);
-    void showRecordingNotice("failed");
+    void showRecordingNotice("failed", lastError);
   } finally {
     if (deadline) clearTimeout(deadline);
     a.saving = false;
@@ -860,7 +860,7 @@ async function saveInstantReplay(){
     const result=await a.win.webContents.executeJavaScript("globalThis.krystaReplay()",true) as Result;
     await persist(a,result,["Instant replay"],true);
     lastError="";void showRecordingNotice("saved");
-  }catch(error){lastError=String(error).slice(0,500);void showRecordingNotice("failed");}
+  }catch(error){lastError=String(error).slice(0,500);void showRecordingNotice("failed", lastError);}
   finally{a.saving=false;if(a.stopped&&current===a)dispose(a);}
 }
 let triggering = false;
@@ -913,6 +913,7 @@ async function trigger(expected: string | null, names: string[]) {
     lastError = "";
   } catch (e) {
     lastError = String(e).slice(0, 500);
+    void showRecordingNotice("failed", lastError);
     if (a && current === a) end(a);
   } finally {
     if (deadline) clearTimeout(deadline);
