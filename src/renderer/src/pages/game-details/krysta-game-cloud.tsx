@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
+import { gameDetailsContext } from "@renderer/context";
 import { useTranslation } from "react-i18next";
 import { Button } from "@renderer/components";
 
@@ -29,9 +30,27 @@ export function KrystaGameCloud({
 }) {
   const { i18n } = useTranslation();
   const pl = i18n.language.startsWith("pl");
+  const {shopDetails}=useContext(gameDetailsContext);
+  const steamCloud=shop==="steam" && !!shopDetails?.categories?.some(category=>category.id===23);
   const [cfg, setCfg] = useState<{ provider: string; folder?: string } | null>(
     null
   );
+  const [selection,setSelection]=useState<Awaited<ReturnType<typeof window.electron.krystaCloudSelection>> | null>(null);
+  const [selectionBusy,setSelectionBusy]=useState(false);
+  const [selectionError,setSelectionError]=useState(false);
+  useEffect(()=>{
+    let active=true;
+    setSelection(null);
+    setSelectionError(false);
+    void window.electron.krystaCloudSelection(shop,objectId).then(value=>{if(active)setSelection(value);}).catch(()=>{if(active)setSelectionError(true);});
+    return ()=>{active=false;};
+  },[shop,objectId]);
+  const changeSelection=async(kind:string,value:boolean|null)=>{
+    setSelectionBusy(true);setSelectionError(false);
+    try {setSelection(await window.electron.krystaCloudGameSelection(shop,objectId,kind,value));}
+    catch {setSelectionError(true);}
+    finally {setSelectionBusy(false);}
+  };
   const [entries, setEntries] = useState<Entry[]>([]);
   const [busy, setBusy] = useState(false);
   const [phase,setPhase] = useState<"compare"|"backup"|"restore"|"reload"|null>(null);
@@ -194,6 +213,24 @@ export function KrystaGameCloud({
                   ? "Folder lokalny"
                   : "Local folder"}
           </p>
+          {cfg.provider==="google" && (
+            <div style={{display:"flex",flexDirection:"column",gap:8}}>
+              <h3>{pl?"Co synchronizować w tej grze":"What to sync for this game"}</h3>
+              {steamCloud && <p>{pl?"Gra deklaruje Steam Cloud. Możesz wyłączyć automatyczne kopie zapisów Krysty, zachowując pozostałe dane.":"Steam Cloud is listed for this game. You can disable Krysta save backups independently."}</p>}
+              {selection && ([
+                ["backupSaves","Zapisy gry","Game saves"],["backupAchievements","Osiągnięcia","Achievements"],["backupScreenshots","Zrzuty ekranu","Screenshots"],["backupRecordings","Nagrania","Recordings"],["backupSouvenirs","Pamiątki","Souvenirs"]
+              ] as const).map(([kind,label,en])=><label key={kind} style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12}}>
+                <span>{pl?label:en} · {selection.effective[kind]?(pl?"Włączone":"On"):(pl?"Wyłączone":"Off")}</span>
+                <select disabled={selectionBusy} value={selection.overrides[kind]===undefined?"inherit":selection.overrides[kind]?"on":"off"} onChange={e=>void changeSelection(kind,e.target.value==="inherit"?null:e.target.value==="on")}>
+                  <option value="inherit">{pl?"Ustawienia globalne":"Global default"}</option>
+                  <option value="on">{pl?"Włącz":"Enable"}</option>
+                  <option value="off">{pl?"Wyłącz":"Disable"}</option>
+                </select>
+              </label>)}
+              {selectionError && <p role="alert">{pl?"Nie udało się odczytać lub zapisać ustawień.":"Could not read or save preferences."}</p>}
+              <small>{pl?"Zmiana ustawień nie usuwa istniejących kopii. Ręczne kopie i przywracanie nadal są dostępne.":"Changes do not delete existing backups. Manual backup and restore remain available."}</small>
+            </div>
+          )}
           <Button theme="outline" disabled={busy} onClick={() => void synchronize()}>
             {pl ? "Synchronizuj teraz" : "Sync now"}
           </Button>

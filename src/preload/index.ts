@@ -250,6 +250,8 @@ contextBridge.exposeInMainWorld("electron", {
     ipcRenderer.invoke("getWindowsGameBarControllerEnabled"),
   setWindowsGameBarControllerEnabled: (enabled: boolean) =>
     ipcRenderer.invoke("setWindowsGameBarControllerEnabled", enabled),
+  krystaCloudSelection: (shop?:string,id?:string):Promise<{global:Record<"backupSaves"|"backupAchievements"|"backupScreenshots"|"backupRecordings"|"backupSouvenirs",boolean>;overrides:Partial<Record<"backupSaves"|"backupAchievements"|"backupScreenshots"|"backupRecordings"|"backupSouvenirs",boolean>>;effective:Record<"backupSaves"|"backupAchievements"|"backupScreenshots"|"backupRecordings"|"backupSouvenirs",boolean>}> => ipcRenderer.invoke("krysta:cloud-selection",shop,id),
+  krystaCloudGameSelection: (shop:string,id:string,kind:string,value:boolean|null):Promise<{global:Record<"backupSaves"|"backupAchievements"|"backupScreenshots"|"backupRecordings"|"backupSouvenirs",boolean>;overrides:Partial<Record<"backupSaves"|"backupAchievements"|"backupScreenshots"|"backupRecordings"|"backupSouvenirs",boolean>>;effective:Record<"backupSaves"|"backupAchievements"|"backupScreenshots"|"backupRecordings"|"backupSouvenirs",boolean>}> => ipcRenderer.invoke("krysta:cloud-game-selection",shop,id,kind,value),
   krystaCloudMedia: (kind: string, enabled: boolean) => ipcRenderer.invoke("krysta:cloud-media", kind, enabled),
   krystaCloudAuto: (enabled: boolean) =>
     ipcRenderer.invoke("krysta:cloud-auto", enabled),
