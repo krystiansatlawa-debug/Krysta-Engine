@@ -128,7 +128,7 @@ function within(root: string, p: string) {
     (!rel.startsWith(".." + path.sep) && rel !== ".." && !path.isAbsolute(rel))
   );
 }
-async function gameContext(shop: GameShop, id: string, preUpdateLocal = false) {
+async function gameContext(shop: GameShop, id: string, preUpdateLocal = false, legacy = false) {
   if (
     typeof shop !== "string" ||
     typeof id !== "string" ||
@@ -178,7 +178,10 @@ async function gameContext(shop: GameShop, id: string, preUpdateLocal = false) {
     : null;
   if (cache) await fs.mkdir(cache, { recursive: true });
   const root = await fs.realpath(cache ?? c.folder!);
-  const remoteKey = digest(shop + ":" + id);
+  const title = sharedSaveTitle(game.title);
+  const remoteKey = !legacy && title && shop !== "launchbox"
+    ? digest("krysta-save-title-v1:" + title)
+    : digest(shop + ":" + id);
   const base = path.join(root, "Krysta Cloud", remoteKey);
   return { key, game, base, root, provider, identity, remoteKey };
 }
@@ -190,11 +193,16 @@ async function relatedSaveContexts(shop: GameShop, id: string, preUpdateLocal = 
   const contexts = [primary];
   const title = sharedSaveTitle(primary.game.title);
   if (!title || shop === "launchbox") return contexts;
+  if (!preUpdateLocal) {
+    const legacy = await gameContext(shop, id, false, true);
+    if (legacy.remoteKey !== primary.remoteKey) contexts.push(legacy);
+  }
   for await (const game of gamesSublevel.values()) {
     if (game.isDeleted || game.shop === "launchbox" || sharedSaveTitle(game.title) !== title) continue;
     if (game.shop === shop && game.objectId === id) continue;
     if (contexts.length >= 16) break;
-    contexts.push(await gameContext(game.shop, game.objectId, preUpdateLocal));
+    const related = await gameContext(game.shop, game.objectId, preUpdateLocal, true);
+    if (!contexts.some(ctx => ctx.remoteKey === related.remoteKey)) contexts.push(related);
   }
   return contexts;
 }
@@ -504,9 +512,14 @@ async function flushPendingCloudSaves() {
       try {
         const current = await config();
         if (item.automatic && (!current.autoBackup || !await selected(current,"backupSaves",levelKeys.game(item.shop,item.id)))) continue;
-        const ctx = await gameContext(item.shop,item.id);
+        let ctx = await gameContext(item.shop,item.id);
+        // Pending snapshots created before the shared key migration remain in their original folder.
+        if (!(await fs.lstat(path.join(ctx.base,item.version)).catch(()=>null))) {
+          const legacy = await gameContext(item.shop,item.id,false,true);
+          if (await fs.lstat(path.join(legacy.base,item.version)).catch(()=>null)) ctx = legacy;
+        }
         if (ctx.provider !== item.provider || ctx.identity !== item.identity) continue;
-        await locked(ctx.key,async () => {
+        await locked(ctx.remoteKey,async () => {
           if (hasTrackedGamesRunning()) return;
           const remote = await listRemoteCloudSnapshots(item.provider,item.identity,ctx.remoteKey);
           if (remote.some(m=>m.id===item.version)) { await pendingCloudSaves.del(queueKey); if (remote[0]?.id===item.version) confirmSaveSync(ctx.key,item.identity,item.version); await clearCloudIssue(item.identity+":"+ctx.key,"Zapisy gry"); return; }
@@ -566,7 +579,7 @@ async function backupGame(
 ) {
   const { key, game, base, root, provider, identity, remoteKey } =
     await gameContext(shop, id, beforeUpdate);
-  return locked(key, async () => {
+  return locked(remoteKey, async () => {
     if (signal?.aborted) return false;
     if (isTrackedGameKeyRunning(key))
       throw Error("Close the game before backing up");
@@ -803,7 +816,7 @@ async function restoreGame(shop: GameShop, id: string, version: unknown) {
   if (!source) throw Error("Backup version not found");
   const { base, root, provider, identity, remoteKey } = source;
   const key = target.key;
-  return locked(key, async () => {
+  return locked(remoteKey, async () => {
     if (isTrackedGameKeyRunning(key))
       throw Error("Close the game before restoring");
     await safeDirectory(root, base);
@@ -1727,7 +1740,7 @@ export async function syncKrystaCloudBeforeLaunch(
       await gameContext(shop, id);
     if (!provider || !identity) return true;
     if (isTrackedGameKeyRunning(key)) return false;
-    const latest = await locked(key, async () => {
+    const latest = await locked(remoteKey, async () => {
       const versions = await listRemoteCloudSnapshots(
         provider,
         identity,
