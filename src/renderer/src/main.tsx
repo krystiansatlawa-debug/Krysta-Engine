@@ -167,13 +167,13 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
                   <Route
                     path="/recordings"
                     element={
-                      <Navigate to="/multimedia?tab=recordings" replace />
+                      <Navigate to="/multimedia" replace />
                     }
                   />
                   <Route
                     path="/screenshots"
                     element={
-                      <Navigate to="/multimedia?tab=screenshots" replace />
+                      <Navigate to="/multimedia" replace />
                     }
                   />
                   <Route

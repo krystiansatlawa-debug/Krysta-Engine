@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { FolderOpen, Image as ImageIcon, RefreshCw } from "lucide-react";
+import { FolderOpen, Image as ImageIcon, RefreshCw, Film, Play, Settings2, Square } from "lucide-react";
+import { Link } from "react-router-dom";
+import { Modal } from "@renderer/components";
+import { RecordingTrimPanel } from "../recordings/recording-trim-panel";
 import type { LocalScreenshot } from "@types";
 import { toLocalScreenshotUrl } from "@shared";
 import { GalleryLightbox } from "../game-details/gallery-slider/gallery-lightbox";
@@ -10,13 +13,16 @@ import "./krysta-screenshots.scss";
 type Souvenir = Awaited<
   ReturnType<typeof window.electron.getKrystaSouvenirGallery>
 >[number];
+type RecordingState=Awaited<ReturnType<typeof window.electron.krystaRecordingsState>>;
+type Recording=RecordingState["clips"][number];
 type GalleryEntry = {
   id: string;
   gameTitle: string;
   path: string;
   previewPath: string;
   capturedAt: number;
-  kind: "manual" | "achievement";
+  kind: "manual" | "achievement" | "recording";
+  recording?:Recording;
   achievementNames: string[];
 };
 const PAGE_SIZE = 80;
@@ -25,8 +31,17 @@ export default function KrystaScreenshots() {
   const pl = i18n.language.startsWith("pl");
   const [items, setItems] = useState<LocalScreenshot[]>([]);
   const [souvenirs, setSouvenirs] = useState<Souvenir[]>([]);
+  const [recordings,setRecordings]=useState<RecordingState|null>(null);
+  const [clip,setClip]=useState<Recording|null>(null);
+  const [clipUrl,setClipUrl]=useState("");
+  const [clipBusy,setClipBusy]=useState(false);
+  const [confirmDelete,setConfirmDelete]=useState(false);
+  const editRequest=useRef(0);
+  const videoUrl=useRef("");
+  const closeClip=()=>{editRequest.current++;if(videoUrl.current)URL.revokeObjectURL(videoUrl.current);videoUrl.current="";setClipUrl("");setClipBusy(false);setClip(null);setConfirmDelete(false);};
+  useEffect(()=>()=>{editRequest.current++;if(videoUrl.current)URL.revokeObjectURL(videoUrl.current);},[]);
   const [kindFilter, setKindFilter] = useState<
-    "all" | "manual" | "achievement"
+    "all" | "manual" | "achievement" | "recording"
   >("all");
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState("");
@@ -41,13 +56,15 @@ export default function KrystaScreenshots() {
   const reload = useCallback(async () => {
     const started = revision.current;
     try {
-      const [latest, achievements] = await Promise.all([
+      const [latest, achievements, videos] = await Promise.all([
         window.electron.getLocalScreenshots(),
         window.electron.getKrystaSouvenirGallery(),
+        window.electron.krystaRecordingsState().catch(()=>null),
       ]);
       if (!mounted.current || started !== revision.current) return;
       setItems(latest);
       setSouvenirs(achievements);
+      setRecordings(videos);
       setError("");
     } catch (e) {
       if (mounted.current && started === revision.current) setError(String(e));
@@ -119,8 +136,9 @@ export default function KrystaScreenshots() {
         achievementNames: item.achievementNames,
       });
     }
-    return [...byPath.values()].sort((a, b) => b.capturedAt - a.capturedAt);
-  }, [items, souvenirs]);
+    const videos:GalleryEntry[]=(recordings?.clips??[]).map(c=>({id:"recording:"+c.id,gameTitle:c.game,path:"",previewPath:c.thumbnail??"",capturedAt:Date.parse(c.createdAt)||0,kind:"recording",achievementNames:c.achievement?[c.achievement]:[],recording:c}));
+    return [...byPath.values(),...videos].sort((a,b)=>b.capturedAt-a.capturedAt||a.id.localeCompare(b.id));
+  }, [items, souvenirs,recordings]);
   const games = useMemo(
     () =>
       [...new Set(entries.map((e) => e.gameTitle).filter(Boolean))].sort(
@@ -144,7 +162,7 @@ export default function KrystaScreenshots() {
   const shown = filtered.slice(0, limit);
   const media = useMemo<GalleryMediaItem[]>(
     () =>
-      filtered.map((s) => ({
+      filtered.filter(s=>s.kind!=="recording").map((s) => ({
         id: s.id,
         type: "image" as const,
         src: toLocalScreenshotUrl(s.path),
@@ -185,27 +203,39 @@ export default function KrystaScreenshots() {
       setImporting(false);
     }
   };
+  const clipAction=async(fn:()=>Promise<void>)=>{setClipBusy(true);try{await fn();await reload();}catch(e){setError(String(e));}finally{setClipBusy(false);}};
+  const editClip=async(c:Recording)=>{
+    const token=++editRequest.current;setClipBusy(true);
+    try{const raw=await window.electron.krystaRecordingRead(c.id);if(token!==editRequest.current)return;
+      if(videoUrl.current)URL.revokeObjectURL(videoUrl.current);
+      videoUrl.current=URL.createObjectURL(new Blob([new Uint8Array(raw)],{type:"video/"+c.format}));setClipUrl(videoUrl.current);
+    }catch(e){if(token===editRequest.current)setError(String(e));}
+    finally{if(token===editRequest.current)setClipBusy(false);}
+  };
   return (
     <main className="krysta-screenshots">
       <header className="krysta-screenshots__header">
         <ImageIcon size={26} />
         <div>
-          <h1>{pl ? "Zrzuty ekranu" : "Screenshots"}</h1>
+          <h1>{pl ? "Multimedia" : "Media"}</h1>
           <small>
             {pl
-              ? "Twoje zdjęcia z gier i osiągnięć"
-              : "Your game and achievement screenshots"}{" "}
+              ? "Zdjęcia i nagrania · od najnowszych"
+              : "Screenshots and recordings · newest first"}{" "}
             · {entries.length}
           </small>
         </div>
         <div className="krysta-screenshots__buttons">
+          <Link to="/settings?tab=screenshots&media=screenshots"><Settings2 size={16}/>{pl?"Ustawienia":"Settings"}</Link>
+          <button type="button" onClick={()=>void clipAction(window.electron.krystaRecordingsFolder)}><FolderOpen size={16}/>{pl?"Folder nagrań":"Recordings folder"}</button>
+          {recordings?.recording&&<button type="button" onClick={()=>void clipAction(window.electron.krystaRecordingStop)}><Square size={16}/>{pl?"Zatrzymaj nagrywanie":"Stop recording"}</button>}
           <button type="button" onClick={() => void reload()}>
             <RefreshCw size={16} />
             {pl ? "Odśwież" : "Refresh"}
           </button>
           <button type="button" onClick={() => void folder()}>
             <FolderOpen size={16} />
-            {pl ? "Otwórz folder" : "Open folder"}
+            {pl ? "Folder zdjęć" : "Screenshot folder"}
           </button>
           <button type="button" disabled={importing} onClick={() => void importPrivateFolder()}>
             <FolderOpen size={16} />
@@ -224,14 +254,15 @@ export default function KrystaScreenshots() {
           }}
         />
         <select
-          aria-label={pl ? "Rodzaj zrzutów" : "Screenshot type"}
+          aria-label={pl ? "Rodzaj multimediów" : "Media type"}
           value={kindFilter}
           onChange={(e) => {
-            setKindFilter(e.target.value as "all" | "manual" | "achievement");
+            setKindFilter(e.target.value as "all" | "manual" | "achievement" | "recording");
             setLimit(PAGE_SIZE);
           }}
         >
-          <option value="all">{pl ? "Wszystkie zdjęcia" : "All images"}</option>
+          <option value="all">{pl ? "Wszystkie multimedia" : "All media"}</option>
+          <option value="recording">{pl?"Nagrania":"Recordings"}</option>
           <option value="manual">{pl ? "Z gry" : "Game captures"}</option>
           <option value="achievement">
             {pl ? "Z osiągnięć" : "Achievement captures"}
@@ -257,35 +288,33 @@ export default function KrystaScreenshots() {
       {error && <p role="alert">{error}</p>}
       {!loaded ? (
         <p role="status">
-          {pl ? "Wczytywanie zrzutów…" : "Loading screenshots…"}
+          {pl ? "Wczytywanie multimediów…" : "Loading media…"}
         </p>
       ) : filtered.length === 0 ? (
         <p>
           {pl
-            ? "Brak zapisanych zdjęć w tej kategorii. Włącz automatyczne zdjęcia z osiągnięć w ustawieniach, aby zapisywać pamiątki."
-            : "No saved images in this category. Enable automatic achievement screenshots in settings to save souvenirs."}
+            ? "Brak multimediów w tej kategorii."
+            : "No media in this category."}
         </p>
       ) : (
         <>
           <section
             className="krysta-screenshots__grid"
-            aria-label={pl ? "Galeria zrzutów ekranu" : "Screenshot gallery"}
+            aria-label={pl ? "Galeria multimediów" : "Media gallery"}
           >
             {shown.map((s) => (
               <button
                 key={s.id}
                 type="button"
                 className="krysta-screenshots__tile"
-                onClick={() => setSelectedId(s.id)}
+                onClick={() => {if(s.recording){closeClip();setClip(s.recording);}else setSelectedId(s.id);}}
               >
-                <img
-                  src={toLocalScreenshotUrl(s.previewPath ?? s.path)}
-                  alt={s.gameTitle}
-                  loading="lazy"
-                />
+                <div className="krysta-screenshots__preview">
+                  {s.recording? <>{s.recording.thumbnail?<img src={s.recording.thumbnail} alt={s.gameTitle} loading="lazy"/>:<Film size={32}/>}<span className="krysta-screenshots__video-mark"><Play size={15}/> {Math.floor(s.recording.duration/60)}:{String(Math.floor(s.recording.duration%60)).padStart(2,"0")}</span></>:<img src={toLocalScreenshotUrl(s.previewPath??s.path)} alt={s.gameTitle} loading="lazy"/>}
+                </div>
                 <strong title={s.gameTitle}>{s.gameTitle}</strong>
                 <small className="krysta-screenshots__kind">
-                  {s.kind === "achievement"
+                  {s.kind==="recording"?(pl?"Nagranie":"Recording"):s.kind === "achievement"
                     ? pl
                       ? "Osiągnięcie"
                       : "Achievement"
@@ -313,6 +342,18 @@ export default function KrystaScreenshots() {
           {pl ? "Pokaż więcej" : "Show more"} ({filtered.length - shown.length})
         </button>
       )}
+      {clip&&<Modal visible large title={clip.game} description={new Date(clip.createdAt).toLocaleString(i18n.language)} onClose={closeClip}>
+        <div className="krysta-screenshots__clip">
+          {clipUrl?<><video controls src={clipUrl}/><RecordingTrimPanel key={clip.id} clip={{id:clip.id,url:clipUrl,game:clip.game,duration:clip.duration,audio:clip.audio}} onSaved={()=>void reload()}/></>:clip.thumbnail?<img src={clip.thumbnail} alt=""/>:null}
+          <div className="krysta-screenshots__buttons">
+            <button disabled={clipBusy} onClick={()=>void clipAction(()=>window.electron.krystaRecordingOpen(clip.id))}><Play size={16}/>{pl?"Odtwórz":"Play"}</button>
+            <button disabled={clipBusy||!!clipUrl} onClick={()=>void editClip(clip)}>{pl?"Przytnij / edytuj":"Trim / edit"}</button>
+            <button disabled={clipBusy} onClick={()=>setConfirmDelete(true)}>{pl?"Usuń":"Delete"}</button>
+          </div>
+          {confirmDelete&&<div className="krysta-screenshots__buttons"><span>{pl?"Usunąć nagranie?":"Delete recording?"}</span><button disabled={clipBusy} onClick={()=>void clipAction(async()=>{await window.electron.krystaRecordingDelete(clip.id);closeClip();})}>{pl?"Potwierdź":"Confirm"}</button><button onClick={()=>setConfirmDelete(false)}>{pl?"Anuluj":"Cancel"}</button></div>}
+          {error&&<p role="alert">{error}</p>}
+        </div>
+      </Modal>}
       {activeIndex >= 0 && (
         <GalleryLightbox
           visible
