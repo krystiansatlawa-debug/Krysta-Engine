@@ -13,7 +13,7 @@ import { publishKrystaNotification } from "@main/services/notifications/krysta-n
 import { Ludusavi } from "@main/services/ludusavi";
 import { getCloudSavePathContext, getCloudSaveGameContext } from "@main/services/cloud-save/cloud-save-game-context";
 import { discoverEmulatorSaveFiles } from "@main/services/cloud-save/emulator-save-provider";
-import { isKrystaSaveCandidate, selectLudusaviSaveFiles, alternateSaveManifestTitles, selectAlternateGameSaveFiles, mapRelocatedSaveFiles } from "@main/services/cloud-save/krysta-save-discovery";
+import { isKrystaSaveCandidate, selectLudusaviSaveFiles, alternateSaveManifestTitles, selectAlternateGameSaveFiles, mapRelocatedSaveFiles, compareSaveFormats } from "@main/services/cloud-save/krysta-save-discovery";
 import { NativeAddon } from "@main/services/native-addon";
 import { SystemPath } from "@main/services/system-path";
 import { getRecompilationSaveRules } from "@main/services/cloud-save/recompilation-cloud-save";
@@ -821,6 +821,14 @@ ipcMain.handle("krysta:cloud-recovery-export", async (_e, shop:GameShop,id:strin
 
 /* Restore only files independently detected for this game on this PC.
  * The remote manifest is never trusted to choose a writable destination. */
+async function readSaveHeader(file: string) {
+  const handle = await fs.open(file, "r");
+  try {
+    const bytes = Buffer.alloc(4096);
+    const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0);
+    return bytes.subarray(0, bytesRead);
+  } finally { await handle.close(); }
+}
 async function restoreGame(shop: GameShop, id: string, version: unknown) {
   if (
     typeof version !== "string" ||
@@ -893,6 +901,7 @@ async function restoreGame(shop: GameShop, id: string, version: unknown) {
     const seen = new Set<string>();
     const files: { src: string; dst: string; size: number }[] = [];
     let total = 0;
+    let relocatedUnknown = false;
     for (const entry of m.files) {
       if (
         !entry ||
@@ -919,6 +928,11 @@ async function restoreGame(shop: GameShop, id: string, version: unknown) {
       if (entry.sha256 !== undefined && (typeof entry.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(entry.sha256) || await fileHash(src) !== entry.sha256)) throw Error("KRYSTA_INTEGRITY: Uszkodzona kopia zapisu");
       total += st.size;
       if (total > 5 * 1024 ** 3) throw Error("Backup exceeds 5 GB");
+      if (comparablePath(entry.original) !== comparablePath(dst)) {
+        const format = compareSaveFormats(await readSaveHeader(src), await readSaveHeader(dst));
+        if (format === "mismatch") throw Error("SAVE_CONFLICT: Niezgodne formaty zapisów między wydaniami. Kopie pozostają bez zmian.");
+        if (format === "unknown") relocatedUnknown = true;
+      }
       files.push({ src, dst, size: st.size });
     }
     const restoreBaseline = new Map<string, {size:number; mtimeMs:number; hash:string}>();
@@ -940,7 +954,7 @@ async function restoreGame(shop: GameShop, id: string, version: unknown) {
       message:
         possiblyNewer ? "Lokalne zapisy mogą być nowsze. Przywrócić starszą kopię? / Local saves may be newer. Restore anyway?" : "Restore selected save version? / Przywrócić wybraną wersję zapisów?",
       detail:
-        "Existing save files will be backed up before replacement. Matching filenames do not guarantee compatibility between editions. / Aktualne pliki zostaną skopiowane przed nadpisaniem. Zgodne nazwy plików nie gwarantują zgodności formatów między wydaniami.",
+        (relocatedUnknown ? "Nie rozpoznano formatu części przenoszonych zapisów. / Some relocated save formats are unknown.\n" : "") + "Existing save files will be backed up before replacement. Matching container signatures do not guarantee game compatibility. / Aktualne pliki zostaną skopiowane przed nadpisaniem. Zgodny format kontenera nie gwarantuje zgodności gry.",
     });
     if (answer.response !== 1) return false;
     if (isTrackedGameKeyRunning(key))
