@@ -53,6 +53,29 @@ export function KrystaGameCloud({
     catch {setSelectionError(true);}
     finally {setSelectionBusy(false);}
   };
+  const [saveFolder,setSaveFolder]=useState<{folder:string|null}|null>(null);
+  const [saveFolderBusy,setSaveFolderBusy]=useState(false);
+  const [saveFolderError,setSaveFolderError]=useState("");
+  const [savePreview,setSavePreview]=useState<{folder:string|null;count:number;files:string[]}|null>(null);
+  useEffect(()=>{
+    let active=true;
+    setSaveFolder(null);setSavePreview(null);setSaveFolderError("");
+    void window.electron.krystaSaveFolderStatus(shop,objectId).then(value=>{if(active)setSaveFolder(value);}).catch(error=>{if(active)setSaveFolderError(String(error));});
+    return()=>{active=false;};
+  },[shop,objectId]);
+  const manageSaveFolder=async(action:"choose"|"reset"|"scan")=>{
+    setSaveFolderBusy(true);setSaveFolderError("");setSavePreview(null);
+    try{
+      if(action==="scan"){
+        const result=await window.electron.krystaSaveFolderScan(shop,objectId);
+        setSaveFolder({folder:result.folder});setSavePreview(result);
+      }else{
+        setSaveFolder(await window.electron.krystaSaveFolderChange(shop,objectId,action));
+        setComparison(null);
+      }
+    }catch(error){setSaveFolderError(String(error));}
+    finally{setSaveFolderBusy(false);}
+  };
   const [entries, setEntries] = useState<Entry[]>([]);
   const [busy, setBusy] = useState(false);
   const [phase,setPhase] = useState<"compare"|"backup"|"restore"|"reload"|null>(null);
@@ -234,7 +257,26 @@ export function KrystaGameCloud({
               <small>{pl?"Zmiana ustawień nie usuwa istniejących kopii. Ręczne kopie i przywracanie nadal są dostępne.":"Changes do not delete existing backups. Manual backup and restore remain available."}</small>
             </div>
           )}
-          <Button theme="outline" disabled={busy} onClick={() => void synchronize()}>
+          <div style={{display:"flex",flexDirection:"column",gap:8,padding:12,border:"1px solid #41414a",borderRadius:8}}>
+            <h3>{pl?"Lokalizacja zapisów gry":"Game save location"}</h3>
+            {saveFolder?<strong>{saveFolder.folder?(pl?"Folder ręczny":"Custom folder"):(pl?"Wykrywanie automatyczne":"Automatic detection")}</strong>:<small>{pl?"Sprawdzanie ustawień…":"Checking preferences…"}</small>}
+            {saveFolder?.folder?<small style={{overflowWrap:"anywhere",userSelect:"text"}}>{saveFolder.folder}</small>:<small>{pl?"Krysta wyszukuje zapisy według reguł konkretnej gry. Wskaż folder tylko wtedy, gdy automatyczne wykrywanie nie działa.":"Krysta uses game-specific save rules. Choose a folder only if automatic detection fails."}</small>}
+            <div style={{display:"flex",flexWrap:"wrap",gap:8}}>
+              <Button theme="outline" disabled={busy||saveFolderBusy||!saveFolder} onClick={()=>void manageSaveFolder("scan")}>{pl?"Sprawdź wykryte pliki":"Check detected files"}</Button>
+              <Button theme="outline" disabled={busy||saveFolderBusy||!saveFolder} onClick={()=>void manageSaveFolder("choose")}>{pl?"Wybierz folder":"Choose folder"}</Button>
+              {saveFolder?.folder&&<Button theme="outline" disabled={busy||saveFolderBusy} onClick={()=>void manageSaveFolder("reset")}>{pl?"Przywróć automatyczne wykrywanie":"Restore automatic detection"}</Button>}
+            </div>
+            {saveFolderBusy&&<small role="status">{pl?"Sprawdzanie…":"Checking…"}</small>}
+            {saveFolderError&&<small role="alert">{/KRYSTA_UNSAFE_SAVE_FOLDER|KRYSTA_SAVE_FOLDER_TOO_BROAD/.test(saveFolderError)?(pl?"Wybierz mniejszy, dedykowany folder zapisów, a nie cały dysk lub profil użytkownika.":"Choose a dedicated save folder, not an entire drive or user profile."):/close the game/i.test(saveFolderError)?(pl?"Zamknij grę przed sprawdzeniem zapisów.":"Close the game before scanning saves."):(pl?"Nie udało się sprawdzić lokalizacji zapisów.":"Unable to check the save location.")}</small>}
+            {savePreview&&<div style={{display:"flex",flexDirection:"column",gap:6}}>
+              <strong>{pl?"Wykryte pliki":"Detected files"}: {savePreview.count}</strong>
+              {!savePreview.count&&<small>{pl?"Nie wykryto plików. Utwórz zapis w grze lub wskaż właściwy folder.":"No files found. Create a save in-game or choose the correct folder."}</small>}
+              {savePreview.files.length>0&&<div style={{maxHeight:160,overflow:"auto",fontSize:11,overflowWrap:"anywhere",userSelect:"text"}}>{savePreview.files.map(file=><div key={file}>{file}</div>)}</div>}
+              {savePreview.count>savePreview.files.length&&<small>{pl?"Wyświetlono pierwsze 100 plików.":"Showing the first 100 files."}</small>}
+              <small>{pl?"To jest podgląd lokalny – nie przesyła plików do chmury.":"Local preview only – no files are uploaded."}</small>
+            </div>}
+          </div>
+          <Button theme="outline" disabled={busy||saveFolderBusy} onClick={() => void synchronize()}>
             {pl ? "Synchronizuj teraz" : "Sync now"}
           </Button>
           <Button theme="outline" disabled={busy} onClick={() => void backup()}>
