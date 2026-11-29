@@ -24,9 +24,11 @@ export class Ludusavi {
   public static async getConfig() {
     await this.copyConfigFileToUserData();
     const file = path.join(this.configPath, "config.yaml");
-    const config = YAML.parse(fs.readFileSync(file, "utf-8")) as LudusaviConfig;
+    const config = (YAML.parse(fs.readFileSync(file, "utf-8")) ?? {}) as LudusaviConfig;
+    config.customGames ??= [];
+    config.manifest ??= { enable: true, secondary: [] };
     // Keep the official manifest available even if Hydra\'s secondary CDN fails.
-    if (config.manifest && !config.manifest.enable) {
+    if (!config.manifest.enable) {
       config.manifest.enable = true;
       fs.writeFileSync(file, YAML.stringify(config));
     }
@@ -66,10 +68,12 @@ export class Ludusavi {
       const args = [
         "--config",
         this.configPath,
+        "--try-manifest-update",
         "backup",
         objectId,
         "--api",
         "--force",
+        "--no-cloud-sync",
       ];
 
       if (preview) args.push("--preview");
@@ -79,7 +83,7 @@ export class Ludusavi {
       cp.execFile(
         this.binaryPath,
         args,
-        { signal },
+        { signal, windowsHide: true, maxBuffer: 32 * 1024 * 1024 },
         (err: cp.ExecFileException | null, stdout: string) => {
           if (err) {
             return reject(err);
@@ -92,6 +96,23 @@ export class Ludusavi {
           }
         }
       );
+    });
+  }
+
+  public static async findTitle(shop: GameShop, title: string, id: string, signal?: AbortSignal): Promise<string | null> {
+    await this.getConfig();
+    await this.copyBinaryToUserData();
+    const args = ["--config", this.configPath, "--try-manifest-update", "find", "--backup", "--multiple"];
+    if (shop === "steam" && /^\d+$/.test(id)) args.push("--steam-id", id);
+    else if (shop === "gog" && /^\d+$/.test(id)) args.push("--gog-id", id);
+    if (title.trim()) args.push("--normalized", "--", title);
+    else if (args.length === 6) return null;
+    return new Promise((resolve, reject) => {
+      cp.execFile(this.binaryPath, args, { signal, windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
+        if (error) return reject(error);
+        const titles = stdout.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+        resolve(titles.length === 1 ? titles[0] : null);
+      });
     });
   }
 
