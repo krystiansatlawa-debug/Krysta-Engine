@@ -303,7 +303,8 @@ async function discover(shop: GameShop, id: string, signal?: AbortSignal) {
       if (!path.isAbsolute(p) || !isKrystaSaveCandidate(p, precise)) continue;
       const info = await fs.lstat(p).catch(() => null);
       if (!info?.isFile() || info.isSymbolicLink()) continue;
-      const actual = await fs.realpath(p);
+      const actual = await fs.realpath(p).catch(() => null);
+      if (!actual) continue;
       // Reject paths redirected through a symlink/junction to another location.
       if (comparablePath(actual) !== comparablePath(p)) continue;
       files.set(comparablePath(actual), actual);
@@ -340,23 +341,10 @@ async function discover(shop: GameShop, id: string, signal?: AbortSignal) {
     return [...new Set([...exact, ...additional])];
   })().catch(error=>{signal?.throwIfAborted();console.warn("[Krysta Cloud] Save rule scan unavailable",error);return [];});
   if (native.length) return native;
-  // Shared emulator manifests must never be backed up wholesale under a game.
-  // Only trust a Steam app ID from a Steam library record.
-  if (process.platform === "win32" && shop === "steam" && /^\d+$/.test(id)) {
-    const alternateSignal = AbortSignal.timeout(90000);
-    const scanSignal = signal ? AbortSignal.any([signal, alternateSignal]) : alternateSignal;
-    const alternate = await Ludusavi.getAlternateSavePreview(shop, [...alternateSaveManifestTitles], scanSignal).catch(error => {
-      signal?.throwIfAborted();
-      console.warn("[Krysta Cloud] Alternate save preview failed", error instanceof Error ? error.message : String(error));
-      return null;
-    });
-    const files = await verify(selectAlternateGameSaveFiles(alternate, id), false);
-    if (files.length) return files;
-  }
   // Use the canonical manifest title first: the launcher title or ID may not
   // be the key understood by the standalone Ludusavi database.
   const identities = [...new Set([manifestKey, game.title, game.remoteId, id].filter((value): value is string => typeof value === "string" && value.length > 0))];
-  const deadline = AbortSignal.timeout(90000);
+  const deadline = AbortSignal.timeout(30000);
   const previewSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
   const resolvedTitle = await Ludusavi.findTitle(shop, game.title, id, previewSignal).catch(error => {
     signal?.throwIfAborted();
@@ -369,7 +357,20 @@ async function discover(shop: GameShop, id: string, signal?: AbortSignal) {
     if (deadline.aborted) break;
     const data = await Ludusavi.getBackupPreview(shop,identity,context.pathContext.winePrefixPath,previewSignal)
       .catch(error=>{signal?.throwIfAborted();console.warn("[Krysta Cloud] Ludusavi preview failed", error instanceof Error ? error.message : String(error));return null;});
-    const files = await verify(selectLudusaviSaveFiles(data,[identity]),false);
+    const files = await verify(selectLudusaviSaveFiles(data,identities),false);
+    if (files.length) return files;
+  }
+  // Shared emulator manifests must never be backed up wholesale under a game.
+  // Only trust a Steam app ID from a Steam library record.
+  if (process.platform === "win32" && shop === "steam" && /^\d+$/.test(id)) {
+    const alternateSignal = AbortSignal.timeout(20000);
+    const scanSignal = signal ? AbortSignal.any([signal, alternateSignal]) : alternateSignal;
+    const alternate = await Ludusavi.getAlternateSavePreview(shop, [...alternateSaveManifestTitles], scanSignal).catch(error => {
+      signal?.throwIfAborted();
+      console.warn("[Krysta Cloud] Alternate save preview failed", error instanceof Error ? error.message : String(error));
+      return null;
+    });
+    const files = await verify(selectAlternateGameSaveFiles(alternate, id), false);
     if (files.length) return files;
   }
   return verify(await discoverWindowsProfileSaves(game.title,signal),false);
