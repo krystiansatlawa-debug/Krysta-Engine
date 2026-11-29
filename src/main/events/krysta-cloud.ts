@@ -258,6 +258,35 @@ async function scanCustomSaveFolder(folder:string,signal?:AbortSignal) {
   await walk(root,0);
   return files.sort();
 }
+// Bounded fallback: inspect game-named directories only, not whole user profiles.
+async function discoverWindowsProfileSaves(title: string, signal?: AbortSignal): Promise<string[]> {
+  if (process.platform !== "win32") return [];
+  const nameKey = (s: string) => s.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  const target = nameKey(title);
+  if (target.length < 3) return [];
+  const home = app.getPath("home");
+  const roots = [...new Set([app.getPath("appData"), process.env.LOCALAPPDATA, path.join(home,"AppData","LocalLow"), app.getPath("documents"), path.join(home,"Saved Games"), process.env.PUBLIC ? path.join(process.env.PUBLIC,"Documents") : undefined, process.env.ProgramData].filter((p):p is string=>!!p))];
+  const output: string[] = [];
+  let visited = 0;
+  const deadline = Date.now()+12000;
+  const walk = async (dir:string, depth:number, matched:boolean):Promise<void> => {
+    signal?.throwIfAborted();
+    if (Date.now()>deadline || visited>=12000 || output.length>=500 || depth> (matched?7:3)) return;
+    if (comparablePath(await fs.realpath(dir).catch(()=> ""))!==comparablePath(dir)) return;
+    for (const entry of await fs.readdir(dir,{withFileTypes:true}).catch(()=>[])) {
+      signal?.throwIfAborted();
+      if (++visited>=12000 || Date.now()>deadline || output.length>=500) return;
+      if (entry.isSymbolicLink()) continue;
+      const full=path.join(dir,entry.name);
+      if (entry.isDirectory()) {
+        if (!isKrystaSaveCandidate(path.join(full,"slot.sav"),true)) continue;
+        await walk(full,depth+1,matched||nameKey(entry.name)===target);
+      } else if (matched && entry.isFile() && isKrystaSaveCandidate(full,false)) output.push(full);
+    }
+  };
+  for (const root of roots) await walk(root,0,false);
+  return output;
+}
 async function discover(shop: GameShop, id: string, signal?: AbortSignal) {
   signal?.throwIfAborted();
   const context = await getCloudSavePathContext(id, shop);
@@ -343,7 +372,7 @@ async function discover(shop: GameShop, id: string, signal?: AbortSignal) {
     const files = await verify(selectLudusaviSaveFiles(data,[identity]),false);
     if (files.length) return files;
   }
-  return [];
+  return verify(await discoverWindowsProfileSaves(game.title,signal),false);
 }
 // A green status means a confirmed save backup/comparison in this session,
  // not merely a connected account or an offline local snapshot.
