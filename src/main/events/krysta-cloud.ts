@@ -13,7 +13,7 @@ import { publishKrystaNotification } from "@main/services/notifications/krysta-n
 import { Ludusavi } from "@main/services/ludusavi";
 import { getCloudSavePathContext, getCloudSaveGameContext } from "@main/services/cloud-save/cloud-save-game-context";
 import { discoverEmulatorSaveFiles } from "@main/services/cloud-save/emulator-save-provider";
-import { isKrystaSaveCandidate, selectLudusaviSaveFiles, alternateSaveManifestTitles, selectAlternateGameSaveFiles } from "@main/services/cloud-save/krysta-save-discovery";
+import { isKrystaSaveCandidate, selectLudusaviSaveFiles, alternateSaveManifestTitles, selectAlternateGameSaveFiles, mapRelocatedSaveFiles } from "@main/services/cloud-save/krysta-save-discovery";
 import { NativeAddon } from "@main/services/native-addon";
 import { SystemPath } from "@main/services/system-path";
 import { getRecompilationSaveRules } from "@main/services/cloud-save/recompilation-cloud-save";
@@ -857,9 +857,10 @@ async function restoreGame(shop: GameShop, id: string, version: unknown) {
     )
       throw Error("Invalid backup manifest");
     const current = await discover(shop, id);
-    const allowed = new Set(
-      current.map((p) => (process.platform === "win32" ? p.toLowerCase() : p))
-    );
+    const originals = m.files.map((entry: {original?: unknown}) => entry?.original);
+    if (!originals.every((value: unknown) => typeof value === "string")) throw Error("Invalid backup entry");
+    const mapping = mapRelocatedSaveFiles(originals as string[], current, process.platform === "win32");
+    if (!mapping) throw Error("SAVE_CONFLICT: Nie można jednoznacznie dopasować zapisów do nowego wydania.");
     const seen = new Set<string>();
     const files: { src: string; dst: string; size: number }[] = [];
     let total = 0;
@@ -873,17 +874,10 @@ async function restoreGame(shop: GameShop, id: string, version: unknown) {
         entry.size < 0
       )
         throw Error("Invalid backup entry");
-      const candidate = path.normalize(entry.original);
-      const destKey =
-        process.platform === "win32" ? candidate.toLowerCase() : candidate;
-      if (!allowed.has(destKey) || seen.has(destKey) || within(root, candidate))
-        throw Error(
-          "Save destination not recognized on this computer. Restore requires matching detected local files."
-        );
-      seen.add(destKey);
-      const dst = current.find(
-        (p) => (process.platform === "win32" ? p.toLowerCase() : p) === destKey
-      )!;
+      const dst = mapping.get(entry.original);
+      if (!dst || seen.has(comparablePath(dst)) || within(root, dst))
+        throw Error("Unsafe or ambiguous save destination");
+      seen.add(comparablePath(dst));
       const src = path.join(dir, entry.name);
       const st = await fs.lstat(src);
       if (
@@ -917,7 +911,7 @@ async function restoreGame(shop: GameShop, id: string, version: unknown) {
       message:
         possiblyNewer ? "Lokalne zapisy mogą być nowsze. Przywrócić starszą kopię? / Local saves may be newer. Restore anyway?" : "Restore selected save version? / Przywrócić wybraną wersję zapisów?",
       detail:
-        "Existing save files will be backed up before replacement. Close the game first. / Aktualne pliki zostaną skopiowane przed nadpisaniem. Zamknij grę.",
+        "Existing save files will be backed up before replacement. Matching filenames do not guarantee compatibility between editions. / Aktualne pliki zostaną skopiowane przed nadpisaniem. Zgodne nazwy plików nie gwarantują zgodności formatów między wydaniami.",
     });
     if (answer.response !== 1) return false;
     if (isTrackedGameKeyRunning(key))
@@ -1741,12 +1735,10 @@ export async function syncKrystaCloudBeforeLaunch(
     if (!provider || !identity) return true;
     if (isTrackedGameKeyRunning(key)) return false;
     const latest = await locked(remoteKey, async () => {
-      const versions = await listRemoteCloudSnapshots(
-        provider,
-        identity,
-        remoteKey
-      );
-      const remote = versions[0];
+      const histories = await relatedSaveContexts(shop, id);
+      const versions = (await Promise.all(histories.map(async ctx => (await listRemoteCloudSnapshots(provider, identity, ctx.remoteKey)).map(remote => ({remote, remoteKey:ctx.remoteKey}))))).flat().sort((a,b)=>Date.parse(b.remote.createdAt)-Date.parse(a.remote.createdAt));
+      const latestVersion = versions[0];
+      const remote = latestVersion?.remote;
       if (!remote) return null;
       const current = await discover(shop, id);
       await safeDirectory(root, base);
@@ -1758,7 +1750,7 @@ export async function syncKrystaCloudBeforeLaunch(
           await downloadCloudSnapshot(
             provider,
             identity,
-            remoteKey,
+            latestVersion!.remoteKey,
             remote.id,
             temp
           );
@@ -1769,11 +1761,11 @@ export async function syncKrystaCloudBeforeLaunch(
         }
       }
       if ((await fs.realpath(dir)) !== dir) throw Error("Unsafe snapshot");
-      const local = new Map(current.map((p) => [comparablePath(p), p]));
-      let same = local.size === remote.files.length,
-        canRestore = true;
+      const mapping = mapRelocatedSaveFiles(remote.files.map(entry => entry.original), current, process.platform === "win32");
+      let same = current.length === remote.files.length && !!mapping,
+        canRestore = !!mapping;
       for (const entry of remote.files) {
-        const target = local.get(comparablePath(entry.original));
+        const target = mapping?.get(entry.original);
         if (!target) {
           same = false;
           canRestore = false;
