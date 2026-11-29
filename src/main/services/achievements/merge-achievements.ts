@@ -29,6 +29,7 @@ import { PendingGroupedSouvenirStore, PrivateAchievementCaptureStore } from "./g
 import { groupedSouvenirWorker } from "./grouped-souvenir-worker";
 import { launchedGamePids } from "../launched-game-pids";
 import { Wine } from "../wine";
+import { resolveForegroundGame } from "../screenshots/foreground-game";
 
 interface MergeAchievementsOptions {
   skipSouvenirCapture?: boolean;
@@ -99,13 +100,16 @@ const captureAchievementSouvenirs = async (
         effectiveWinePrefixPath)
       : null;
 
+    const foreground = process.platform === "win32" ? await resolveForegroundGame("deeplink").catch(() => null) : null;
+    const matchedWindow = foreground?.status === "resolved" && foreground.target.gameKey === gameKey ? foreground.foreground : null;
     screenshotPath = await ScreenshotService.captureGameScreenshot(
       game.title,
       displayName,
       game.remoteId ?? gameKey,
       clientId,
       {
-        processId: expectedProcessId,
+        processId: matchedWindow?.processId ?? expectedProcessId,
+        windowHandle: matchedWindow?.windowHandle ?? undefined,
         executablePaths,
         winePrefixPath: resolvedWinePrefixPath,
         gameKey,
