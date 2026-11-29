@@ -137,7 +137,8 @@
       globalThis.krystaReleaseExport=releaseExport;
       globalThis.krystaReadExport=async(offset,length)=>{
         if(!exportBlob || !Number.isSafeInteger(offset) || offset<0 || !Number.isSafeInteger(length) || length<1 || length>4*1024*1024) throw Error("Invalid export range");
-        return Array.from(new Uint8Array(await exportBlob.slice(offset,offset+length).arrayBuffer()));
+        const part=exportBlob.slice(offset,offset+length);
+        return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result).split(",")[1]);reader.onerror=()=>reject(reader.error);reader.readAsDataURL(part);});
       };
       async function exportSegment(s) {
         const blob=s.file ?? new Blob(s.chunks,{type:"video/"+s.format});

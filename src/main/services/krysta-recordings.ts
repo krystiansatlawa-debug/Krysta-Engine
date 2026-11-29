@@ -413,8 +413,10 @@ async function persist(
   const readChunk=async(offset:number,length:number):Promise<Buffer>=>{
     if(legacy)return legacy.subarray(offset,offset+length);
     const bytes=await a.win.webContents.executeJavaScript("globalThis.krystaReadExport("+offset+","+length+")",true);
-    if(!Array.isArray(bytes)||bytes.length!==length||bytes.some(v=>!Number.isInteger(v)||v<0||v>255))throw Error("Incomplete recording export");
-    return Buffer.from(bytes);
+    if(typeof bytes!=="string"||bytes.length>Math.ceil(length/3)*4)throw Error("Invalid recording export");
+    const chunk=Buffer.from(bytes,"base64");
+    if(chunk.length!==length)throw Error("Incomplete recording export");
+    return chunk;
   };
   const prefix=await readChunk(0,Math.min(size,16));
   if(format==="webm"?prefix.subarray(0,4).toString("hex")!=="1a45dfa3":prefix.length<16||prefix.subarray(4,8).toString("ascii")!=="ftyp"||prefix.readUInt32BE(0)<16||prefix.readUInt32BE(0)>size)throw Error("Invalid recording file");
@@ -524,7 +526,7 @@ export async function saveTrimmedRecording(
       throw Error("Original clip or audio unavailable");
     if (!(await enoughSpace(prefs, data.byteLength)))
       throw Error(
-        "Limit nagrań lub brak miejsca / Recording limit or insufficient disk space"
+        "Brak miejsca na dysku / Insufficient disk space"
       );
     const clip: Clip = {
       id: randomUUID(),
@@ -574,7 +576,7 @@ async function openCapture(
     return null;
   if (!(await enoughSpace(prefs, 8 * 1024 ** 2, true))) {
     lastError =
-      "Limit nagrań lub brak miejsca / Recording limit or insufficient disk space";
+      "Brak miejsca na dysku / Insufficient disk space";
     return null;
   }
   const sources = await desktopCapturer.getSources({
@@ -768,7 +770,7 @@ async function startManualRecording(source: "keyboard" | "controller") {
       );
     }
     if (!(await enoughSpace(a.prefs, 8 * 1024 ** 2, true)))
-      throw Error("Limit nagrań lub brak miejsca / Recording storage limit");
+      throw Error("Brak miejsca na dysku / Insufficient disk space");
 
     await a.win.webContents.executeJavaScript(
       "globalThis.krystaManualStart()",
@@ -866,7 +868,7 @@ async function trigger(expected: string | null, names: string[]) {
     )
       return;
     if (!(await enoughSpace(a.prefs, 8 * 1024 ** 2, true)))
-      throw Error("Recording storage limit or insufficient space");
+      throw Error("Insufficient disk space");
     if (a.stopped || a.manual || !(await sameForeground(a))) return;
     a.saving = true;
     pendingKey = a.key;
