@@ -5,11 +5,9 @@ import {
   CheckboxField,
   ConfirmationModal,
   GuideLink,
-  HydraCloudBadge,
 } from "@renderer/components";
 import { settingsContext } from "@renderer/context";
 import { useAppSelector, useFeature, useUserDetails } from "@renderer/hooks";
-import { useSubscription } from "@renderer/hooks/use-subscription";
 import { useLocation } from "react-router-dom";
 import { isAchievementSouvenirsEnabled } from "@shared";
 import type { UserPreferences } from "@types";
@@ -43,10 +41,9 @@ const buildForm = (preferences: UserPreferences | null) => ({
 });
 
 export function SettingsContextContentGameplay() {
-  const { t } = useTranslation("settings");
+  const { t,i18n } = useTranslation("settings");
   const { updateUserPreferences } = useContext(settingsContext);
   const { hasActiveSubscription } = useUserDetails();
-  const { showHydraCloudModal } = useSubscription();
   const { hash } = useLocation();
   const { isFeatureEnabled, Feature } = useFeature();
   const isScreenshotsEnabled = isFeatureEnabled(Feature.Screenshots);
@@ -185,30 +182,13 @@ export function SettingsContextContentGameplay() {
           }
         />
 
-        {hasActiveSubscription ? (
-          <CheckboxField
-            id="achievement-souvenirs"
-            label={t("enable_achievement_souvenirs")}
-            checked={form.enableAchievementSouvenirs}
-            onChange={handleAchievementSouvenirsChange}
-          />
-        ) : (
-          <button
-            type="button"
-            className="settings-context-content-gameplay__hydra-cloud-row"
-            onClick={() => showHydraCloudModal("achievements")}
-          >
-            <CheckboxField
-              id="achievement-souvenirs"
-              label={t("enable_achievement_souvenirs")}
-              checked={false}
-              disabled
-              readOnly
-            />
-
-            <HydraCloudBadge />
-          </button>
-        )}
+        <CheckboxField
+          id="achievement-souvenirs"
+          label={t("enable_achievement_souvenirs")}
+          checked={form.enableAchievementSouvenirs}
+          onChange={handleAchievementSouvenirsChange}
+        />
+        <small>{i18n.language.startsWith("pl")?"Zdjęcia z osiągnięć są zapisywane lokalnie także bez Hydra Cloud. Kopia Google Drive zależy od ustawień Krysta Cloud.":"Achievement screenshots are saved locally without Hydra Cloud. Google Drive backup follows Krysta Cloud settings."}</small>
 
       </div>
 

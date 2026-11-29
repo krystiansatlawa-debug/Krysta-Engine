@@ -1,3 +1,4 @@
+import { HydraApi } from "@main/services/hydra-api";
 import {
   readKrystaSettings,
   writeKrystaSettings,
@@ -30,7 +31,7 @@ import {
   downloadCloudSnapshot,
 } from "./krysta-cloud-accounts";
 import { AchievementMemoryStore } from "@main/services/achievements/achievement-memory-store";
-import { LocalSouvenirAssetStore, PendingGroupedSouvenirStore } from "@main/services/achievements/grouped-souvenir-store";
+import { LocalSouvenirAssetStore, PendingGroupedSouvenirStore, PrivateAchievementCaptureStore } from "@main/services/achievements/grouped-souvenir-store";
 import type { AutomaticGameStoryProgress, GameStoryProgress, GameShop } from "@types";
 
 import { getLocalScreenshots } from "@main/services/screenshots";
@@ -997,7 +998,8 @@ async function backupMediaToGoogle(c: Config, signal: AbortSignal) {
 async function backupSouvenirsToGoogle(c: Config, signal: AbortSignal) {
   if (c.provider !== "google" || !c.autoBackup || signal.aborted || hasTrackedGamesRunning()) return;
   const identity = await directCloudIdentity("google");
-  const assets = [...await LocalSouvenirAssetStore.list(), ...await PendingGroupedSouvenirStore.list()];
+  const ownerId=HydraApi.getAuthContext()?.userId??null;
+  const assets = [...(ownerId ? (await LocalSouvenirAssetStore.list()).filter(a=>a.ownerId===ownerId) : []), ...(ownerId ? (await PendingGroupedSouvenirStore.list()).filter(a=>a.ownerId===ownerId) : []), ...await PrivateAchievementCaptureStore.list()];
   for (const asset of assets) {
     signal.throwIfAborted();
     const latest = await config();
@@ -1014,6 +1016,7 @@ async function backupSouvenirsToGoogle(c: Config, signal: AbortSignal) {
     const remoteKey = digest(game.shop + ":" + game.objectId);
     const stateKey = "souvenir-v1:" + identity + ":" + remoteKey + ":" + hash;
     if (await achievementBackupState.get(stateKey).catch(() => undefined) === hash) continue;
+    if ((HydraApi.getAuthContext()?.userId??null)!==ownerId) return;
     if (!await selected(await config(),"backupSouvenirs",asset.gameKey)) continue;
     await uploadGoogleMedia(identity,"Krysta-pamiatka-" + digest(asset.clientId).slice(0,32) + ext,asset.screenshotPath,hash,signal,{key:remoteKey,title:game.title},"Osiągnięcia");
     await achievementBackupState.put(stateKey,hash);
