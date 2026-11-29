@@ -531,25 +531,11 @@ export function GameDetailsContent() {
                   </button>
                 )}
 
-                {game && cloudSaveVisibility?.hero === "legacy" && (
-                  <button
-                    type="button"
-                    className="game-details__cloud-sync-button"
-                    onClick={handleLegacyCloudSaveButtonClick}
-                  >
-                    <div className="game-details__cloud-icon-container">
-                      <img
-                        src={cloudIconAnimated}
-                        alt=""
-                        className="game-details__cloud-icon"
-                      />
-                    </div>
+                {game && objectId && (
+                  <button type="button" className="game-details__cloud-sync-button"
+                    onClick={() => setDetailTab("cloud")}>
                     {t("cloud_save")}
                   </button>
-                )}
-
-                {game && objectId && cloudSaveVisibility?.hero === "v2" && (
-                  <CloudSaveWidget />
                 )}
               </div>
             </div>
@@ -623,11 +609,34 @@ export function GameDetailsContent() {
         )}
         {detailTab === "cloud" &&
           (game && shop && objectId ? (
+            <>
+                {game && cloudSaveVisibility?.hero === "legacy" && (
+                  <button
+                    type="button"
+                    className="game-details__cloud-sync-button"
+                    onClick={handleLegacyCloudSaveButtonClick}
+                  >
+                    <div className="game-details__cloud-icon-container">
+                      <img
+                        src={cloudIconAnimated}
+                        alt=""
+                        className="game-details__cloud-icon"
+                      />
+                    </div>
+                    {t("cloud_save")}
+                  </button>
+                )}
+
+                {game && objectId && cloudSaveVisibility?.hero === "v2" && (
+                  <CloudSaveWidget />
+                )}
             <KrystaGameCloud
               key={`${shop}:${objectId}`}
               shop={shop}
               objectId={String(objectId)}
+              title={game.title}
             />
+            </>
           ) : (
             <div className="krysta-game-extra">
               Dodaj grę do biblioteki / Add game to library

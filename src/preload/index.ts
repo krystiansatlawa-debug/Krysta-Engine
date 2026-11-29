@@ -1843,6 +1843,7 @@ contextBridge.exposeInMainWorld("electron", {
     ipcRenderer.invoke("getScreenshotsFolderPath"),
   getLocalScreenshots: () => ipcRenderer.invoke("getLocalScreenshots"),
   getKrystaSouvenirGallery: () => ipcRenderer.invoke("krysta:souvenir-gallery"),
+  getKrystaLocalGameSouvenirs: (shop: string, objectId: string) => ipcRenderer.invoke("krysta:local-game-souvenirs", shop, objectId),
   getLocalScreenshotsForGame: (shop: GameShop, objectId: string) =>
     ipcRenderer.invoke("getLocalScreenshotsForGame", shop, objectId),
   deleteLocalScreenshotsForGame: (shop: GameShop, objectId: string) =>

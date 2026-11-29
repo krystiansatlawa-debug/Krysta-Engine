@@ -1,8 +1,12 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@renderer/components";
+import type { GameShop, LocalScreenshot } from "@types";
+import { toLocalScreenshotUrl } from "@shared";
+import { GalleryLightbox } from "./gallery-slider/gallery-lightbox";
+import type { GalleryMediaItem } from "./gallery-slider/gallery-slider";
 
-type Entry = { id: string; createdAt: string; files: number; kind?: string; deviceId?: string; location?: "local" | "cloud" | "both" };
+type Entry = { id: string; createdAt: string; files: number; fileDetails?: { name: string; size?: number }[]; kind?: string; deviceId?: string; location?: "local" | "cloud" | "both" };
 function cloudDiagnostic(error:string):string {
   const rules: [RegExp,string][] = [
     [/KRYSTA_INTEGRITY|incomplete cloud save|backup file missing/i,"Kopia jest niekompletna lub uszkodzona. Wybierz wcześniejszą wersję w historii."],
@@ -23,9 +27,11 @@ function cloudDiagnostic(error:string):string {
 export function KrystaGameCloud({
   shop,
   objectId,
+  title,
 }: {
   shop: string;
   objectId: string;
+  title: string;
 }) {
   const { i18n } = useTranslation();
   const pl = i18n.language.startsWith("pl");
@@ -46,13 +52,19 @@ export function KrystaGameCloud({
   const [comparison, setComparison] = useState<Awaited<
     ReturnType<typeof window.electron.krystaCloudCompare>
   > | null>(null);
+  const [checkedAt, setCheckedAt] = useState<string | null>(null);
+  useEffect(() => { setComparison(null); setCheckedAt(null); }, [shop, objectId]);
   const compare = async () => {
     setPhase("compare");
     setBusy(true);
     setError("");
+    setNotice("");
+    setComparison(null);
+    setCheckedAt(null);
     try {
       const result = await window.electron.krystaCloudCompare(shop, objectId);
       setComparison(result);
+      setCheckedAt(new Date().toISOString());
       recordOperation("compare",result.state);
     } catch (e) {
       recordOperation("error","error");
@@ -93,12 +105,15 @@ export function KrystaGameCloud({
     setBusy(true);
     setError("");
     setNotice("");
+    setComparison(null);
+    setCheckedAt(null);
     try {
       if (await window.electron.krystaCloudBackup(shop, objectId)) {
         recordOperation("backup","created");
         setPhase("reload");
         await reload();
         setComparison(null);
+        setCheckedAt(null);
         setNotice(
           pl
             ? "Kopia utworzona. Sprawdź historię, aby potwierdzić dostępność w chmurze."
@@ -119,9 +134,11 @@ export function KrystaGameCloud({
     setError("");
     setNotice("");
     setComparison(null);
+    setCheckedAt(null);
     try {
       const result = await window.electron.krystaCloudCompare(shop,objectId);
       setComparison(result);
+      setCheckedAt(new Date().toISOString());
       recordOperation("sync",result.state);
       if (result.state === "same") {
         setNotice(pl ? "Zapisy są już zsynchronizowane." : "Saves are already synchronized.");
@@ -148,6 +165,8 @@ export function KrystaGameCloud({
     setBusy(true);
     setError("");
     setNotice("");
+    setComparison(null);
+    setCheckedAt(null);
     try {
       if (await window.electron.krystaCloudRestore(shop, objectId, version)) {
         recordOperation("restore","restored");
@@ -194,6 +213,24 @@ export function KrystaGameCloud({
                   ? "Folder lokalny"
                   : "Local folder"}
           </p>
+          <div role="status" style={{ padding: 12, border: "1px solid #555", borderRadius: 5 }}>
+            <strong>{pl ? "Stan kopii zapisów" : "Save backup status"}</strong>
+            <p>{busy
+              ? (pl ? "Trwa operacja — wynik jeszcze niepotwierdzony." : "Operation in progress — result not confirmed yet.")
+              : comparison?.state === "same"
+                ? (pl ? "Pliki były zgodne podczas ostatniego porównania." : "Files matched at the last comparison.")
+                : comparison?.state === "different"
+                  ? (pl ? "Wykryto różnice między plikami." : "File differences detected.")
+                  : comparison?.state === "unavailable"
+                    ? (pl ? "Nie udało się potwierdzić zgodności." : "Could not verify consistency.")
+                    : comparison?.state === "no-backup"
+                      ? (pl ? "Nie znaleziono kopii podczas sprawdzania." : "No backup found during comparison.")
+                      : entries.some(entry => entry.location === "cloud" || entry.location === "both")
+                        ? (pl ? "Kopia w chmurze widoczna w historii. Aktualność niezweryfikowana." : "Cloud backup visible in history. Freshness unverified.")
+                        : (pl ? "Brak potwierdzenia kopii w chmurze." : "Cloud backup not confirmed.")}</p>
+            {!busy && comparison && checkedAt && <p>{pl ? "Ostatnie sprawdzenie" : "Last checked"}: {new Date(checkedAt).toLocaleString(i18n.language)}</p>}
+            <p>{pl ? "Porównanie potwierdza stan tylko w chwili sprawdzenia." : "Comparison confirms the state only at the time of checking."}</p>
+          </div>
           <Button theme="outline" disabled={busy} onClick={() => void synchronize()}>
             {pl ? "Synchronizuj teraz" : "Sync now"}
           </Button>
@@ -314,6 +351,14 @@ export function KrystaGameCloud({
                     e.location === "local" ? (pl ? "Lokalnie" : "Local") : (pl ? "Nieznane źródło" : "Unknown source")}
                   {e.deviceId && (" · " + (pl ? "Urządzenie " : "Device ") + e.deviceId.slice(0,8))}
                 </p>
+                {e.fileDetails && e.fileDetails.length > 0 && (
+                  <details>
+                    <summary>{pl ? "Pliki w tej kopii" : "Files in this backup"}</summary>
+                    <ul>{e.fileDetails.map((file, index) => (
+                      <li key={index}>{file.name}{file.size !== undefined ? " · " + file.size.toLocaleString(i18n.language) + " B" : ""}</li>
+                    ))}</ul>
+                  </details>
+                )}
                 <Button
                   theme="outline"
                   disabled={busy}
@@ -341,6 +386,87 @@ export function KrystaGameCloud({
           <details><summary>{pl ? "Szczegóły techniczne" : "Technical details"}</summary><p>{error.replace(/(Bearer\s+)[^\s]+/gi,"$1[ukryto]").replace(/((?:access_token|refresh_token|client_secret|password)[=:]\s*)[^\s&,]+/gi,"$1[ukryto]")}</p></details>
         </div>
       )}
+      <GameCloudMedia shop={shop as GameShop} objectId={objectId} title={title} />
+    </section>
+  );
+}
+
+type Recording = Awaited<ReturnType<typeof window.electron.krystaRecordingsState>>["clips"][number];
+
+function GameCloudMedia({ shop, objectId, title }: { shop: GameShop; objectId: string; title: string }) {
+  const { i18n } = useTranslation();
+  const pl = i18n.language.startsWith("pl");
+  const [shots, setShots] = useState<LocalScreenshot[]>([]);
+  const [clips, setClips] = useState<Recording[]>([]);
+  const [souvenirs, setSouvenirs] = useState<Awaited<ReturnType<typeof window.electron.getKrystaLocalGameSouvenirs>>>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [refresh, setRefresh] = useState(0);
+  const [selected, setSelected] = useState<string | null>(null);
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError("");
+    void Promise.allSettled([
+      window.electron.getLocalScreenshotsForGame(shop, objectId),
+      window.electron.krystaRecordingsState(),
+      window.electron.getKrystaLocalGameSouvenirs(shop, objectId),
+    ]).then(([images, recordings, achievements]) => {
+      if (!active) return;
+      setShots(images.status === "fulfilled" ? images.value : []);
+      setClips(recordings.status === "fulfilled" ? recordings.value.clips.filter(c =>
+        c.shop && c.objectId ? c.shop === shop && c.objectId === objectId :
+          c.game === title.slice(0, 300)
+      ) : []);
+      setSouvenirs(achievements.status === "fulfilled" ? achievements.value : []);
+      if (images.status === "rejected" || recordings.status === "rejected" || achievements.status === "rejected")
+        setError(pl ? "Nie udało się wczytać części galerii." : "Some media could not be loaded.");
+      setLoading(false);
+    });
+    return () => { active = false; };
+  }, [shop, objectId, title, refresh, pl]);
+  const media: GalleryMediaItem[] = [...shots.map(s => ({
+    id: s.clientId, type: "image" as const, src: toLocalScreenshotUrl(s.path),
+    thumbnail: toLocalScreenshotUrl(s.previewPath ?? s.path), alt: title,
+  })), ...souvenirs.map(s => ({ id: "souvenir:" + s.id, type: "image" as const, src: toLocalScreenshotUrl(s.path), thumbnail: toLocalScreenshotUrl(s.path), alt: s.achievementNames.join(" · ") || title }))];
+  const index = media.findIndex(m => m.id === selected);
+  const openClip = async (id: string) => {
+    try { await window.electron.krystaRecordingOpen(id); }
+    catch { setError(pl ? "Nie można otworzyć nagrania." : "Unable to open recording."); }
+  };
+  return (
+    <section style={{display:"flex", flexDirection:"column", gap:12}}>
+      <h3>{pl ? "Nagrania i zrzuty ekranu" : "Recordings and screenshots"}</h3>
+      <p>{pl ? "Pliki lokalne tej gry. Obecność w chmurze nie została zweryfikowana." : "Local files for this game. Cloud availability has not been verified."}</p>
+      <Button theme="outline" disabled={loading} onClick={() => setRefresh(n => n + 1)}>{pl ? "Odśwież galerię" : "Refresh gallery"}</Button>
+      {loading && <p role="status">{pl ? "Ładowanie galerii…" : "Loading gallery…"}</p>}
+      {error && <p role="alert">{error}</p>}
+      <h4>{pl ? "Zrzuty ekranu" : "Screenshots"} ({shots.length})</h4>
+      <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill, minmax(160px, 1fr))",gap:12}}>
+        {shots.map(s => <button type="button" key={s.clientId} onClick={() => setSelected(s.clientId)} style={{cursor:"pointer",textAlign:"left"}}>
+          <img src={toLocalScreenshotUrl(s.previewPath ?? s.path)} alt={title} loading="lazy" style={{width:"100%",aspectRatio:"16/9",objectFit:"cover"}} />
+          <span>{new Date(s.capturedAt).toLocaleString(i18n.language)}</span>
+        </button>)}
+      </div>
+      <h4>{pl ? "Pamiątki osiągnięć" : "Achievement souvenirs"} ({souvenirs.length})</h4>
+      {!loading && souvenirs.length === 0 && <p>{pl ? "Brak lokalnych zdjęć osiągnięć tej gry." : "No local achievement screenshots for this game."}</p>}
+      <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill, minmax(160px, 1fr))",gap:12}}>
+        {souvenirs.map(s => <button type="button" key={s.id} onClick={() => setSelected("souvenir:" + s.id)} style={{cursor:"pointer",textAlign:"left"}}>
+          <img src={toLocalScreenshotUrl(s.path)} alt={s.achievementNames.join(" · ") || title} loading="lazy" style={{width:"100%",aspectRatio:"16/9",objectFit:"cover"}} />
+          <span>{s.achievementNames.join(" · ")}</span>
+          <p>{new Date(s.capturedAt).toLocaleString(i18n.language)}</p>
+        </button>)}
+      </div>
+      <h4>{pl ? "Nagrania" : "Recordings"} ({clips.length})</h4>
+      <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill, minmax(160px, 1fr))",gap:12}}>
+        {clips.map(c => <button type="button" key={c.id} onClick={() => void openClip(c.id)} style={{cursor:"pointer",textAlign:"left"}}>
+          {c.thumbnail && <img src={c.thumbnail} alt={title} loading="lazy" style={{width:"100%",aspectRatio:"16/9",objectFit:"cover"}} />}
+          <span>{pl ? "Odtwórz" : "Play"} · {Math.round(c.duration)} s · {(c.size / 1024 ** 2).toFixed(1)} MB</span>
+          <p>{new Date(c.createdAt).toLocaleString(i18n.language)}</p>
+          {(!c.shop || !c.objectId) && <small>{pl ? "Starsze nagranie — dopasowane po nazwie gry" : "Legacy recording — matched by game title"}</small>}
+        </button>)}
+      </div>
+      {index >= 0 && <GalleryLightbox visible items={media} index={index} onClose={() => setSelected(null)} onNavigate={i => setSelected(media[i]?.id ?? null)} showFilmstrip={false} trapFocus />}
     </section>
   );
 }

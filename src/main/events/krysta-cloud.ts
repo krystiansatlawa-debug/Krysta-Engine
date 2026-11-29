@@ -44,7 +44,7 @@ type Config = {
   backupScreenshots?: boolean;
   backupRecordings?: boolean;
 };
-type Entry = { id: string; createdAt: string; files: number; kind?: string; deviceId?: string; location?: "local" | "cloud" | "both" };
+type Entry = { id: string; createdAt: string; files: number; fileDetails?: { name: string; size?: number }[]; kind?: string; deviceId?: string; location?: "local" | "cloud" | "both" };
 function historyMetadata(m: {kind?: unknown; deviceId?: unknown}) {
   return {
     kind: typeof m.kind === "string" && ["manual","automatic","pre-update","before-restore"].includes(m.kind) ? m.kind : undefined,
@@ -205,6 +205,14 @@ ipcMain.handle("krysta:cloud-folder", async () => {
   if (result.canceled || !result.filePaths[0]) return c;
   return save({ ...c, folder: await fs.realpath(result.filePaths[0]) });
 });
+function cloudFileDetails(files: unknown[]): { name: string; size?: number }[] {
+  return files.map((value, index) => {
+    const f = value && typeof value === "object" ? value as Record<string, unknown> : {};
+    const original = typeof f.original === "string" ? f.original : typeof f.name === "string" ? f.name : String(index);
+    const name = original.split(/[\\\\/]/).pop() || String(index);
+    return { name, ...(typeof f.size === "number" && Number.isSafeInteger(f.size) && f.size >= 0 ? { size: f.size } : {}) };
+  });
+}
 async function localEntries(base: string, root: string): Promise<Entry[]> {
   await safeDirectory(root, base);
   const list: Entry[] = [];
@@ -223,7 +231,7 @@ async function localEntries(base: string, root: string): Promise<Entry[]> {
         Array.isArray(m.files) &&
         typeof m.createdAt === "string" && Number.isFinite(Date.parse(m.createdAt))
       )
-        list.push({ id: name, createdAt: m.createdAt, files: m.files.length, ...historyMetadata(m), location:"local" });
+        list.push({ id: name, createdAt: m.createdAt, files: m.files.length, fileDetails: cloudFileDetails(m.files), ...historyMetadata(m), location:"local" });
     } catch {
       continue;
     }
@@ -254,6 +262,7 @@ ipcMain.handle("krysta:cloud-list", async (_e, shop: GameShop, id: string) => {
             id: m.id,
             createdAt: m.createdAt,
             files: m.files.length,
+            fileDetails: cloudFileDetails(m.files),
             ...historyMetadata(m as typeof m & {kind?: unknown; deviceId?: unknown}),
             location:"cloud",
           });

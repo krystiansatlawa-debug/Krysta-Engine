@@ -528,7 +528,7 @@ export async function uploadCloudSnapshot(
       return data.id;
     };
     const q =
-      "trashed = false and mimeType = 'application/vnd.google-apps.folder' and name = 'Krysta Cloud'";
+      "trashed = false and mimeType = 'application/vnd.google-apps.folder' and (name = 'Krysta Cloud' or name = 'Zapisy Krysta')";
     const list = await fetch(
       "https://www.googleapis.com/drive/v3/files?" +
         new URLSearchParams({
@@ -546,7 +546,7 @@ export async function uploadCloudSnapshot(
     };
     if (data.nextPageToken || (data.files?.length ?? 0) > 1)
       throw Error("Multiple Krysta Cloud folders; resolve ambiguity in Drive");
-    const root = data.files?.[0]?.id ?? (await createFolder("Krysta Cloud"));
+    const root = data.files?.[0]?.id ?? (await createFolder("Zapisy Krysta"));
     checkPause();
     const folder = await createFolder(gameKey + "-" + snapshotId, root);
     for (const name of files) {
@@ -778,7 +778,7 @@ async function remoteCloud(
       return result;
     };
     const roots = await list(
-      "trashed = false and mimeType = 'application/vnd.google-apps.folder' and name = 'Krysta Cloud'"
+      "trashed = false and mimeType = 'application/vnd.google-apps.folder' and (name = 'Krysta Cloud' or name = 'Zapisy Krysta')"
     );
     if (roots.length > 1) throw Error("Multiple Krysta Cloud folders");
     const folders = roots.length

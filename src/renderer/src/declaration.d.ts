@@ -283,6 +283,8 @@ declare global {
       clips: {
         id: string;
         game: string;
+        shop?: string;
+        objectId?: string;
         achievement: string;
         createdAt: string;
         duration: number;
@@ -1766,6 +1768,7 @@ declare global {
     getScreenshotsPath: () => Promise<string>;
     getScreenshotsFolderPath: () => Promise<string>;
     getLocalScreenshots: () => Promise<LocalScreenshot[]>;
+    getKrystaLocalGameSouvenirs: (shop: GameShop, objectId: string) => ReturnType<Window["electron"]["getKrystaSouvenirGallery"]>;
     getKrystaSouvenirGallery: () => Promise<
       {
         id: string;
