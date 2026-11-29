@@ -52,6 +52,8 @@ type Settings = {
 type Clip = {
   id: string;
   game: string;
+  shop?: string;
+  objectId?: string;
   achievement: string;
   createdAt: string;
   duration: number;
@@ -382,6 +384,8 @@ async function list(dir: string): Promise<Clip[]> {
       clips.push({
         id,
         game: c.game,
+        shop: typeof c.shop === "string" ? c.shop : undefined,
+        objectId: typeof c.objectId === "string" ? c.objectId : undefined,
         achievement: c.achievement,
         createdAt: c.createdAt,
         duration: c.duration,
@@ -435,6 +439,8 @@ async function persist(
   const clip: Clip = {
     id,
     game: a.game.title.slice(0, 300),
+    shop: a.game.shop,
+    objectId: String(a.game.objectId),
     achievement: names.join(" · ").slice(0, 500),
     createdAt: new Date(Date.now() - result.duration * 1000).toISOString(),
     duration: Math.round(result.duration * 10) / 10,
@@ -524,6 +530,8 @@ export async function saveTrimmedRecording(
     const clip: Clip = {
       id: randomUUID(),
       game: original.game,
+      shop: original.shop,
+      objectId: original.objectId,
       achievement: original.achievement + " · Trim",
       createdAt: new Date(
         Date.parse(original.createdAt) + start * 1000
