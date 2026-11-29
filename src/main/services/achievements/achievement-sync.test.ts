@@ -117,6 +117,7 @@ async function fixture(
     export const AchievementWatcherManager = {hasFinishedPreSearch: true, alreadySyncedGames: new Map(), forgetAchievementFiles: () => {}};
     export const achievementNotificationPresenter = {enqueueAchievements: () => {}};
     export const ScreenshotService = {};
+    export const resolveForegroundGame = async () => { throw Error("Unexpected foreground lookup in disabled capture fixture"); };
     export const recordAchievementClip = async () => {};
     export const PendingAchievementSouvenirStore = {get: async () => ({}), clearSynced: async () => {}};
     export const PendingGroupedSouvenirStore = {};
