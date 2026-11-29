@@ -2,7 +2,9 @@ import { ipcMain } from "electron";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { HydraApi } from "@main/services/hydra-api";
-import { gamesSublevel } from "@main/level";
+import { db, gamesSublevel, levelKeys } from "@main/level";
+import { ScreenshotService } from "@main/services/screenshot";
+import type { GameShop } from "@types";
 import {
   LocalSouvenirAssetStore,
   PendingGroupedSouvenirStore,
@@ -91,4 +93,32 @@ ipcMain.handle("krysta:souvenir-gallery", async (): Promise<GalleryRow[]> => {
   }
   if (!HydraApi.isAuthContextCurrent(context)) return [];
   return rows.sort((a, b) => b.capturedAt - a.capturedAt);
+});
+
+const localSouvenirs = db.sublevel<string, { screenshotPath: string; capturedAt: number; achievementNames: string[] }>("krysta-local-souvenirs", { valueEncoding: "json" });
+
+// Device-local achievement captures are independent of Hydra account assets.
+ipcMain.handle("krysta:local-game-souvenirs", async (_event, shop: GameShop, objectId: string): Promise<GalleryRow[]> => {
+  if (typeof shop !== "string" || typeof objectId !== "string") return [];
+  const gameKey = levelKeys.game(shop, objectId);
+  const game = await gamesSublevel.get(gameKey);
+  if (!game) return [];
+  const root = await fs.realpath(await ScreenshotService.getScreenshotsPath()).catch(() => null);
+  if (!root) return [];
+  const prefix = JSON.stringify([gameKey]).slice(0, -1) + ",";
+  const rows: GalleryRow[] = [];
+  for await (const [id, entry] of localSouvenirs.iterator({ gte: prefix, lt: prefix + "\uffff" })) {
+    try {
+      if (typeof entry.screenshotPath !== "string" || !Number.isFinite(entry.capturedAt) || !Array.isArray(entry.achievementNames)) continue;
+      const real = await fs.realpath(entry.screenshotPath);
+      const relative = path.relative(root, real);
+      if (!relative || relative.startsWith("..") || path.isAbsolute(relative) || !/\.jpe?g$/i.test(real)) continue;
+      const stat = await fs.stat(real);
+      if (!stat.isFile() || stat.size < 2 || stat.size > 8 * 1024 * 1024) continue;
+      rows.push({ id, gameKey, gameTitle: game.title, path: real, capturedAt: entry.capturedAt, achievementNames: entry.achievementNames.filter(name => typeof name === "string") });
+    } catch {
+      // A deleted or inaccessible screenshot is not a gallery item.
+    }
+  }
+  return rows.sort((a,b) => b.capturedAt - a.capturedAt);
 });
