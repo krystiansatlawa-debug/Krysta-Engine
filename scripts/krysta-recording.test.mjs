@@ -711,6 +711,15 @@ test("allows Electron 41 display capture but denies cameras, microphones and oth
   assert.deepEqual(f.notices, ["started", "saved"]);
 });
 
+test("microphone permission is opt-in and only granted to the recorder frame", async (t) => {
+  const f=await serviceFixture(t,{microphone:true});
+  await f.toggleManualRecording();
+  assert.equal(await f.workerPermission("media",{isMainFrame:true,mediaTypes:["audio"]}),true);
+  assert.equal(await f.workerPermission("media",{isMainFrame:true,mediaTypes:["video"]}),false);
+  assert.equal(await f.otherWindowPermission("media",{isMainFrame:true,mediaTypes:["audio"]}),false);
+  await f.toggleManualRecording();
+});
+
 test("allows display-capture requests from newer Electron on the recorder main frame", async (t) => {
   const f = await serviceFixture(
     t,

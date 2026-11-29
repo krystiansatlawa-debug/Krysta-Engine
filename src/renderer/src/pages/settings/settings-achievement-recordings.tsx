@@ -89,8 +89,8 @@ export function SettingsAchievementRecordings() {
         [
           {
             key: "preSeconds",
-            label: pl ? "Bufor przed osiągnięciem" : "Replay before unlock",
-            values: [0, 5, 10, 15, 30],
+            label: pl ? "Bufor powtórki (Alt+F10)" : "Replay buffer (Alt+F10)",
+            values: [0, 5, 10, 15, 30, 60, 120, 300],
             suffix: " s",
           },
           {
@@ -175,6 +175,9 @@ export function SettingsAchievementRecordings() {
         disabled={disabled || !state?.settings.enabled}
         onChange={() => void update({ audio: !state?.settings.audio })}
       />
+      <CheckboxField label={pl?"Nagrywaj mikrofon (opcjonalnie)":"Record microphone (optional)"} checked={state?.settings.microphone??false} disabled={disabled||!state?.settings.enabled} onChange={()=>void update({microphone:!state?.settings.microphone})}/>
+      {state?.replayShortcutError && <small role="alert">{pl?"Alt+F10 jest zajęty. Powtórka nie będzie dostępna z klawiatury.":"Alt+F10 is unavailable."}</small>}
+      <small>{pl?"F9: start/stop nagrywania. Alt+F10: zapis ostatniej chwili, gdy bufor jest włączony.":"F9: start/stop. Alt+F10: save the recent replay when enabled."}</small>
       <div>
         <small>
           {pl ? "Folder nagrań" : "Recordings folder"}: {state?.folder ?? "—"}
@@ -200,8 +203,8 @@ export function SettingsAchievementRecordings() {
       </div>
       <small>
         {pl
-          ? "Bufor działa w pamięci wyłącznie podczas gry w rozpoznanym aktywnym oknie. Zapis obejmuje do wybranej liczby sekund przed zdarzeniem (w zależności od gotowości bufora) oraz wybraną długość po nim. Nagrania nie mają limitu rozmiaru narzuconego przez Krystę; wymagane jest wolne miejsce na dysku. Zmiana folderu nie przenosi wcześniejszych plików. Dźwięk systemowy może zawierać inne aplikacje, mikrofon nie jest nagrywany."
-          : "The in-memory buffer is active only in an identified foreground game. Clips contain up to the selected pre-event time depending on buffer readiness, plus the selected post-event duration. Recordings have no Krysta-imposed size cap; free disk space is required. Changing folders does not move existing files. System audio may include other apps; microphone is not recorded."}
+          ? "Bufor działa wyłącznie podczas gry w rozpoznanym aktywnym oknie. Zapis obejmuje do wybranej liczby sekund przed zdarzeniem (w zależności od gotowości bufora) oraz wybraną długość po nim. Nagrania nie mają limitu rozmiaru narzuconego przez Krystę; wymagane jest wolne miejsce na dysku. Zmiana folderu nie przenosi wcześniejszych plików. Dźwięk systemowy może zawierać inne aplikacje, mikrofon jest nagrywany tylko po jego włączeniu."
+          : "The replay buffer is active only in an identified foreground game. Clips contain up to the selected pre-event time depending on buffer readiness, plus the selected post-event duration. Recordings have no Krysta-imposed size cap; free disk space is required. Changing folders does not move existing files. System audio may include other apps; microphone is recorded only if enabled."}
       </small>
       {state && !state.supported && (
         <small>

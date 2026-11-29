@@ -40,6 +40,7 @@ type Settings = {
   enabled: boolean;
   seconds: number;
   audio: boolean;
+  microphone: boolean;
   preSeconds: number;
   quality: number;
   fps: number;
@@ -88,6 +89,7 @@ const defaults: Settings = {
   enabled: false,
   seconds: 15,
   audio: false,
+  microphone: false,
   preSeconds: 0,
   quality: 1080,
   fps: 30,
@@ -98,7 +100,7 @@ const defaults: Settings = {
   controllerCombo: [],
 };
 const durations = [5, 10, 15, 30, 45, 60],
-  preDurations = [0, 5, 10, 15, 30],
+  preDurations = [0, 5, 10, 15, 30, 60, 120, 300],
   qualities = [720, 1080, 1440, 2160],
   frameRates = [30, 60, 120],
   hotkeys = ["", "Control+Shift+F9", "Control+Shift+F8", "Alt+F9", "F9"];
@@ -160,6 +162,7 @@ function normalize(value: unknown, migrateLegacy = false): Settings | null {
   if (
     typeof s.enabled !== "boolean" ||
     typeof s.audio !== "boolean" ||
+    typeof s.microphone !== "boolean" ||
     !durations.includes(s.seconds) ||
     !preDurations.includes(s.preSeconds) ||
     !qualities.includes(s.quality) ||
@@ -200,6 +203,8 @@ let current: Active | null = null,
   checking = false,
   lastError = "",
   registered = "",
+  replayRegistered = false,
+  replayShortcutError = false,
   shortcutError = false,
   pausedWindow = "",
   retryAt = 0;
@@ -296,6 +301,10 @@ async function saveSettings(next: Settings) {
 function applyHotkey(s: Settings) {
   if (process.platform !== "win32" || !app.isReady()) return;
   const desired = s.enabled ? s.hotkey : "";
+  const wantsReplay=s.enabled&&s.preSeconds>0;
+  if(replayRegistered&&!wantsReplay){globalShortcut.unregister("Alt+F10");replayRegistered=false;}
+  if(wantsReplay&&!replayRegistered){try{replayRegistered=globalShortcut.register("Alt+F10",()=>{void saveInstantReplay();});}catch{replayRegistered=false;}}
+  replayShortcutError=wantsReplay&&!replayRegistered;
   if (registered === desired && !shortcutError) return;
   if (registered) globalShortcut.unregister(registered);
   registered = "";
@@ -639,15 +648,15 @@ async function openCapture(
         allowed() &&
           contents === win.webContents &&
           details.isMainFrame &&
-          (permission === "display-capture" || legacyDisplayCapture)
+          (permission === "display-capture" || legacyDisplayCapture || (prefs.microphone && permission==="media" && "mediaTypes" in details && Array.isArray(details.mediaTypes) && details.mediaTypes.length===1 && details.mediaTypes[0]==="audio"))
       );
     }
   );
   captureSession.setPermissionCheckHandler(
-    (contents, permission) =>
+    (contents, permission, _origin, details) =>
       allowed() &&
       contents === win.webContents &&
-      String(permission) === "display-capture"
+      (String(permission) === "display-capture" || (prefs.microphone && String(permission)==="media" && details.mediaType==="audio"))
   );
   captureSession.setDisplayMediaRequestHandler((request, callback) => {
     if (
@@ -838,6 +847,18 @@ function toggleManualRecording(source: "keyboard" | "controller" = "keyboard") {
   });
   return manualTransition;
 }
+async function saveInstantReplay(){
+  const a=current;
+  if(!a||a.stopped||a.saving||a.manual||!a.prefs.preSeconds||!await sameForeground(a))return;
+  if(a!==current||a.saving||a.stopped)return;
+  a.saving=true;
+  try{
+    const result=await a.win.webContents.executeJavaScript("globalThis.krystaReplay()",true) as Result;
+    await persist(a,result,["Instant replay"],true);
+    lastError="";void showRecordingNotice("saved");
+  }catch(error){lastError=String(error).slice(0,500);void showRecordingNotice("failed");}
+  finally{a.saving=false;if(a.stopped&&current===a)dispose(a);}
+}
 let triggering = false;
 let pendingNames: string[] | null = null;
 let pendingKey: string | null = null;
@@ -965,6 +986,7 @@ export async function recordingState() {
     buffering:
       !!current && !current.stopped && !current.saving && s.preSeconds > 0,
     shortcutError,
+    replayShortcutError,
     lastError,
     usedBytes: clips.reduce((n, c) => n + c.size, 0),
     clips,

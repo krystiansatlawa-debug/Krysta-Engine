@@ -70,7 +70,7 @@
         );
       }
       function chooseMime() {
-        const audioCodec = config.audio ? ",opus" : "";
+        const audioCodec = (config.audio || config.microphone) ? ",opus" : "";
         return (
           [
             "video/webm;codecs=vp8" + audioCodec,
@@ -114,6 +114,10 @@
       // Spool hardware MP4 fragments to browser-private disk storage, when
       // available, rather than retaining the entire recording in memory.
       let spoolCounter=0;
+      let micStream=null, audioContext=null;
+      let replayHistory=[];
+      const rolling=()=>!!config.chunkedExport && !!config.preSeconds && !!globalThis.krystaRecordingMuxer?.EncodedPacketSink;
+      const segmentSeconds=()=>rolling()?Math.min(5,config.preSeconds):config.preSeconds;
       async function createSpool() {
         if (!config.chunkedExport || !navigator.storage?.getDirectory || !globalThis.krystaRecordingMuxer?.StreamTarget) return null;
         let root,name;
@@ -202,6 +206,7 @@
         const { muxer, videoTrack, audioTrack, videoConfig, audioConfig, codec } =
           encoder;
         const spool = await createSpool();
+        if(config.chunkedExport && config.hardwareOnly && !spool) throw Error("Disk recording storage unavailable; hardware recording stopped to protect RAM");
         const target = spool ? new muxer.StreamTarget(spool.writer,{chunked:true,chunkSize:1024*1024}) : new muxer.BufferTarget();
         const output = new muxer.Output({
           format: new muxer.Mp4OutputFormat(spool ? {fastStart:"fragmented",minimumFragmentDuration:2} : undefined),
@@ -337,13 +342,99 @@
         if (rotation) clearTimeout(rotation);
         rotation = null;
       }
+      async function clearHistory(){
+        const history=replayHistory;replayHistory=[];
+        for(const s of history) await discard(s);
+      }
+      async function keepHistory(s){
+        stopSegment(s);
+        s.duration=await s.done;
+        if(s.error || s.duration<0.25){await discard(s);return;}
+        replayHistory.push(s);
+        const cutoff=performance.now()-config.preSeconds*1000;
+        while(replayHistory.length && replayHistory[0].start+replayHistory[0].duration*1000<=cutoff) await discard(replayHistory.shift());
+      }
+      async function combineReplay(parts,cutoff) {
+        const muxer=globalThis.krystaRecordingMuxer;
+        const spool=await createSpool();
+        if(!spool) throw Error("Disk storage unavailable for replay");
+        const output=new muxer.Output({format:new muxer.Mp4OutputFormat({fastStart:"fragmented",minimumFragmentDuration:2}),target:new muxer.StreamTarget(spool.writer,{chunked:true,chunkSize:1024*1024})});
+        const inputs=[];
+        let videoSource,audioSource,videoCodec,audioCodec,offset=0;
+        try{
+          for(const part of parts){
+            if(part.error || part.format!=="mp4")throw Error("Incompatible replay segment");
+            const input=new muxer.Input({source:new muxer.BlobSource(part.file??new Blob(part.chunks)),formats:muxer.ALL_FORMATS});
+            inputs.push(input);
+            const videoTrack=await input.getPrimaryVideoTrack(),audioTrack=await input.getPrimaryAudioTrack();
+            if(!videoTrack)throw Error("Replay missing video");
+            const vc=await videoTrack.getCodec(),ac=audioTrack?await audioTrack.getCodec():null;
+            if(!videoSource){
+              videoCodec=vc;audioCodec=ac;
+              videoSource=new muxer.EncodedVideoPacketSource(vc);output.addVideoTrack(videoSource);
+              if(ac){audioSource=new muxer.EncodedAudioPacketSource(ac);output.addAudioTrack(audioSource);}
+              await output.start();
+            }else if(vc!==videoCodec||ac!==audioCodec)throw Error("Replay codec changed");
+            const videoSink=new muxer.EncodedPacketSink(videoTrack);
+            const videoStart=await videoTrack.getFirstTimestamp();
+            const requested=videoStart+Math.max(0,(cutoff-part.start)/1000);
+            const first=await videoSink.getKeyPacket(requested,{verifyKeyPackets:true})??await videoSink.getFirstPacket();
+            if(!first || first.type!=="key")throw Error("Replay keyframe unavailable");
+            const base=first.timestamp;
+            const vconfig=await videoTrack.getDecoderConfig();
+            const aconfig=audioTrack?await audioTrack.getDecoderConfig():null;
+            let end=offset;
+            const copy=async(track,sink,source,start,meta)=>{
+              let initial=true,trackEnd=offset;
+              for await(const packet of sink.packets(start)){
+                if(ended)throw Error("Replay cancelled");
+                if(packet.timestamp<base)continue;
+                const timestamp=offset+packet.timestamp-base;
+                await source.add(packet.clone({timestamp}),initial?{decoderConfig:meta}:undefined);
+                initial=false;trackEnd=Math.max(trackEnd,timestamp+packet.duration);
+              }
+              return trackEnd;
+            };
+            const jobs=[copy(videoTrack,videoSink,videoSource,first,vconfig)];
+            if(audioTrack&&audioSource){
+              const sink=new muxer.EncodedPacketSink(audioTrack);
+              const firstAudio=await sink.getPacket(base)??await sink.getFirstPacket();
+              if(firstAudio)jobs.push(copy(audioTrack,sink,audioSource,firstAudio,aconfig));
+            }
+            end=Math.max(...await Promise.all(jobs));
+            offset=end;
+          }
+          await output.finalize();
+          const file=await spool.handle.getFile();
+          return {file,cleanup:spool.remove,format:"mp4",chunks:[],duration:offset};
+        }catch(error){await output.cancel().catch(()=>{});await spool.remove();throw error;}
+        finally{for(const input of inputs)input.dispose?.();}
+      }
+      globalThis.krystaReplay=async()=>{
+        if(!rolling()||!started||ended||saving||manual)throw Error("Replay buffer not ready");
+        saving=true;stopRotation();
+        const cutoff=performance.now()-config.preSeconds*1000;
+        let parts=[];
+        try{
+          if(rotating)await rotating;
+          if(buffered){const last=buffered;buffered=null;await keepHistory(last);}
+          parts=replayHistory;replayHistory=[];
+          if(!parts.length)throw Error("Replay buffer is empty");
+          const clip=await combineReplay(parts,cutoff);
+          const result=await exportSegment(clip);
+          return {...result,format:"mp4",duration:clip.duration,before:0,audio:stream.getAudioTracks().length>0};
+        }finally{
+          for(const part of parts)await discard(part);
+          saving=false;if(!ended)startRotation();
+        }
+      };
       function rotate() {
         rotation = null;
         const previous = buffered;
         buffered = null;
         if (!previous) return;
         // Wait for the recorder to finish releasing its encoder before starting another.
-        rotating = discard(previous).then(() => {
+        rotating = (rolling()?keepHistory(previous):discard(previous)).then(() => {
           rotating = null;
           startRotation();
         });
@@ -357,7 +448,7 @@
               return;
             }
             buffered = next;
-            rotation = setTimeout(rotate, config.preSeconds * 1000);
+            rotation = setTimeout(rotate, segmentSeconds() * 1000);
           })
           .catch(() => globalThis.krystaStop())
           .finally(() => {
@@ -420,10 +511,13 @@
           void discard(buffered);
           buffered = null;
         }
+        void clearHistory();
         finish();
         // The main process can still save this segment after the capture track ends.
         stopSegment(manual);
         stream?.getTracks().forEach((t) => t.stop());
+        micStream?.getTracks().forEach(t=>t.stop());micStream=null;
+        if(audioContext){void audioContext.close().catch(()=>{});audioContext=null;}
         stopPreview();
       };
       globalThis.krystaStart = async (prefs) => {
@@ -457,6 +551,22 @@
           .addEventListener("ended", () => globalThis.krystaStop(), {
             once: true,
           });
+        if(config.microphone){
+          try{
+            micStream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false},video:false});
+            if(ended)throw Error("Capture cancelled");
+            const mic=micStream.getAudioTracks()[0];if(!mic)throw Error("Microphone unavailable");
+            const system=stream.getAudioTracks()[0];
+            if(system){
+              audioContext=new AudioContext();
+              const mix=audioContext.createMediaStreamDestination();
+              for(const track of [system,mic]){const source=audioContext.createMediaStreamSource(new MediaStream([track]));const gain=audioContext.createGain();gain.gain.value=0.5;source.connect(gain).connect(mix);}
+              await audioContext.resume();stream.removeTrack(system);stream.addTrack(mix.stream.getAudioTracks()[0]);
+              // Keep loopback track alive for the mixer and stop it on shutdown.
+              micStream.addTrack(system);
+            }else stream.addTrack(mic);
+          }catch(error){globalThis.krystaStop();throw error;}
+        }
         chosenMime = chooseMime();
         nvidiaEncoder = await chooseNvidiaEncoder().catch(() => null);
         if (ended || (!chosenMime && !nvidiaEncoder) || (config.hardwareOnly && !nvidiaEncoder)) {
@@ -482,6 +592,7 @@
             await discard(buffered);
             buffered = null;
           }
+          await clearHistory();
           manual = await segment();
           // Start the recorder before reporting success to the caller.
           return true;
@@ -545,6 +656,15 @@
           const duration = await selected.done;
           if (selected.error) throw selected.error;
           const format = selected.format;
+          if(rolling()&&replayHistory.length&&format==="mp4"){
+            selected.duration=duration;
+            const parts=[...replayHistory,selected];replayHistory=[];
+            try{
+              const joined=await combineReplay(parts,selected.start+before*1000-config.preSeconds*1000);
+              const exported=await exportSegment(joined);
+              return {...exported,duration:joined.duration,audio,thumbnail,before:Math.min(config.preSeconds,Math.max(0,joined.duration-config.seconds)),format:"mp4"};
+            }finally{for(const part of parts)await discard(part);}
+          }
           const exported=await exportSegment(selected);
           return { ...exported, duration, audio, thumbnail, before, format };
         } finally {

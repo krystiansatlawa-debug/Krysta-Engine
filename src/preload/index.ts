@@ -184,6 +184,7 @@ contextBridge.exposeInMainWorld("electron", {
     enabled: boolean;
     seconds: number;
     audio: boolean;
+    microphone?: boolean;
     preSeconds: number;
     quality: number;
     fps: number;
