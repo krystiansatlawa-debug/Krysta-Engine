@@ -607,7 +607,7 @@ async function openCapture(
     throw Error(
       "Okno gry jest niedostępne dla nagrywania. Spróbuj trybu bez ramek. / The game window is unavailable for capture. Try borderless mode."
     );
-  const captureSession = session.fromPartition("krysta-recordings-worker");
+  const captureSession = session.fromPartition("persist:krysta-recordings-worker");
   const win = new BrowserWindow({
     show: false,
     focusable: false,
@@ -656,7 +656,7 @@ async function openCapture(
     (contents, permission, _origin, details) =>
       allowed() &&
       contents === win.webContents &&
-      (String(permission) === "display-capture" || (prefs.microphone && String(permission)==="media" && details.mediaType==="audio"))
+      (String(permission) === "display-capture" || (prefs.microphone && String(permission)==="media" && details?.mediaType==="audio"))
   );
   captureSession.setDisplayMediaRequestHandler((request, callback) => {
     if (

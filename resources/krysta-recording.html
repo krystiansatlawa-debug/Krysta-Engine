@@ -116,10 +116,10 @@
       let spoolCounter=0;
       let micStream=null, audioContext=null;
       let replayHistory=[];
-      const rolling=()=>!!config.chunkedExport && !!config.preSeconds && !!globalThis.krystaRecordingMuxer?.EncodedPacketSink;
+      const rolling=()=>!!config.chunkedExport && !!config.preSeconds && !!nvidiaEncoder && !!globalThis.krystaRecordingMuxer?.EncodedPacketSink;
       const segmentSeconds=()=>rolling()?Math.min(5,config.preSeconds):config.preSeconds;
       async function createSpool() {
-        if (!config.chunkedExport || !navigator.storage?.getDirectory || !globalThis.krystaRecordingMuxer?.StreamTarget) return null;
+        if (!config.chunkedExport || !navigator.storage?.getDirectory) return null;
         let root,name;
         try {
           root=await navigator.storage.getDirectory();
@@ -167,8 +167,11 @@
           s.stop();
         } catch {}
       }
-      function webmSegment() {
+      async function webmSegment() {
         if (!chosenMime) throw Error("WebM recording not supported");
+        const spool=config.chunkedExport?await createSpool():null;
+        if(config.chunkedExport&&!spool)throw Error("Disk recording storage unavailable");
+        let writes=Promise.resolve(),pendingBytes=0;
         const recorder = new MediaRecorder(stream, {
           mimeType: chosenMime,
           videoBitsPerSecond: videoBitrate(),
@@ -189,14 +192,31 @@
           recorder.ondataavailable = (e) => {
             if (s.discard || !e.data.size) return;
             s.size += e.data.size;
-             s.chunks.push(e.data);
+            if(!spool){s.chunks.push(e.data);return;}
+            pendingBytes+=e.data.size;
+            writes=writes.then(async()=>{
+              try{if(!s.discard&&!s.error)await spool.writer.write(e.data);}
+              catch(error){s.error=error;stopSegment(s);}
+              finally{pendingBytes-=e.data.size;}
+            });
+            // Backpressure safety, not a total recording size limit.
+            if(pendingBytes>64*1024*1024){s.error=Error("Recording disk cannot keep up");stopSegment(s);}
           };
           recorder.onerror = (e) => {
             s.error = e.error || Error("Recording failed");
             stopSegment(s);
           };
-          recorder.onstop = () =>
-            resolve(Math.max(0, (performance.now() - s.start) / 1000));
+          recorder.onstop = async()=>{
+            const duration=Math.max(0,(performance.now()-s.start)/1000);
+            try{
+              await writes;
+              if(spool){
+                if(s.discard||s.error){await spool.writer.abort().catch(()=>{});await spool.remove();}
+                else{await spool.writer.close();s.file=await spool.handle.getFile();s.cleanup=spool.remove;}
+              }
+            }catch(error){s.error=error;await spool?.writer.abort().catch(()=>{});await spool?.remove();}
+            resolve(duration);
+          };
         });
         // Batch chunks to reduce renderer wakeups during gameplay.
         recorder.start(2000);
@@ -206,7 +226,7 @@
         const { muxer, videoTrack, audioTrack, videoConfig, audioConfig, codec } =
           encoder;
         const spool = await createSpool();
-        if(config.chunkedExport && config.hardwareOnly && !spool) throw Error("Disk recording storage unavailable; hardware recording stopped to protect RAM");
+        if(config.chunkedExport && (!spool || !muxer.StreamTarget)) {await spool?.writer.abort().catch(()=>{});await spool?.remove();throw Error("Disk recording storage unavailable; hardware recording stopped to protect RAM");}
         const target = spool ? new muxer.StreamTarget(spool.writer,{chunked:true,chunkSize:1024*1024}) : new muxer.BufferTarget();
         const output = new muxer.Output({
           format: new muxer.Mp4OutputFormat(spool ? {fastStart:"fragmented",minimumFragmentDuration:2} : undefined),
@@ -523,6 +543,11 @@
       globalThis.krystaStart = async (prefs) => {
         if (started) throw Error("Capture already started");
         config = prefs;
+        if(config.chunkedExport&&navigator.storage?.getDirectory){
+          // The isolated persistent capture partition has only one worker.
+          // Clean temporary files left behind after an unexpected shutdown.
+          try{const root=await navigator.storage.getDirectory();for await(const [name] of root.entries())if(/^krysta-\d+-\d+\.mp4$/.test(name))await root.removeEntry(name).catch(()=>{});}catch{}
+        }
         captureFps = config.fps;
         stream = await navigator.mediaDevices.getDisplayMedia({
           video: {
@@ -576,6 +601,7 @@
         started = true;
         startAdaptation();
         await startRotation();
+        if(ended)throw Error("Recording buffer could not start");
         return true;
       };
       // Manual recording starts immediately and finishes only on the next hotkey.
