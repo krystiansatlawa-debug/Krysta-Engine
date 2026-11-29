@@ -25,7 +25,7 @@ import { UnlockedAchievementsCache } from "./unlocked-achievements-cache";
 import { publishAchievementUnlockNotifications } from "./achievement-unlock-notifications";
 import { ScreenshotService } from "../screenshot";
 import { PendingAchievementSouvenirStore } from "./pending-achievement-souvenir-store";
-import { PendingGroupedSouvenirStore } from "./grouped-souvenir-store";
+import { PendingGroupedSouvenirStore, PrivateAchievementCaptureStore } from "./grouped-souvenir-store";
 import { groupedSouvenirWorker } from "./grouped-souvenir-worker";
 import { launchedGamePids } from "../launched-game-pids";
 import { Wine } from "../wine";
@@ -46,12 +46,10 @@ const captureAchievementSouvenirs = async (
   if (
     !newAchievements.length ||
     !publishNotification ||
-    !game.remoteId ||
     !isAchievementSouvenirsEnabled(
       userPreferences.enableAchievementSouvenirs,
       process.platform
-    ) ||
-    !HydraApi.hasActiveSubscription()
+    )
   ) {
     return null;
   }
@@ -62,10 +60,13 @@ const captureAchievementSouvenirs = async (
   let screenshotPath: string | null = null;
 
   try {
-    const owner = await db.get<string, User>(levelKeys.user, {
+    const ownerId=HydraApi.getAuthContext()?.userId??null;
+    const owner = ownerId ? await db.get<string, User>(levelKeys.user, {
       valueEncoding: "json",
-    });
-    if (!current() || !owner?.id) return null;
+    }) : null;
+    if (!current()) return null;
+    // Preserve the official Hydra upload path only for eligible accounts.
+    const useHydra=!!game.remoteId && !!owner?.id && owner.id===ownerId && HydraApi.hasActiveSubscription();
 
     const primaryAchievement = newAchievements[0];
     const displayName =
@@ -101,7 +102,7 @@ const captureAchievementSouvenirs = async (
     screenshotPath = await ScreenshotService.captureGameScreenshot(
       game.title,
       displayName,
-      game.remoteId,
+      game.remoteId ?? gameKey,
       clientId,
       {
         processId: expectedProcessId,
@@ -111,10 +112,18 @@ const captureAchievementSouvenirs = async (
       }
     );
 
+    if (!current()) throw new Error("achievement-sync-context-changed");
+    if(!useHydra){
+      await PrivateAchievementCaptureStore.put({
+        clientId,ownerId,gameKey,screenshotPath,capturedAt,
+        achievementNames:newAchievements.map(a=>achievementsData.find(d=>d.name.toUpperCase()===a.name.toUpperCase())?.displayName??a.name)
+      });
+      return null;
+    }
     const pending = {
       clientId,
-      ownerId: owner.id,
-      remoteGameId: game.remoteId,
+      ownerId: owner!.id,
+      remoteGameId: game.remoteId!,
       gameKey,
       screenshotPath,
       capturedAt,

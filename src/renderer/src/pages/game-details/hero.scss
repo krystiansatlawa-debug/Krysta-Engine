@@ -500,3 +500,6 @@ $hero-height: clamp(360px, 46vh, 470px);
     clip-path: inset(0 0 0 0);
   }
 }
+
+.game-details__download-folder-button { white-space: nowrap; }
+@media (max-width: 900px) { .game-details__download-folder-button span { display: none; } .game-details__download-folder-button { padding: 0 10px; } }

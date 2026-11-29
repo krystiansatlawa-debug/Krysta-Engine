@@ -11,6 +11,10 @@ export function SettingsContextKrystaCloud() {
     syncBeforeLaunch?: boolean;
     backupScreenshots?: boolean;
     backupRecordings?: boolean;
+    backupSaves?: boolean;
+    backupAchievements?: boolean;
+    backupSouvenirs?: boolean;
+    backupArtwork?: boolean;
   } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
@@ -79,6 +83,10 @@ export function SettingsContextKrystaCloud() {
       syncBeforeLaunch?: boolean;
     backupScreenshots?: boolean;
     backupRecordings?: boolean;
+    backupSaves?: boolean;
+    backupAchievements?: boolean;
+    backupSouvenirs?: boolean;
+    backupArtwork?: boolean;
     }>
   ) => {
     setBusy(true);
@@ -235,9 +243,15 @@ export function SettingsContextKrystaCloud() {
             {cfg.provider === "google" && (
               <>
                 <h4>Google Drive</h4>
+                <h4>{pl?"Domyślna synchronizacja wszystkich gier":"Default sync for all games"}</h4>
+                <p>{pl?"Każda gra może nadpisać te ustawienia w zakładce Zapisy w chmurze.":"Each game can override these defaults in Cloud saves."}</p>
+                <CheckboxField checked={cfg.backupSaves !== false} disabled={busy || !accounts?.google} label={pl?"Synchronizuj zapisy gry":"Back up game saves"} onChange={()=>void run(()=>window.electron.krystaCloudMedia("backupSaves",cfg.backupSaves===false))} />
+                <CheckboxField checked={cfg.backupAchievements !== false} disabled={busy || !accounts?.google} label={pl?"Synchronizuj osiągnięcia":"Back up achievements"} onChange={()=>void run(()=>window.electron.krystaCloudMedia("backupAchievements",cfg.backupAchievements===false))} />
+                <CheckboxField checked={cfg.backupArtwork !== false} disabled={busy || !accounts?.google} label={pl?"Synchronizuj grafiki i miniatury":"Back up artwork"} onChange={()=>void run(()=>window.electron.krystaCloudMedia("backupArtwork",cfg.backupArtwork===false))} />
+                <CheckboxField checked={cfg.backupSouvenirs !== false} disabled={busy || !accounts?.google} label={pl?"Synchronizuj pamiątki":"Back up souvenirs"} onChange={()=>void run(()=>window.electron.krystaCloudMedia("backupSouvenirs",cfg.backupSouvenirs===false))} />
                 <CheckboxField checked={cfg.backupScreenshots === true} disabled={busy || !accounts?.google} label={pl ? "Synchronizuj zrzuty ekranu" : "Back up screenshots"} onChange={() => void run(() => window.electron.krystaCloudMedia("backupScreenshots", !cfg.backupScreenshots))} />
                 <CheckboxField checked={cfg.backupRecordings === true} disabled={busy || !accounts?.google} label={pl ? "Synchronizuj nagrania" : "Back up recordings"} onChange={() => void run(() => window.electron.krystaCloudMedia("backupRecordings", !cfg.backupRecordings))} />
-                <p>{pl ? "Wymaga automatycznej kopii po grze. Limity pliku: zdjęcia 16 MB, nagrania 96 MB." : "Requires automatic backup after playing. File limits: screenshots 16 MB, recordings 96 MB."}</p>
+                <p>{pl ? "Wymaga automatycznej kopii po grze. Bez limitu rozmiaru narzuconego przez Krystę; obowiązuje dostępne miejsce na Google Drive." : "Requires automatic backup after playing. No Krysta-imposed media size cap; Google Drive quota applies."}</p>
                 {accounts && !accounts.google && !accounts.googleConfigured && (
                   <p role="status">
                     {pl

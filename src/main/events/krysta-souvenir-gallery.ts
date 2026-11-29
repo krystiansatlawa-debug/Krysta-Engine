@@ -6,6 +6,7 @@ import { gamesSublevel } from "@main/level";
 import {
   LocalSouvenirAssetStore,
   PendingGroupedSouvenirStore,
+  PrivateAchievementCaptureStore,
 } from "@main/services/achievements/grouped-souvenir-store";
 
 type Entry = {
@@ -26,13 +27,14 @@ type GalleryRow = {
 /** Read-only gallery index. Only media owned by the currently authenticated user is exposed. */
 ipcMain.handle("krysta:souvenir-gallery", async (): Promise<GalleryRow[]> => {
   const context = HydraApi.getAuthContext();
-  if (!HydraApi.isLoggedIn() || !context?.userId) return [];
-  const ownerId = context.userId;
-  const [assets, pending] = await Promise.all([
-    LocalSouvenirAssetStore.list(),
-    PendingGroupedSouvenirStore.list(),
+  const ownerId = context?.userId ?? null;
+  const [assets, pending, privateCaptures] = await Promise.all([
+    ownerId ? LocalSouvenirAssetStore.list() : Promise.resolve([]),
+    ownerId ? PendingGroupedSouvenirStore.list() : Promise.resolve([]),
+    PrivateAchievementCaptureStore.list(),
   ]);
   const entries: Entry[] = [
+    ...privateCaptures.map(e=>({id:"private:"+e.clientId,gameKey:e.gameKey,path:e.screenshotPath,capturedAt:e.capturedAt,achievementNames:e.achievementNames})),
     ...pending
       .filter((e) => e.ownerId === ownerId)
       .map((e) => ({
@@ -65,8 +67,7 @@ ipcMain.handle("krysta:souvenir-gallery", async (): Promise<GalleryRow[]> => {
     if (
       !info?.isFile() ||
       info.isSymbolicLink() ||
-      info.size === 0 ||
-      info.size > 100 * 1024 * 1024
+      info.size === 0
     )
       continue;
     seen.add(key);
@@ -89,6 +90,6 @@ ipcMain.handle("krysta:souvenir-gallery", async (): Promise<GalleryRow[]> => {
       achievementNames: entry.achievementNames,
     });
   }
-  if (!HydraApi.isAuthContextCurrent(context)) return [];
+  if (context ? !HydraApi.isAuthContextCurrent(context) : HydraApi.getAuthContext() !== null) return [];
   return rows.sort((a, b) => b.capturedAt - a.capturedAt);
 });

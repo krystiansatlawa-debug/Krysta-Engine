@@ -447,6 +447,42 @@ export async function directCloudIdentity(provider: DirectProvider) {
   if (!account) throw Error("Connect the selected cloud account first");
   return createHash("sha256").update(JSON.stringify(account)).digest("hex");
 }
+type GoogleGameFolder = { key: string; title: string };
+type GoogleCategory = "Zapisy gry" | "Nagrania" | "Zrzuty ekranu" | "Osiągnięcia" | "Grafiki i miniatury";
+const googleCategories: GoogleCategory[] = ["Zapisy gry", "Nagrania", "Zrzuty ekranu", "Osiągnięcia", "Grafiki i miniatury"];
+const driveFolderType = "application/vnd.google-apps.folder";
+const driveEscape = (value: string) => value.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+const folderOperations = new Map<string, Promise<string>>();
+async function ensureDriveFolder(auth: { Authorization: string }, name: string, parent = "root", gameKey?: string): Promise<string> {
+  const query = "trashed = false and mimeType = '" + driveFolderType + "' and '" + driveEscape(parent) + "' in parents and " +
+    (gameKey ? "appProperties has { key='krystaGameKey' and value='" + gameKey + "' }" : "name = '" + driveEscape(name) + "'");
+  const lock = auth.Authorization + ":" + query;
+  const pending = folderOperations.get(lock);
+  if (pending) return pending;
+  const op = (async () => {
+    const res = await fetch("https://www.googleapis.com/drive/v3/files?" + new URLSearchParams({q: query, fields: "files(id),nextPageToken", pageSize:"100"}), {headers:auth, redirect:"error", signal:AbortSignal.timeout(30000)});
+    if (!res.ok) throw Error("Google Drive folder lookup failed (" + res.status + ")");
+    const found = await res.json() as {files?: {id:string}[]; nextPageToken?:string};
+    if (!Array.isArray(found.files) || found.nextPageToken || found.files.length > 1) throw Error("Google Drive folder is ambiguous: " + name);
+    if (found.files[0]?.id) return found.files[0].id;
+    const created = await fetch("https://www.googleapis.com/drive/v3/files?fields=id", {method:"POST", headers:{...auth,"Content-Type":"application/json"}, body:JSON.stringify({name,mimeType:driveFolderType,parents:[parent], ...(gameKey ? {appProperties:{krystaGameKey:gameKey}} : {})}), redirect:"error", signal:AbortSignal.timeout(30000)});
+    if (!created.ok) throw Error("Google Drive folder creation failed (" + created.status + ")");
+    const data = await created.json() as {id?:string};
+    if (!data.id) throw Error("Missing Google folder ID");
+    return data.id;
+  })();
+  folderOperations.set(lock,op);
+  try { return await op; } finally { if (folderOperations.get(lock) === op) folderOperations.delete(lock); }
+}
+async function googleGameCategory(auth: {Authorization:string}, game: GoogleGameFolder, category: GoogleCategory): Promise<string> {
+  if (!/^[a-f0-9]{64}$/.test(game.key)) throw Error("Invalid game identity");
+  const root = await ensureDriveFolder(auth,"Zapisy Krysta");
+  const title = game.title.replace(/[\u0000-\u001f\u007f]/g," ").trim().slice(0,300) || "Nieznana gra";
+  const folder = await ensureDriveFolder(auth,title,root,game.key);
+  const categories = await Promise.all(googleCategories.map(name => ensureDriveFolder(auth,name,folder)));
+  return categories[googleCategories.indexOf(category)];
+}
+
 export async function uploadCloudSnapshot(
   provider: DirectProvider,
   identity: string,
@@ -454,7 +490,8 @@ export async function uploadCloudSnapshot(
   snapshotId: string,
   dir: string,
   names: string[],
-  shouldPause: () => boolean = () => false
+  shouldPause: () => boolean = () => false,
+  gameTitle?: string
 ) {
   const checkPause = () => { if (shouldPause()) throw Error("KRYSTA_CLOUD_PAUSED: Synchronizacja wstrzymana podczas gry"); };
   checkPause();
@@ -504,57 +541,24 @@ export async function uploadCloudSnapshot(
       t = await getGoogleAccessToken(g);
     if (!t.access_token) throw Error("Google access token unavailable");
     const auth = { Authorization: "Bearer " + t.access_token };
-    const createFolder = async (name: string, parent?: string) => {
-      const response = await fetch(
-        "https://www.googleapis.com/drive/v3/files?fields=id",
-        {
-          method: "POST",
-          headers: { ...auth, "Content-Type": "application/json" },
-          body: JSON.stringify({
-            name,
-            mimeType: "application/vnd.google-apps.folder",
-            ...(parent ? { parents: [parent] } : {}),
-          }),
-          redirect: "error",
-          signal: AbortSignal.timeout(30000),
-        }
-      );
-      if (!response.ok)
-        throw Error(
-          "Google Drive folder creation failed (" + response.status + ")"
-        );
-      const data = (await response.json()) as { id?: string };
-      if (!data.id) throw Error("Missing Google folder ID");
-      return data.id;
-    };
-    const q =
-      "trashed = false and mimeType = 'application/vnd.google-apps.folder' and name = 'Krysta Cloud'";
-    const list = await fetch(
-      "https://www.googleapis.com/drive/v3/files?" +
-        new URLSearchParams({
-          q,
-          fields: "files(id),nextPageToken",
-          pageSize: "100",
-        }),
-      { headers: auth, redirect: "error", signal: AbortSignal.timeout(30000) }
-    );
-    if (!list.ok)
-      throw Error("Google Drive folder lookup failed (" + list.status + ")");
-    const data = (await list.json()) as {
-      files?: { id: string }[];
-      nextPageToken?: string;
-    };
-    if (data.nextPageToken || (data.files?.length ?? 0) > 1)
-      throw Error("Multiple Krysta Cloud folders; resolve ambiguity in Drive");
-    const root = data.files?.[0]?.id ?? (await createFolder("Krysta Cloud"));
+    const root = await googleGameCategory(auth,{key:gameKey,title:gameTitle ?? gameKey},"Zapisy gry");
     checkPause();
-    const folder = await createFolder(gameKey + "-" + snapshotId, root);
+    const folder = await ensureDriveFolder(auth,gameKey + "-" + snapshotId,root);
     for (const name of files) {
       const bytes = await encodedPayload(name),
         boundary = "krysta_" + randomBytes(18).toString("hex");
       // Reuse identical bytes through Drive's server-side copy. Each snapshot
       // still owns independent files, so older versions can be restored alone.
       const hash = createHash("sha256").update(bytes).digest("hex");
+      const existingQuery = "trashed = false and '" + folder + "' in parents and name = '" + driveEscape(name) + "'";
+      const existingResponse = await fetch("https://www.googleapis.com/drive/v3/files?" + new URLSearchParams({q:existingQuery,fields:"files(id,size,sha256Checksum),nextPageToken",pageSize:"100"}),{headers:auth,redirect:"error",signal:AbortSignal.timeout(30000)});
+      if (!existingResponse.ok) throw Error("Google Drive snapshot lookup failed (" + existingResponse.status + ")");
+      const existing = await existingResponse.json() as {files?: {id:string;size?:string;sha256Checksum?:string}[];nextPageToken?:string};
+      if (!Array.isArray(existing.files) || existing.nextPageToken || existing.files.length > 1) throw Error("Ambiguous snapshot file");
+      if (existing.files.length) {
+        if (existing.files[0].sha256Checksum !== hash || Number(existing.files[0].size) !== bytes.length) throw Error("Existing snapshot file differs");
+        continue;
+      }
       if (name !== "manifest.json") {
         checkPause();
         const query = "trashed = false and appProperties has { key='krystaSaveHash' and value='" + hash + "' }";
@@ -790,9 +794,20 @@ async function remoteCloud(
             "-'"
         )
       : [];
-    const snapshots = folders.filter(
-      (f) =>
-        f.name.startsWith(gameKey + "-") && uuidPattern.test(f.name.slice(65))
+    const newRoots = await list("trashed = false and mimeType = '" + driveFolderType + "' and 'root' in parents and name = 'Zapisy Krysta'");
+    if (newRoots.length > 1) throw Error("Multiple Zapisy Krysta folders");
+    const newFolders: {id:string;name:string}[] = [];
+    if (newRoots.length) {
+      const gameFolders = await list("trashed = false and mimeType = '" + driveFolderType + "' and '" + newRoots[0].id + "' in parents and appProperties has { key='krystaGameKey' and value='" + gameKey + "' }");
+      if (gameFolders.length > 1) throw Error("Multiple game folders");
+      if (gameFolders.length) {
+        const saveFolders = await list("trashed = false and mimeType = '" + driveFolderType + "' and '" + gameFolders[0].id + "' in parents and name = 'Zapisy gry'");
+        if (saveFolders.length > 1) throw Error("Multiple save folders");
+        if (saveFolders.length) newFolders.push(...await list("trashed = false and mimeType = '" + driveFolderType + "' and '" + saveFolders[0].id + "' in parents"));
+      }
+    }
+    const snapshots = [...folders,...newFolders].filter(
+      (f) => f.name.startsWith(gameKey + "-") && uuidPattern.test(f.name.slice(65))
     );
     return {
       ids: snapshots.map((f) => f.name.slice(65)),
@@ -947,35 +962,139 @@ export async function downloadCloudSnapshot(
 }
 
 // Dedicated metadata snapshot; never includes credentials or raw save paths.
-export async function uploadAchievementBackup(identity: string, payload: string, kind: "achievement" | "story" | "library" | "settings" = "achievement") {
+export async function uploadAchievementBackup(identity: string, payload: string, kind: "achievement" | "story" | "library" | "settings" = "achievement", game?: GoogleGameFolder, signal?: AbortSignal, contentHash?: string) {
   const c = await read();
   const g = c.google;
   if (!g || await directCloudIdentity("google") !== identity) throw Error("Cloud account changed");
   if (Buffer.byteLength(payload) > 16 * 1024 ** 2) throw Error("Achievement backup exceeds 16 MB");
   const token = await getGoogleAccessToken(g);
   const boundary = "krysta_" + randomBytes(18).toString("hex");
-  const metadata = { name: "Krysta-" + (kind === "achievement" ? "achievements" : kind) + "-" + new Date().toISOString().replace(/[:.]/g, "-") + ".json", mimeType: "application/json", appProperties: { krystaKind: kind + "-backup-v1" } };
+  const auth = {Authorization:"Bearer " + token.access_token};
+  const parent = game ? await googleGameCategory(auth,game,"Osiągnięcia") : await ensureDriveFolder(auth,"Zapisy Krysta");
+  signal?.throwIfAborted();
+  if (await directCloudIdentity("google") !== identity) throw Error("Cloud account changed");
+  const requestSignal = signal ? AbortSignal.any([signal,AbortSignal.timeout(120000)]) : AbortSignal.timeout(120000);
+  if (contentHash && /^[a-f0-9]{64}$/.test(contentHash)) {
+    const q = "trashed = false and '" + parent + "' in parents and appProperties has { key='krystaMetadataHash' and value='" + contentHash + "' } and appProperties has { key='krystaKind' and value='" + kind + "-backup-v1' }";
+    const lookup = await fetch("https://www.googleapis.com/drive/v3/files?" + new URLSearchParams({q,fields:"files(id)",pageSize:"1"}),{headers:auth,signal:requestSignal,redirect:"error"});
+    if (!lookup.ok) throw Error("Google metadata lookup failed ("+lookup.status+")");
+    if (((await lookup.json()) as {files?:{id:string}[]}).files?.length) return;
+  }
+  const metadata = { parents:[parent], name: "Krysta-" + (kind === "achievement" ? "achievements" : kind) + "-" + new Date().toISOString().replace(/[:.]/g, "-") + ".json", mimeType: "application/json", appProperties: { krystaKind: kind + "-backup-v1", ...(contentHash ? {krystaMetadataHash:contentHash} : {}) } };
   const body = "--" + boundary + "\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n" + JSON.stringify(metadata) + "\r\n--" + boundary + "\r\nContent-Type: application/json\r\n\r\n" + payload + "\r\n--" + boundary + "--\r\n";
-  const response = await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id", { method: "POST", headers: { Authorization: "Bearer " + token.access_token, "Content-Type": "multipart/related; boundary=" + boundary }, body, redirect: "error", signal: AbortSignal.timeout(120000) });
+  const response = await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id", { method: "POST", headers: { Authorization: "Bearer " + token.access_token, "Content-Type": "multipart/related; boundary=" + boundary }, body, redirect: "error", signal: requestSignal });
   if (!response.ok) { await response.body?.cancel(); throw Error("Google Drive achievement backup failed (" + response.status + ")"); }
   const result = await response.json() as { id?: string };
   if (!result.id) throw Error("Google Drive backup ID missing");
 }
 
-export async function uploadGoogleMedia(identity: string, name: string, bytes: Uint8Array, hash: string, signal: AbortSignal) {
-  const g = (await read()).google;
-  if (!g || await directCloudIdentity("google") !== identity || signal.aborted) throw Error("Cloud account changed or cancelled");
-  if (bytes.byteLength > 96 * 1024 ** 2 || !/^[a-f0-9]{64}$/.test(hash)) throw Error("Invalid media");
-  const token = await getGoogleAccessToken(g);
-  const auth = { Authorization: "Bearer " + token.access_token };
-  const q = "trashed = false and appProperties has { key='krystaMediaHash' and value='" + hash + "' }";
-  const lookup = await fetch("https://www.googleapis.com/drive/v3/files?" + new URLSearchParams({q, fields:"files(id)",pageSize:"1"}), {headers:auth,signal,redirect:"error"});
-  if (!lookup.ok) throw Error("Google media lookup failed");
-  if (((await lookup.json()) as {files?: {id:string}[]}).files?.length) return;
-  const boundary = "krysta_" + randomBytes(18).toString("hex");
-  const body = Buffer.concat([Buffer.from("--"+boundary+"\r\nContent-Type: application/json\r\n\r\n"+JSON.stringify({name,appProperties:{krystaMediaHash:hash,krystaKind:"media-v1"}})+"\r\n--"+boundary+"\r\nContent-Type: application/octet-stream\r\n\r\n"),bytes,Buffer.from("\r\n--"+boundary+"--\r\n")]);
-  if (signal.aborted || await directCloudIdentity("google") !== identity) throw Error("Cloud account changed or cancelled");
-  const response = await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id",{method:"POST",headers:{...auth,"Content-Type":"multipart/related; boundary="+boundary},body:new Uint8Array(body),signal,redirect:"error"});
-  if (!response.ok) throw Error("Google media upload failed ("+response.status+")");
-  if (!((await response.json()) as {id?:string}).id) throw Error("Missing media ID");
+export async function uploadGoogleMedia(identity: string, name: string, file: string, hash: string, signal: AbortSignal, game: GoogleGameFolder, category: "Nagrania" | "Zrzuty ekranu" | "Osiągnięcia" | "Grafiki i miniatury", artworkFolder?: ArtworkFolder) {
+  const g=(await read()).google;
+  if(!g || await directCloudIdentity("google")!==identity || signal.aborted)throw Error("Cloud account changed or cancelled");
+  if(!/^[a-f0-9]{64}$/.test(hash))throw Error("Invalid media hash");
+  const before=await fs.lstat(file);
+  if(!before.isFile()||before.isSymbolicLink()||!before.size||!Number.isSafeInteger(before.size))throw Error("Invalid media file");
+  const handle=await fs.open(file,"r");
+  try{
+    const st=await handle.stat();
+    if(st.size!==before.size||st.mtimeMs!==before.mtimeMs||st.ino!==before.ino)throw Error("Media changed");
+    const token=await getGoogleAccessToken(g);
+    const auth={Authorization:"Bearer "+token.access_token};
+    const parent=await googleMediaParent(auth,game,category,artworkFolder);
+    const q="trashed = false and '"+parent+"' in parents and appProperties has { key='krystaMediaHash' and value='"+hash+"' }";
+    const requestSignal=()=>AbortSignal.any([signal,AbortSignal.timeout(120000)]);
+    const lookup=await fetch("https://www.googleapis.com/drive/v3/files?"+new URLSearchParams({q,fields:"files(id,size,sha256Checksum)",pageSize:"100"}),{headers:auth,signal:requestSignal(),redirect:"error"});
+    if(!lookup.ok)throw Error("Google media lookup failed ("+lookup.status+")");
+    const matches=(await lookup.json()) as {files?:{id:string;size?:string;sha256Checksum?:string}[]};
+    if(matches.files?.some(f=>Number(f.size)===st.size&&f.sha256Checksum===hash))return;
+    const start=await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,size,sha256Checksum",{method:"POST",headers:{...auth,"Content-Type":"application/json; charset=UTF-8","X-Upload-Content-Type":"application/octet-stream","X-Upload-Content-Length":String(st.size)},body:JSON.stringify({name,parents:[parent],appProperties:{krystaMediaHash:hash,krystaKind:"media-v1"}}),signal:requestSignal(),redirect:"error"});
+    if(!start.ok)throw Error("Google media session failed ("+start.status+")");
+    const location=start.headers.get("location");
+    if(!location)throw Error("Missing Google upload session");
+    const url=new URL(location);
+    if(url.protocol!=="https:"||!["www.googleapis.com","googleapis.com"].includes(url.hostname)||url.username||url.password)throw Error("Invalid upload session host");
+    const chunkSize=8*1024*1024;
+    let offset=0;
+    let completed=false;
+    while(offset<st.size){
+      signal.throwIfAborted();
+      if(await directCloudIdentity("google")!==identity)throw Error("Cloud account changed");
+      const length=Math.min(chunkSize,st.size-offset);
+      const buffer=Buffer.allocUnsafe(length);
+      let read=0;
+      while(read<length){const part=await handle.read(buffer,read,length-read,offset+read);if(!part.bytesRead)throw Error("Media changed during upload");read+=part.bytesRead;}
+      const response=await fetch(url,{method:"PUT",headers:{...auth,"Content-Type":"application/octet-stream","Content-Length":String(length),"Content-Range":"bytes "+offset+"-"+(offset+length-1)+"/"+st.size},body:new Uint8Array(buffer),signal:requestSignal(),redirect:"manual"});
+      if(response.status===308){
+        const range=/^bytes=0-(\d+)$/.exec(response.headers.get("range")??"");
+        await response.body?.cancel();
+        const next=range?Number(range[1])+1:0;
+        if(next<=offset||next>offset+length||next>=st.size)throw Error("Invalid resumable upload acknowledgement");
+        offset=next;continue;
+      }
+      if(!response.ok)throw Error("Google media upload failed ("+response.status+")");
+      const result=await response.json() as {id?:string;size?:string;sha256Checksum?:string};
+      if(!result.id||Number(result.size)!==st.size||result.sha256Checksum!==hash)throw Error("KRYSTA_INTEGRITY: Google media checksum mismatch");
+      completed=true;offset=st.size;
+    }
+    const after=await handle.stat();
+    if(!completed||after.size!==st.size||after.mtimeMs!==st.mtimeMs)throw Error("Media changed during upload");
+  }finally{await handle.close();}
+}
+
+export type ArtworkFolder="Okładki"|"Banery"|"Ikony"|"Logotypy";
+async function googleMediaParent(auth:{Authorization:string},game:GoogleGameFolder,category:GoogleCategory,folder?:ArtworkFolder){
+  const parent=await googleGameCategory(auth,game,category);
+  return folder?ensureDriveFolder(auth,folder,parent):parent;
+}
+async function artworkAuth(identity:string,signal:AbortSignal){
+  signal.throwIfAborted();
+  const g=(await read()).google;
+  if(!g||await directCloudIdentity("google")!==identity)throw Error("Cloud account changed");
+  return {Authorization:"Bearer "+(await getGoogleAccessToken(g)).access_token};
+}
+async function findArtworkFolder(auth:{Authorization:string},parent:string,name:string,signal:AbortSignal,gameKey?:string){
+  const q="trashed = false and mimeType = '"+driveFolderType+"' and '"+driveEscape(parent)+"' in parents and "+(gameKey?"appProperties has { key='krystaGameKey' and value='"+gameKey+"' }":"name = '"+driveEscape(name)+"'");
+  const r=await fetch("https://www.googleapis.com/drive/v3/files?"+new URLSearchParams({q,fields:"files(id),nextPageToken",pageSize:"2"}),{headers:auth,signal:AbortSignal.any([signal,AbortSignal.timeout(30000)]),redirect:"error"});
+  if(!r.ok)throw Error("Google artwork folder lookup failed ("+r.status+")");
+  const data=await r.json() as {files?:{id:string}[];nextPageToken?:string};
+  if(!Array.isArray(data.files)||data.files.length>1||data.nextPageToken)throw Error("Ambiguous Google artwork folder");
+  return data.files[0]?.id??null;
+}
+export async function latestGoogleArtworkManifest(identity:string,game:GoogleGameFolder,signal:AbortSignal){
+  const auth=await artworkAuth(identity,signal);
+  const root=await findArtworkFolder(auth,"root","Zapisy Krysta",signal);
+  if(!root)return null;
+  const gameFolder=await findArtworkFolder(auth,root,game.title,signal,game.key);
+  if(!gameFolder)return null;
+  const parent=await findArtworkFolder(auth,gameFolder,"Grafiki i miniatury",signal);
+  if(!parent)return null;
+  const q="trashed = false and '"+driveEscape(parent)+"' in parents and name contains 'Krysta-artwork-manifest-'";
+  const response=await fetch("https://www.googleapis.com/drive/v3/files?"+new URLSearchParams({q,fields:"files(id,name,size,sha256Checksum)",orderBy:"createdTime desc",pageSize:"1"}),{headers:auth,signal:AbortSignal.any([signal,AbortSignal.timeout(30000)]),redirect:"error"});
+  if(!response.ok)throw Error("Google artwork lookup failed ("+response.status+")");
+  const file=((await response.json()) as {files?:{id:string;name:string;size:string;sha256Checksum:string}[]}).files?.[0];
+  if(!file)return null;
+  if(!/^Krysta-artwork-manifest-[a-f0-9-]+\.json$/.test(file.name)||Number(file.size)>256*1024||!file.sha256Checksum)throw Error("KRYSTA_INTEGRITY: Invalid artwork manifest");
+  const content=await fetch("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(file.id)+"?alt=media",{headers:auth,signal:AbortSignal.any([signal,AbortSignal.timeout(30000)]),redirect:"error"});
+  if(!content.ok||!content.body)throw Error("Artwork manifest unavailable");
+  const reader=content.body.getReader();const chunks:Uint8Array[]=[];let bytes=0;
+  try{for(;;){const part=await reader.read();if(part.done)break;bytes+=part.value.byteLength;if(bytes>256*1024)throw Error("Invalid artwork manifest");chunks.push(part.value);}}finally{await reader.cancel().catch(()=>{});}
+  const body=Buffer.concat(chunks);
+  if(body.length!==Number(file.size)||createHash("sha256").update(body).digest("hex")!==file.sha256Checksum)throw Error("KRYSTA_INTEGRITY: Artwork manifest checksum mismatch");
+  return {hash:file.sha256Checksum,data:JSON.parse(body.toString("utf8")) as unknown};
+}
+export async function downloadGoogleArtworkFile(identity:string,game:GoogleGameFolder,folder:ArtworkFolder,hash:string,destination:string,signal:AbortSignal){
+  if(!/^[a-f0-9]{64}$/.test(hash))throw Error("Invalid artwork hash");
+  const auth=await artworkAuth(identity,signal);
+  const parent=await googleMediaParent(auth,game,"Grafiki i miniatury",folder);
+  const q="trashed = false and '"+driveEscape(parent)+"' in parents and appProperties has { key='krystaMediaHash' and value='"+hash+"' }";
+  const lookup=await fetch("https://www.googleapis.com/drive/v3/files?"+new URLSearchParams({q,fields:"files(id,size,sha256Checksum)",pageSize:"100"}),{headers:auth,signal:AbortSignal.any([signal,AbortSignal.timeout(30000)]),redirect:"error"});
+  if(!lookup.ok)throw Error("Google artwork lookup failed ("+lookup.status+")");
+  const item=((await lookup.json()) as {files?:{id:string;size:string;sha256Checksum:string}[]}).files?.find(f=>f.sha256Checksum===hash);
+  if(!item)throw Error("KRYSTA_INTEGRITY: Artwork file missing");
+  const response=await fetch("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(item.id)+"?alt=media",{headers:auth,signal,redirect:"error"});
+  if(!response.ok||!response.body)throw Error("Artwork download failed");
+  const out=await fs.open(destination,"wx");const reader=response.body.getReader();const sha=createHash("sha256");let size=0;
+  try{for(;;){signal.throwIfAborted();const part=await reader.read();if(part.done)break;size+=part.value.length;if(size>Number(item.size))throw Error("Invalid artwork size");sha.update(part.value);await out.writeFile(part.value);}
+    if(size!==Number(item.size)||sha.digest("hex")!==hash)throw Error("KRYSTA_INTEGRITY: Artwork checksum mismatch");
+  }finally{await reader.cancel().catch(()=>{});await out.close();}
 }

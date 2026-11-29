@@ -13,7 +13,7 @@ const source = readFileSync(
   "utf8"
 ).match(/<script>([\s\S]*?)<\/script>/)[1];
 
-function fixture({ nvidia = "disabled", audio = false } = {}) {
+function fixture({ nvidia = "disabled", audio = false, hardwareOnly = false, codec = "auto" } = {}) {
   let clock = 0;
   let activeEncoders = 0;
   let previewCount = 0;
@@ -92,7 +92,7 @@ function fixture({ nvidia = "disabled", audio = false } = {}) {
   if (nvidia !== "disabled") {
     worker.krystaRecordingMuxer = {
       canEncodeVideo: async (codec, config) => {
-        assert.equal(codec, "avc");
+        assert.ok(["avc","hevc","av1"].includes(codec));
         assert.equal(config.hardwareAcceleration, "prefer-hardware");
         return nvidia !== "unsupported";
       },
@@ -153,6 +153,8 @@ function fixture({ nvidia = "disabled", audio = false } = {}) {
         audio,
         maxBytes: 1000,
         preferNvidia: nvidia !== "disabled",
+        hardwareOnly,
+        codec,
       }),
     save: () => worker.krystaSave(),
     manualStart: () => worker.krystaManualStart(),
@@ -301,6 +303,20 @@ test("unsupported hardware configuration goes straight to WebM", async () => {
   const finishing = f.manualFinish();
   f.acknowledgeStop();
   assert.equal((await finishing).format, "webm");
+});
+
+test("hardware-only recording refuses software fallback", async () => {
+  const f=fixture({nvidia:"unsupported",hardwareOnly:true});
+  await assert.rejects(f.start(0),/encoder unavailable/i);
+  assert.equal(f.activeEncoders(),0);
+});
+test("explicit AV1 hardware recording produces MP4", async () => {
+  const f=fixture({nvidia:"available",hardwareOnly:true,codec:"av1"});
+  await f.start(0);
+  await f.manualStart();
+  f.advanceClock(4000);
+  assert.equal((await f.manualFinish()).format,"mp4");
+  assert.equal(f.activeEncoders(),0);
 });
 
 function transpile(sourcePath) {
@@ -693,6 +709,15 @@ test("allows Electron 41 display capture but denies cameras, microphones and oth
   );
   await f.toggleManualRecording();
   assert.deepEqual(f.notices, ["started", "saved"]);
+});
+
+test("microphone permission is opt-in and only granted to the recorder frame", async (t) => {
+  const f=await serviceFixture(t,{microphone:true});
+  await f.toggleManualRecording();
+  assert.equal(await f.workerPermission("media",{isMainFrame:true,mediaTypes:["audio"]}),true);
+  assert.equal(await f.workerPermission("media",{isMainFrame:true,mediaTypes:["video"]}),false);
+  assert.equal(await f.otherWindowPermission("media",{isMainFrame:true,mediaTypes:["audio"]}),false);
+  await f.toggleManualRecording();
 });
 
 test("allows display-capture requests from newer Electron on the recorder main frame", async (t) => {

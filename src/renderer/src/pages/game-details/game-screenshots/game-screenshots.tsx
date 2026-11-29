@@ -144,6 +144,7 @@ function AchievementScreenshots({
 interface GameScreenshotsProps {
   libraryGame: ScreenshotsGame;
   catalogueGame: ScreenshotsGame;
+  privateOnly?: boolean;
 }
 
 interface GameScreenshotsBoxProps extends GameScreenshotsProps {
@@ -154,6 +155,7 @@ function GameScreenshotsBox({
   libraryGame,
   catalogueGame,
   showCommentCount,
+  privateOnly=false,
 }: Readonly<GameScreenshotsBoxProps>) {
   const { t } = useTranslation("screenshots");
   const [modalTab, setModalTab] = useState<GameScreenshotsTab | null>(null);
@@ -200,7 +202,7 @@ function GameScreenshotsBox({
     !mine.hasFailed &&
     !mine.isPartial &&
     topItems.length === 0;
-  const fallsBackToCommunity = hasNoScreenshotsOfMine && !isCommunityHidden;
+  const fallsBackToCommunity = !privateOnly && hasNoScreenshotsOfMine && !isCommunityHidden;
   const community = useGameScreenshotsCollection({
     shop: catalogueGame.shop,
     objectId: catalogueGame.objectId,
@@ -313,7 +315,7 @@ function GameScreenshotsBox({
       );
     }
 
-    if (topItems.length === 0 && isCommunityHidden) {
+    if (topItems.length === 0 && (isCommunityHidden || privateOnly)) {
       return (
         <>
           {renderEmptyState()}
@@ -370,14 +372,8 @@ function GameScreenshotsBox({
     );
   };
 
-  return (
-    <SidebarSection
-      title={
-        fallsBackToCommunity
-          ? t("community_screenshots_tab")
-          : t("my_screenshots")
-      }
-    >
+  const content = (
+    <>
       <div className="game-screenshots-box">
         {renderContent()}
         <AchievementScreenshots
@@ -400,29 +396,34 @@ function GameScreenshotsBox({
       <GameScreenshotsModal
         visible={modalTab !== null}
         showCommentCount={showCommentCount}
-        isCommunityHidden={isCommunityHidden}
+        isCommunityHidden={isCommunityHidden || privateOnly}
         libraryGame={libraryGame}
         catalogueGame={catalogueGame}
         writeBus={writeBus}
         initialTab={modalTab ?? "mine"}
         onClose={() => setModalTab(null)}
       />
-    </SidebarSection>
+    </>
+  );
+  return privateOnly ? <div className="krysta-private-screenshots">{content}</div> : (
+    <SidebarSection title={fallsBackToCommunity ? t("community_screenshots_tab") : t("my_screenshots")}>{content}</SidebarSection>
   );
 }
 
 export function GameScreenshots({
   libraryGame,
   catalogueGame,
+  privateOnly=false,
 }: Readonly<GameScreenshotsProps>) {
   const { isFeatureEnabled, Feature } = useFeature();
 
-  if (!isFeatureEnabled(Feature.Screenshots)) return null;
+  if (!privateOnly && !isFeatureEnabled(Feature.Screenshots)) return null;
 
   return (
     <GameScreenshotsBox
       libraryGame={libraryGame}
       catalogueGame={catalogueGame}
+      privateOnly={privateOnly}
       showCommentCount={isFeatureEnabled(Feature.ScreenshotComments)}
     />
   );

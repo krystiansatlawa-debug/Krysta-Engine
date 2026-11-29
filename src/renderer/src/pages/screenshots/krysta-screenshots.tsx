@@ -262,8 +262,8 @@ export default function KrystaScreenshots() {
       ) : filtered.length === 0 ? (
         <p>
           {pl
-            ? "Brak zapisanych zdjęć w tej kategorii. Pamiątki osiągnięć wymagają włączenia tej funkcji i mogą być dostępne tylko przy aktywnej subskrypcji."
-            : "No saved images in this category. Achievement souvenirs need to be enabled and may require an active subscription."}
+            ? "Brak zapisanych zdjęć w tej kategorii. Włącz automatyczne zdjęcia z osiągnięć w ustawieniach, aby zapisywać pamiątki."
+            : "No saved images in this category. Enable automatic achievement screenshots in settings to save souvenirs."}
         </p>
       ) : (
         <>

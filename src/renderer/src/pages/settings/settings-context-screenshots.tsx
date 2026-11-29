@@ -93,6 +93,9 @@ export function SettingsContextScreenshots() {
     resolveScreenshotPreferences(userPreferences)
   );
   const [screenshotsPath, setScreenshotsPath] = useState("");
+  const [souvenirPath,setSouvenirPath]=useState("");
+  const [folderError,setFolderError]=useState(false);
+  const [folderBusy,setFolderBusy]=useState(false);
   const [captureSection, setCaptureSection] = useState<
     "screenshots" | "recordings" | "library"
   >(() =>
@@ -193,6 +196,29 @@ export function SettingsContextScreenshots() {
     }
   };
 
+  useEffect(()=>{
+    let active=true;
+    void window.electron.getScreenshotsPath().then(value=>{if(active)setSouvenirPath(value);}).catch(error=>logger.error("Failed to read achievement screenshot folder",error));
+    return ()=>{active=false;};
+  },[userPreferences?.achievementScreenshotsPath]);
+  const manageSouvenirFolder=async(action:"choose"|"reset"|"open")=>{
+    setFolderBusy(true);
+    setFolderError(false);
+    try {
+      if(action==="choose"){
+        const result=await window.electron.showOpenDialog({defaultPath:souvenirPath||undefined,properties:["openDirectory"]});
+        if(result.canceled||!result.filePaths[0])return;
+        await updateUserPreferences({achievementScreenshotsPath:result.filePaths[0]});
+        setSouvenirPath(result.filePaths[0]);
+      }else if(action==="reset"){
+        await updateUserPreferences({achievementScreenshotsPath:undefined});
+        setSouvenirPath(await window.electron.getScreenshotsPath());
+      }else{
+        await window.electron.openFolder(souvenirPath || await window.electron.getScreenshotsPath());
+      }
+    }catch(error){setFolderError(true);logger.error("Failed to manage achievement screenshot folder",error);}
+    finally{setFolderBusy(false);}
+  };
   const hasCustomScreenshotsPath = Boolean(
     userPreferences?.screenshotsFolderPath
   );
@@ -232,6 +258,7 @@ export function SettingsContextScreenshots() {
         ))}
       </nav>
       {captureSection === "screenshots" && (
+        <>
         <div className="settings-context-panel__group">
           <h3>{t("screenshots_capture_group")}</h3>
 
@@ -305,6 +332,62 @@ export function SettingsContextScreenshots() {
             </div>
           </details>
         </div>
+          <div className="settings-context-panel__group">
+            <h3>{pl ? "Folder zwykłych zrzutów ekranu" : "Game screenshot folder"}</h3>
+
+            <div className="settings-screenshots__folder">
+              <TextField
+                label={t("screenshots_directory")}
+                value={screenshotsPath}
+                readOnly
+                disabled
+                rightContent={
+                  <>
+                    <Button
+                      theme="outline"
+                      onClick={handleChooseScreenshotsPath}
+                    >
+                      <FileDirectoryIcon size={14} />
+                      {t("change_screenshots_directory")}
+                    </Button>
+                    {hasCustomScreenshotsPath && (
+                      <Button
+                        className="settings-screenshots__icon-button"
+                        theme="outline"
+                        tooltip={t("reset_screenshots_directory")}
+                        aria-label={t("reset_screenshots_directory")}
+                        onClick={handleResetScreenshotsPath}
+                      >
+                        <HistoryIcon size={14} />
+                      </Button>
+                    )}
+                  </>
+                }
+              />
+
+              <Button
+                className="settings-screenshots__open-folder"
+                theme="outline"
+                onClick={handleOpenScreenshotsFolder}
+              >
+                <FileDirectoryIcon size={14} />
+                {t("open_screenshots_directory")}
+              </Button>
+            </div>
+          </div>
+          <div className="settings-context-panel__group">
+            <h3>{pl?"Folder zdjęć z osiągnięć i pamiątek":"Achievement screenshot and souvenir folder"}</h3>
+            <div className="settings-screenshots__folder">
+              <TextField label={t("screenshots_directory")} value={souvenirPath} readOnly disabled rightContent={<>
+                <Button theme="outline" disabled={folderBusy} onClick={()=>void manageSouvenirFolder("choose")}><FileDirectoryIcon size={14}/>{t("change_screenshots_directory")}</Button>
+                {userPreferences?.achievementScreenshotsPath && <Button className="settings-screenshots__icon-button" theme="outline" disabled={folderBusy} tooltip={t("reset_screenshots_directory")} aria-label={t("reset_screenshots_directory")} onClick={()=>void manageSouvenirFolder("reset")}><HistoryIcon size={14}/></Button>}
+              </>}/>
+              <Button className="settings-screenshots__open-folder" theme="outline" disabled={folderBusy} onClick={()=>void manageSouvenirFolder("open")}><FileDirectoryIcon size={14}/>{t("open_screenshots_directory")}</Button>
+              {folderError && <small role="alert">{pl?"Nie udało się wykonać operacji na folderze.":"Could not manage the folder."}</small>}
+            </div>
+            <small>{pl?"Zmiana folderu dotyczy nowych zdjęć i nie przenosi istniejących plików.":"Changing folders affects new captures and does not move existing files."}</small>
+          </div>
+        </>
       )}
 
       {captureSection === "recordings" && (
@@ -352,49 +435,7 @@ export function SettingsContextScreenshots() {
             />
           </div>
 
-          <div className="settings-context-panel__group">
-            <h3>{t("screenshots_folder_group")}</h3>
 
-            <div className="settings-screenshots__folder">
-              <TextField
-                label={t("screenshots_directory")}
-                value={screenshotsPath}
-                readOnly
-                disabled
-                rightContent={
-                  <>
-                    <Button
-                      theme="outline"
-                      onClick={handleChooseScreenshotsPath}
-                    >
-                      <FileDirectoryIcon size={14} />
-                      {t("change_screenshots_directory")}
-                    </Button>
-                    {hasCustomScreenshotsPath && (
-                      <Button
-                        className="settings-screenshots__icon-button"
-                        theme="outline"
-                        tooltip={t("reset_screenshots_directory")}
-                        aria-label={t("reset_screenshots_directory")}
-                        onClick={handleResetScreenshotsPath}
-                      >
-                        <HistoryIcon size={14} />
-                      </Button>
-                    )}
-                  </>
-                }
-              />
-
-              <Button
-                className="settings-screenshots__open-folder"
-                theme="outline"
-                onClick={handleOpenScreenshotsFolder}
-              >
-                <FileDirectoryIcon size={14} />
-                {t("open_screenshots_directory")}
-              </Button>
-            </div>
-          </div>
         </>
       )}
     </div>

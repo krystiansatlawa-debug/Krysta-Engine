@@ -4,6 +4,20 @@ import {
   pendingGroupedAchievementSouvenirsSublevel,
 } from "@main/level";
 import type { LocalSouvenirAsset, PendingAchievementSouvenir } from "@types";
+import { HydraApi } from "../hydra-api";
+
+export type PrivateAchievementCapture = {
+  clientId:string; ownerId:string|null; gameKey:string; screenshotPath:string;
+  capturedAt:number; achievementNames:string[];
+};
+const privateAchievementCaptures=db.sublevel<string,PrivateAchievementCapture>("krysta-private-achievement-captures-v1",{valueEncoding:"json"});
+export const PrivateAchievementCaptureStore={
+  put:(entry:PrivateAchievementCapture)=>privateAchievementCaptures.put(entry.clientId,entry),
+  async list(){
+    const ownerId=HydraApi.getAuthContext()?.userId??null;
+    return (await privateAchievementCaptures.values().all()).filter(entry=>entry.ownerId===ownerId);
+  }
+};
 
 export const PendingGroupedSouvenirStore = {
   get: (clientId: string) =>

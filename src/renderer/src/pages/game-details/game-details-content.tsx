@@ -6,15 +6,13 @@ import {
   useRef,
   useState,
 } from "react";
-import { PencilIcon } from "@primer/octicons-react";
+import { PencilIcon, DownloadIcon } from "@primer/octicons-react";
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router-dom";
 
 import { HeroPanel } from "./hero";
 import { KrystaGameUpdates } from "./krysta-game-updates";
-import { GameJournal } from "./game-journal";
-import { GameStoryProgress } from "./game-story-progress";
-import { getStoryAchievementMilestone } from "./story-achievement-milestones";
+import { KrystaGameMedia } from "./krysta-game-media";
 import { KrystaUbisoftAchievements } from "./krysta-ubisoft-achievements";
 import { KrystaRockstarAchievements } from "./krysta-rockstar-achievements";
 import { KrystaGameCloud } from "./krysta-game-cloud";
@@ -27,6 +25,7 @@ import { useReviewPrompt } from "./use-review-prompt";
 import { useUserReviewStatus } from "./use-user-review-status";
 import { GameLogo } from "./game-logo";
 import { CloudSaveWidget } from "./cloud-save-v2";
+import { KrystaCloudIndicator } from "./krysta-cloud-indicator";
 import { getCloudSaveVisibility } from "./cloud-save-visibility";
 import { SimilarGames } from "./similar-games/similar-games";
 
@@ -89,7 +88,6 @@ export function GameDetailsContent() {
   const {
     objectId,
     shopDetails,
-    achievements,
     game,
     presentation,
     catalogueGame,
@@ -161,21 +159,6 @@ export function GameDetailsContent() {
       return null;
     })
     .find((id) => ["gtav-legacy", "gtav-enhanced", "rdr2", "gtaiv", "maxpayne3", "lanoire"].includes(id ?? "")) ?? null;
-  const storyGame =
-    presentation?.members.find(
-      (member) =>
-        member.shop === presentation.catalogueGame.shop &&
-        member.objectId === presentation.catalogueGame.objectId
-    ) ??
-    presentation?.members[0] ??
-    game;
-  const journalGameKeys = useMemo(
-    () =>
-      (presentation?.members ?? (game ? [game] : []))
-        .map((member) => `${member.shop}:${member.objectId}`)
-        .sort(),
-    [presentation?.members, game]
-  );
   useEffect(() => {
     const openUpdates = () => setDetailTab("updates");
     window.addEventListener("krysta:open-game-updates", openUpdates);
@@ -531,7 +514,23 @@ export function GameDetailsContent() {
                   </button>
                 )}
 
-                {game && cloudSaveVisibility?.hero === "legacy" && (
+                {game && game.shop !== "custom" && (
+                  <button
+                    type="button"
+                    className="game-details__cloud-sync-button game-details__download-folder-button"
+                    title={t("settings_category_downloads")}
+                    aria-label={t("settings_category_downloads")}
+                    onClick={() => {
+                      setGameOptionsInitialCategory("downloads");
+                      setShowGameOptionsModal(true);
+                    }}
+                  >
+                    <DownloadIcon size={18} />
+                    <span>{t("settings_category_downloads")}</span>
+                  </button>
+                )}
+                {game && <KrystaCloudIndicator shop={game.shop} objectId={game.objectId} onOpen={()=>setDetailTab("cloud")} native={<> 
+                {cloudSaveVisibility?.hero === "legacy" && (
                   <button
                     type="button"
                     className="game-details__cloud-sync-button"
@@ -548,9 +547,10 @@ export function GameDetailsContent() {
                   </button>
                 )}
 
-                {game && objectId && cloudSaveVisibility?.hero === "v2" && (
+                {objectId && cloudSaveVisibility?.hero === "v2" && (
                   <CloudSaveWidget />
                 )}
+                </>} /> }
               </div>
             </div>
 
@@ -581,22 +581,7 @@ export function GameDetailsContent() {
               {document.documentElement.lang.startsWith("pl") ? pl : en}
             </button>
           ))}
-          {game && (
-            <button
-              type="button"
-              aria-pressed={detailTab === "journal"}
-              onClick={() => setDetailTab("journal")}
-            >
-              {t("journal_tab")}
-            </button>
-          )}
         </nav>
-        {detailTab === "journal" && game && (
-          <GameJournal
-            key={JSON.stringify(journalGameKeys)}
-            gameKeys={journalGameKeys}
-          />
-        )}
         {detailTab === "ubisoft-achievements" && ubisoftGame && (
           <KrystaUbisoftAchievements
             key={ubisoftGame.objectId}
@@ -638,18 +623,8 @@ export function GameDetailsContent() {
           style={detailTab !== "description" ? { display: "none" } : undefined}
         >
           <div className="game-details__description-content">
-            {detailTab === "description" && storyGame && (
-              <GameStoryProgress
-                key={`${storyGame.shop}:${storyGame.objectId}`}
-                shop={storyGame.shop}
-                objectId={storyGame.objectId}
-                milestone={getStoryAchievementMilestone(
-                  storyGame,
-                  achievements
-                )}
-              />
-            )}
             <DescriptionHeader />
+            {detailTab === "description" && game && !hasNSFWContentBlocked && <KrystaGameMedia key={`${game.shop}:${game.objectId}`} game={game} catalogueGame={catalogueGame} /> }
             {detailTab === "description" && !hasNSFWContentBlocked && (
               <GallerySlider key={`${shop}:${objectId}`} />
             )}

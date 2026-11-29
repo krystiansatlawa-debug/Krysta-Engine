@@ -22,7 +22,6 @@ import {
   setRecompilationGameRunning,
 } from "@main/services/game-running-state";
 import { HydraApi } from "@main/services/hydra-api";
-import { recordGameJournalSession } from "@main/services/game-journal";
 import { queueAutomaticStoryProgress } from "@main/services/automatic-story-progress";
 import { NativeAddon } from "@main/services/native-addon";
 import { createGame, trackGamePlaytime } from "@main/services/library-sync";
@@ -216,11 +215,6 @@ const endSession = (session: RecompilationSession) => {
   deleteEmulatorGameRunning(portKey);
   deleteRecompilationGameRunning(portKey);
   const endedTick = performance.now();
-  void recordGameJournalSession(
-    baseKeyOf(session.ref),
-    session.startedAt,
-    endedTick
-  );
   return Math.max(0, endedTick - session.startedAt);
 };
 

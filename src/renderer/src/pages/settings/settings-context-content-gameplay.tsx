@@ -2,17 +2,12 @@ import { useContext, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import {
-  Button,
   CheckboxField,
   ConfirmationModal,
   GuideLink,
-  HydraCloudBadge,
-  TextField,
 } from "@renderer/components";
 import { settingsContext } from "@renderer/context";
 import { useAppSelector, useFeature, useUserDetails } from "@renderer/hooks";
-import { useSubscription } from "@renderer/hooks/use-subscription";
-import { FileDirectoryIcon, HistoryIcon } from "@primer/octicons-react";
 import { useLocation } from "react-router-dom";
 import { isAchievementSouvenirsEnabled } from "@shared";
 import type { UserPreferences } from "@types";
@@ -46,10 +41,9 @@ const buildForm = (preferences: UserPreferences | null) => ({
 });
 
 export function SettingsContextContentGameplay() {
-  const { t } = useTranslation("settings");
+  const { t,i18n } = useTranslation("settings");
   const { updateUserPreferences } = useContext(settingsContext);
   const { hasActiveSubscription } = useUserDetails();
-  const { showHydraCloudModal } = useSubscription();
   const { hash } = useLocation();
   const { isFeatureEnabled, Feature } = useFeature();
   const isScreenshotsEnabled = isFeatureEnabled(Feature.Screenshots);
@@ -61,14 +55,6 @@ export function SettingsContextContentGameplay() {
   const [form, setForm] = useState(() => buildForm(userPreferences));
   const [showWaylandSouvenirsWarning, setShowWaylandSouvenirsWarning] =
     useState(false);
-  const [screenshotsPath, setScreenshotsPath] = useState("");
-  const canManageScreenshots =
-    hasActiveSubscription && form.enableAchievementSouvenirs;
-
-  useEffect(() => {
-    void window.electron.getScreenshotsPath().then(setScreenshotsPath);
-  }, []);
-
   useEffect(() => {
     if (!userPreferences) return;
 
@@ -110,42 +96,6 @@ export function SettingsContextContentGameplay() {
     setShowWaylandSouvenirsWarning(false);
     handleChange({ enableAchievementSouvenirs: true });
   };
-
-  const handleChooseScreenshotsPath = async () => {
-    if (!canManageScreenshots) return;
-
-    const { canceled, filePaths } = await window.electron.showOpenDialog({
-      defaultPath: screenshotsPath || undefined,
-      properties: ["openDirectory"],
-    });
-    const selectedPath = filePaths[0];
-
-    if (canceled || !selectedPath) return;
-
-    setScreenshotsPath(selectedPath);
-    await updateUserPreferences({
-      achievementScreenshotsPath: selectedPath,
-    });
-  };
-
-  const handleOpenScreenshotsPath = async () => {
-    if (!canManageScreenshots) return;
-
-    const currentPath =
-      screenshotsPath || (await window.electron.getScreenshotsPath());
-    await window.electron.openFolder(currentPath);
-  };
-
-  const handleResetScreenshotsPath = async () => {
-    if (!canManageScreenshots) return;
-
-    await updateUserPreferences({ achievementScreenshotsPath: undefined });
-    setScreenshotsPath(await window.electron.getScreenshotsPath());
-  };
-
-  const hasCustomScreenshotsPath = Boolean(
-    userPreferences?.achievementScreenshotsPath
-  );
 
   return (
     <div className="settings-context-panel">
@@ -232,73 +182,14 @@ export function SettingsContextContentGameplay() {
           }
         />
 
-        {hasActiveSubscription ? (
-          <CheckboxField
-            id="achievement-souvenirs"
-            label={t("enable_achievement_souvenirs")}
-            checked={form.enableAchievementSouvenirs}
-            onChange={handleAchievementSouvenirsChange}
-          />
-        ) : (
-          <button
-            type="button"
-            className="settings-context-content-gameplay__hydra-cloud-row"
-            onClick={() => showHydraCloudModal("achievements")}
-          >
-            <CheckboxField
-              id="achievement-souvenirs"
-              label={t("enable_achievement_souvenirs")}
-              checked={false}
-              disabled
-              readOnly
-            />
+        <CheckboxField
+          id="achievement-souvenirs"
+          label={t("enable_achievement_souvenirs")}
+          checked={form.enableAchievementSouvenirs}
+          onChange={handleAchievementSouvenirsChange}
+        />
+        <small>{i18n.language.startsWith("pl")?"Zdjęcia z osiągnięć są zapisywane lokalnie także bez Hydra Cloud. Kopia Google Drive zależy od ustawień Krysta Cloud.":"Achievement screenshots are saved locally without Hydra Cloud. Google Drive backup follows Krysta Cloud settings."}</small>
 
-            <HydraCloudBadge />
-          </button>
-        )}
-
-        <div className="settings-context-content-gameplay__screenshots-directory">
-          <TextField
-            label={t("screenshots_directory")}
-            value={screenshotsPath}
-            readOnly
-            disabled
-            rightContent={
-              <>
-                <Button
-                  theme="outline"
-                  disabled={!canManageScreenshots}
-                  onClick={handleChooseScreenshotsPath}
-                >
-                  <FileDirectoryIcon size={14} />
-                  {t("change_screenshots_directory")}
-                </Button>
-                {hasCustomScreenshotsPath && (
-                  <Button
-                    className="settings-context-content-gameplay__reset-screenshots-button"
-                    theme="outline"
-                    disabled={!canManageScreenshots}
-                    tooltip={t("reset_screenshots_directory")}
-                    aria-label={t("reset_screenshots_directory")}
-                    onClick={handleResetScreenshotsPath}
-                  >
-                    <HistoryIcon size={14} />
-                  </Button>
-                )}
-              </>
-            }
-          />
-
-          <Button
-            className="settings-context-content-gameplay__open-screenshots-button"
-            theme="outline"
-            disabled={!canManageScreenshots}
-            onClick={handleOpenScreenshotsPath}
-          >
-            <FileDirectoryIcon size={14} />
-            {t("open_screenshots_directory")}
-          </Button>
-        </div>
       </div>
 
       <div className="settings-context-panel__group">

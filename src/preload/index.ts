@@ -184,10 +184,13 @@ contextBridge.exposeInMainWorld("electron", {
     enabled: boolean;
     seconds: number;
     audio: boolean;
+    microphone?: boolean;
     preSeconds: number;
     quality: number;
     fps: number;
-    limitGb: number;
+    codec?: "auto" | "avc" | "hevc" | "av1";
+    hardwareOnly?: boolean;
+    limitGb?: number;
     hotkey: string;
     controllerCombo: ScreenshotGamepadButton[];
     folder?: string;
@@ -250,11 +253,17 @@ contextBridge.exposeInMainWorld("electron", {
     ipcRenderer.invoke("getWindowsGameBarControllerEnabled"),
   setWindowsGameBarControllerEnabled: (enabled: boolean) =>
     ipcRenderer.invoke("setWindowsGameBarControllerEnabled", enabled),
+  krystaCloudSelection: (shop?:string,id?:string):Promise<{global:Record<"backupSaves"|"backupAchievements"|"backupScreenshots"|"backupRecordings"|"backupSouvenirs"|"backupArtwork",boolean>;overrides:Partial<Record<"backupSaves"|"backupAchievements"|"backupScreenshots"|"backupRecordings"|"backupSouvenirs"|"backupArtwork",boolean>>;effective:Record<"backupSaves"|"backupAchievements"|"backupScreenshots"|"backupRecordings"|"backupSouvenirs"|"backupArtwork",boolean>}> => ipcRenderer.invoke("krysta:cloud-selection",shop,id),
+  krystaCloudGameSelection: (shop:string,id:string,kind:string,value:boolean|null):Promise<{global:Record<"backupSaves"|"backupAchievements"|"backupScreenshots"|"backupRecordings"|"backupSouvenirs"|"backupArtwork",boolean>;overrides:Partial<Record<"backupSaves"|"backupAchievements"|"backupScreenshots"|"backupRecordings"|"backupSouvenirs"|"backupArtwork",boolean>>;effective:Record<"backupSaves"|"backupAchievements"|"backupScreenshots"|"backupRecordings"|"backupSouvenirs"|"backupArtwork",boolean>}> => ipcRenderer.invoke("krysta:cloud-game-selection",shop,id,kind,value),
+  krystaArtworkStatus:(shop:string,id:string):Promise<"synced"|"restored"|"empty"|"conflict"|"error"|"disabled"|"waiting"|"unavailable">=>ipcRenderer.invoke("krysta:artwork-status",shop,id),
   krystaCloudMedia: (kind: string, enabled: boolean) => ipcRenderer.invoke("krysta:cloud-media", kind, enabled),
   krystaCloudAuto: (enabled: boolean) =>
     ipcRenderer.invoke("krysta:cloud-auto", enabled),
   krystaCloudSyncBeforeLaunch: (enabled: boolean) =>
     ipcRenderer.invoke("krysta:cloud-sync-before-launch", enabled),
+  krystaCloudIndicator: (shop:string,id:string): Promise<{provider:string;state:"native"|"unavailable"|"syncing"|"error"|"waiting"|"synced"|"disabled";at?:string;reason?:string}> => ipcRenderer.invoke("krysta:cloud-indicator",shop,id),
+  krystaGameMediaStatus: (shop:string,id:string):Promise<{screenshots:{state:"empty"|"disabled"|"unavailable"|"synced"|"error"|"syncing"|"waiting";total:number;synced:number};recordings:{state:"empty"|"disabled"|"unavailable"|"synced"|"error"|"syncing"|"waiting";total:number;synced:number};clips:{id:string;game:string;achievement:string;duration:number;createdAt:string;thumbnail?:string}[]}>=>ipcRenderer.invoke("krysta:game-media-status",shop,id),
+  krystaCloudWarningStatus: (shop: string,id: string): Promise<{provider:string;enabled:boolean;achievementVerified:boolean;issues:{category:string;reason:string;at:string}[]}> => ipcRenderer.invoke("krysta:cloud-warning-status",shop,id),
   krystaCloudAutoStatus: (shop: string, id: string) =>
     ipcRenderer.invoke("krysta:cloud-auto-status", shop, id),
   krystaCloudCompare: (shop: string, id: string) =>
@@ -1606,8 +1615,6 @@ contextBridge.exposeInMainWorld("electron", {
     ipcRenderer.on("on-games-running", listener);
     return () => ipcRenderer.removeListener("on-games-running", listener);
   },
-  getGameJournal: (gameKeys: string[], limit: number) =>
-    ipcRenderer.invoke("getGameJournal", gameKeys, limit),
   getGameStoryProgress: (shop: GameShop, objectId: string, readSave = true) =>
     ipcRenderer.invoke("getGameStoryProgress", shop, objectId, readSave),
   selectStorySaveFolder: (shop: GameShop, objectId: string, reset = false) =>
@@ -1622,12 +1629,6 @@ contextBridge.exposeInMainWorld("electron", {
     objectId: string,
     progress: GameStoryProgress
   ) => ipcRenderer.invoke("setGameStoryProgress", shop, objectId, progress),
-  onGameJournalChanged: (cb: (gameKey: string) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, gameKey: string) =>
-      cb(gameKey);
-    ipcRenderer.on("on-game-journal-changed", listener);
-    return () => ipcRenderer.removeListener("on-game-journal-changed", listener);
-  },
   onGameSessionSynced: (cb: () => void) => {
     const listener = (_event: Electron.IpcRendererEvent) => cb();
     ipcRenderer.on("on-game-session-synced", listener);
