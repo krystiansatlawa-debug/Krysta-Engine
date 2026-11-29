@@ -13,7 +13,7 @@ import { publishKrystaNotification } from "@main/services/notifications/krysta-n
 import { Ludusavi } from "@main/services/ludusavi";
 import { getCloudSavePathContext, getCloudSaveGameContext } from "@main/services/cloud-save/cloud-save-game-context";
 import { discoverEmulatorSaveFiles } from "@main/services/cloud-save/emulator-save-provider";
-import { isKrystaSaveCandidate, selectLudusaviSaveFiles } from "@main/services/cloud-save/krysta-save-discovery";
+import { isKrystaSaveCandidate, selectLudusaviSaveFiles, alternateSaveManifestTitles, selectAlternateGameSaveFiles } from "@main/services/cloud-save/krysta-save-discovery";
 import { NativeAddon } from "@main/services/native-addon";
 import { SystemPath } from "@main/services/system-path";
 import { getRecompilationSaveRules } from "@main/services/cloud-save/recompilation-cloud-save";
@@ -287,6 +287,19 @@ async function discover(shop: GameShop, id: string, signal?: AbortSignal) {
     return [...new Set([...exact, ...additional])];
   })().catch(error=>{signal?.throwIfAborted();console.warn("[Krysta Cloud] Save rule scan unavailable",error);return [];});
   if (native.length) return native;
+  // Shared emulator manifests must never be backed up wholesale under a game.
+  // Only trust a Steam app ID from a Steam library record.
+  if (process.platform === "win32" && shop === "steam" && /^\d+$/.test(id)) {
+    const alternateSignal = AbortSignal.timeout(90000);
+    const scanSignal = signal ? AbortSignal.any([signal, alternateSignal]) : alternateSignal;
+    const alternate = await Ludusavi.getAlternateSavePreview(shop, [...alternateSaveManifestTitles], scanSignal).catch(error => {
+      signal?.throwIfAborted();
+      console.warn("[Krysta Cloud] Alternate save preview failed", error instanceof Error ? error.message : String(error));
+      return null;
+    });
+    const files = await verify(selectAlternateGameSaveFiles(alternate, id), false);
+    if (files.length) return files;
+  }
   // Use the canonical manifest title first: the launcher title or ID may not
   // be the key understood by the standalone Ludusavi database.
   const identities = [...new Set([manifestKey, game.title, game.remoteId, id].filter((value): value is string => typeof value === "string" && value.length > 0))];
