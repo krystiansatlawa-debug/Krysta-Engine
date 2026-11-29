@@ -236,7 +236,7 @@ export function SettingsContextKrystaCloud() {
             )}
             <p>
               {pl
-                ? "Kopia jest tworzona 15 sekund po wykryciu zakończenia gry. Krysta przesyła kopię bezpośrednio przy połączonym koncie. Przywracanie wymaga zgodnych, wykrytych ścieżek zapisów."
+                ? "Kopie są tworzone automatycznie, gdy żadna gra nie działa. Google Drive sprawdza również zapisy zainstalowanych lub wcześniej uruchamianych gier przy pierwszej synchronizacji. Przywracanie wymaga zgodnych, wykrytych ścieżek zapisów."
                 : "Automatic backups run while no game is running. Google Drive also queues an initial check of installed or previously played games. Restoring requires matching detected save paths."}
             </p>
           </>
