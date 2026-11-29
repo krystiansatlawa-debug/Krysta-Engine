@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { LudusaviBackup, LudusaviScanChange } from "@types";
-import { isKrystaSaveCandidate, selectLudusaviSaveFiles, selectAlternateGameSaveFiles } from "./krysta-save-discovery.js";
+import { isKrystaSaveCandidate, selectLudusaviSaveFiles, selectAlternateGameSaveFiles, identifySaveFormat, compareSaveFormats } from "./krysta-save-discovery.js";
 
 const processed: LudusaviScanChange = { decision: "Processed", change: "New", bytes: 100 };
 const fixture = (games: LudusaviBackup["games"]): LudusaviBackup => ({
@@ -54,4 +54,16 @@ test("alternate manifests isolate exact Steam app IDs and ignore metadata", () =
     "C:/Users/User/AppData/Roaming/Goldberg SteamEmu Saves/123/remote/slot.dat"
   ]);
   assert.deepEqual(selectAlternateGameSaveFiles(data, ""), []);
+});
+
+test("save format recognition distinguishes known containers", () => {
+  assert.equal(identifySaveFormat(Buffer.from("GVAS")), "gvas");
+  assert.equal(identifySaveFormat(Buffer.from("SQLite format 3\0")), "sqlite");
+  assert.equal(identifySaveFormat(Buffer.from('{"progress":42}')), "json");
+  assert.equal(identifySaveFormat(Buffer.from('<?xml version="1.0"?>')), "xml");
+  assert.equal(identifySaveFormat(Uint8Array.from([0x1f,0x8b])), "gzip");
+  assert.equal(identifySaveFormat(Uint8Array.from([0x50,0x4b,3,4])), "zip");
+  assert.equal(compareSaveFormats(Buffer.from("GVAS"), Buffer.from('{"progress":42}')), "mismatch");
+  assert.equal(compareSaveFormats(Buffer.from('{"progress":42}'), Buffer.from('{"progress":1}')), "matching-container");
+  assert.equal(compareSaveFormats(Buffer.from("GVAS"), Uint8Array.from([1,2,3])), "unknown");
 });
