@@ -182,6 +182,22 @@ async function gameContext(shop: GameShop, id: string, preUpdateLocal = false) {
   const base = path.join(root, "Krysta Cloud", remoteKey);
   return { key, game, base, root, provider, identity, remoteKey };
 }
+// Expose existing histories without moving, deleting or overwriting snapshots.
+// Exact normalized titles only: remasters, sequels and editions remain distinct.
+const sharedSaveTitle = (title: string) => title.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
+async function relatedSaveContexts(shop: GameShop, id: string, preUpdateLocal = false) {
+  const primary = await gameContext(shop, id, preUpdateLocal);
+  const contexts = [primary];
+  const title = sharedSaveTitle(primary.game.title);
+  if (!title || shop === "launchbox") return contexts;
+  for await (const game of gamesSublevel.values()) {
+    if (game.isDeleted || game.shop === "launchbox" || sharedSaveTitle(game.title) !== title) continue;
+    if (game.shop === shop && game.objectId === id) continue;
+    if (contexts.length >= 16) break;
+    contexts.push(await gameContext(game.shop, game.objectId, preUpdateLocal));
+  }
+  return contexts;
+}
 async function safeDirectory(root: string, dir: string) {
   await fs.mkdir(dir, { recursive: true });
   const actual = await fs.realpath(dir);
@@ -438,38 +454,30 @@ async function localEntries(base: string, root: string): Promise<Entry[]> {
   return list;
 }
 ipcMain.handle("krysta:cloud-list", async (_e, shop: GameShop, id: string) => {
-  const local = await gameContext(shop, id, true),
-    list = await localEntries(local.base, local.root);
-  // Offline pre-update copies remain available even when a remote provider cannot authenticate.
+  const list: Entry[] = [];
+  const merge = (e: Entry) => {
+    const existing = list.find(item => item.id === e.id);
+    if (!existing) list.push(e);
+    else if (existing.location !== e.location) existing.location = "both";
+  };
+  for (const local of await relatedSaveContexts(shop, id, true))
+    for (const e of await localEntries(local.base, local.root)) merge(e);
   try {
-    const { base, root, provider, identity, remoteKey } = await gameContext(
-      shop,
-      id
-    );
-    for (const e of await localEntries(base, root))
-      if (!list.some((existing) => existing.id === e.id)) list.push(e);
-    if (provider) {
-      const remote = await listRemoteCloudSnapshots(
-        provider,
-        identity!,
-        remoteKey
-      );
-      for (const m of remote) {
-        const existing = list.find(e => e.id === m.id);
-        if (existing) existing.location = "both";
-        else list.push({
-            id: m.id,
-            createdAt: m.createdAt,
-            files: m.files.length,
-            ...historyMetadata(m as typeof m & {kind?: unknown; deviceId?: unknown}),
-            location:"cloud",
-          });
+    for (const { base, root, provider, identity, remoteKey } of await relatedSaveContexts(shop, id)) {
+      for (const e of await localEntries(base, root)) merge(e);
+      if (provider) {
+        const remote = await listRemoteCloudSnapshots(provider, identity!, remoteKey);
+        for (const m of remote) merge({
+          id: m.id, createdAt: m.createdAt, files: m.files.length,
+          ...historyMetadata(m as typeof m & {kind?: unknown; deviceId?: unknown}),
+          location: "cloud",
+        });
       }
     }
   } catch (e) {
     if (!list.length) throw e;
   }
-  return list.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || b.id.localeCompare(a.id));
+  return list.sort((a,b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || b.id.localeCompare(a.id));
 });
 ipcMain.handle("krysta:cloud-open-pre-update-folder", async () => {
   const folder = path.join(
@@ -779,17 +787,22 @@ async function restoreGame(shop: GameShop, id: string, version: unknown) {
     )
   )
     throw Error("Invalid backup version");
-  const local = await gameContext(shop, id, true);
-  const foundLocal = await fs
-    .lstat(path.join(local.base, version))
-    .then(() => true)
-    .catch((e) => {
-      if ((e as NodeJS.ErrnoException).code === "ENOENT") return false;
-      throw e;
-    });
-  const { key, base, root, provider, identity, remoteKey } = foundLocal
-    ? local
-    : await gameContext(shop, id);
+  const target = await gameContext(shop, id, true);
+  let source: Awaited<ReturnType<typeof gameContext>> | undefined;
+  for (const ctx of await relatedSaveContexts(shop, id, true)) {
+    if (await fs.lstat(path.join(ctx.base, version)).catch(() => null)) { source = ctx; break; }
+  }
+  if (!source) {
+    for (const ctx of await relatedSaveContexts(shop, id)) {
+      if (await fs.lstat(path.join(ctx.base, version)).catch(() => null)) { source = ctx; break; }
+      if (ctx.provider && (await listRemoteCloudSnapshots(ctx.provider, ctx.identity!, ctx.remoteKey)).some(m => m.id === version)) {
+        source = ctx; break;
+      }
+    }
+  }
+  if (!source) throw Error("Backup version not found");
+  const { base, root, provider, identity, remoteKey } = source;
+  const key = target.key;
   return locked(key, async () => {
     if (isTrackedGameKeyRunning(key))
       throw Error("Close the game before restoring");
