@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@renderer/components";
 
-type Entry = { id: string; createdAt: string; files: number; kind?: string; deviceId?: string; location?: "local" | "cloud" | "both" };
+type Entry = { id: string; createdAt: string; files: number; fileDetails?: { name: string; size?: number }[]; kind?: string; deviceId?: string; location?: "local" | "cloud" | "both" };
 function cloudDiagnostic(error:string):string {
   const rules: [RegExp,string][] = [
     [/KRYSTA_INTEGRITY|incomplete cloud save|backup file missing/i,"Kopia jest niekompletna lub uszkodzona. Wybierz wcześniejszą wersję w historii."],
@@ -321,6 +321,14 @@ export function KrystaGameCloud({
                     e.location === "local" ? (pl ? "Lokalnie" : "Local") : (pl ? "Nieznane źródło" : "Unknown source")}
                   {e.deviceId && (" · " + (pl ? "Urządzenie " : "Device ") + e.deviceId.slice(0,8))}
                 </p>
+                {e.fileDetails && e.fileDetails.length > 0 && (
+                  <details>
+                    <summary>{pl ? "Pliki w tej kopii" : "Files in this backup"}</summary>
+                    <ul>{e.fileDetails.map((file, index) => (
+                      <li key={index}>{file.name}{file.size !== undefined ? " · " + file.size.toLocaleString(i18n.language) + " B" : ""}</li>
+                    ))}</ul>
+                  </details>
+                )}
                 <Button
                   theme="outline"
                   disabled={busy}
