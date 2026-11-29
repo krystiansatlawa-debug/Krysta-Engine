@@ -131,7 +131,6 @@ export function Sidebar() {
     useState<keyof SteamAppDetails["pc_requirements"]>("minimum");
 
   const {
-    game,
     gameTitle,
     shopDetails,
     objectId,

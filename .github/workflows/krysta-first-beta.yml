@@ -28,6 +28,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install dependencies
         run: yarn --frozen-lockfile
+      - name: Type-check Krysta 1.0.38 Windows release
+        run: yarn typecheck
       - name: Run Windows release regressions
         run: >
           node --import ./scripts/register-ts-node.mjs --test
@@ -77,8 +79,6 @@ jobs:
           src/main/services/epic/sync-runtime.test.ts
           src/main/services/library-sync/epic-hydra-writes.test.ts
           src/main/services/cloud-save/cloud-save-game-context.test.ts
-      - name: Type-check Krysta 1.0.38 Windows release
-        run: yarn typecheck
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
