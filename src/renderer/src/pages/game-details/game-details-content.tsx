@@ -12,7 +12,6 @@ import { useSearchParams } from "react-router-dom";
 
 import { HeroPanel } from "./hero";
 import { KrystaGameUpdates } from "./krysta-game-updates";
-import { GameJournal } from "./game-journal";
 import { KrystaGameMedia } from "./krysta-game-media";
 import { KrystaUbisoftAchievements } from "./krysta-ubisoft-achievements";
 import { KrystaRockstarAchievements } from "./krysta-rockstar-achievements";
@@ -160,13 +159,6 @@ export function GameDetailsContent() {
       return null;
     })
     .find((id) => ["gtav-legacy", "gtav-enhanced", "rdr2", "gtaiv", "maxpayne3", "lanoire"].includes(id ?? "")) ?? null;
-  const journalGameKeys = useMemo(
-    () =>
-      (presentation?.members ?? (game ? [game] : []))
-        .map((member) => `${member.shop}:${member.objectId}`)
-        .sort(),
-    [presentation?.members, game]
-  );
   useEffect(() => {
     const openUpdates = () => setDetailTab("updates");
     window.addEventListener("krysta:open-game-updates", openUpdates);
@@ -574,22 +566,7 @@ export function GameDetailsContent() {
               {document.documentElement.lang.startsWith("pl") ? pl : en}
             </button>
           ))}
-          {game && (
-            <button
-              type="button"
-              aria-pressed={detailTab === "journal"}
-              onClick={() => setDetailTab("journal")}
-            >
-              {t("journal_tab")}
-            </button>
-          )}
         </nav>
-        {detailTab === "journal" && game && (
-          <GameJournal
-            key={JSON.stringify(journalGameKeys)}
-            gameKeys={journalGameKeys}
-          />
-        )}
         {detailTab === "ubisoft-achievements" && ubisoftGame && (
           <KrystaUbisoftAchievements
             key={ubisoftGame.objectId}

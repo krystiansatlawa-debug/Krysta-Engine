@@ -1614,8 +1614,6 @@ contextBridge.exposeInMainWorld("electron", {
     ipcRenderer.on("on-games-running", listener);
     return () => ipcRenderer.removeListener("on-games-running", listener);
   },
-  getGameJournal: (gameKeys: string[], limit: number) =>
-    ipcRenderer.invoke("getGameJournal", gameKeys, limit),
   getGameStoryProgress: (shop: GameShop, objectId: string, readSave = true) =>
     ipcRenderer.invoke("getGameStoryProgress", shop, objectId, readSave),
   selectStorySaveFolder: (shop: GameShop, objectId: string, reset = false) =>
@@ -1630,12 +1628,6 @@ contextBridge.exposeInMainWorld("electron", {
     objectId: string,
     progress: GameStoryProgress
   ) => ipcRenderer.invoke("setGameStoryProgress", shop, objectId, progress),
-  onGameJournalChanged: (cb: (gameKey: string) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, gameKey: string) =>
-      cb(gameKey);
-    ipcRenderer.on("on-game-journal-changed", listener);
-    return () => ipcRenderer.removeListener("on-game-journal-changed", listener);
-  },
   onGameSessionSynced: (cb: () => void) => {
     const listener = (_event: Electron.IpcRendererEvent) => cb();
     ipcRenderer.on("on-game-session-synced", listener);
