@@ -372,14 +372,8 @@ function GameScreenshotsBox({
     );
   };
 
-  return (
-    <SidebarSection
-      title={
-        fallsBackToCommunity
-          ? t("community_screenshots_tab")
-          : t("my_screenshots")
-      }
-    >
+  const content = (
+    <>
       <div className="game-screenshots-box">
         {renderContent()}
         <AchievementScreenshots
@@ -409,7 +403,10 @@ function GameScreenshotsBox({
         initialTab={modalTab ?? "mine"}
         onClose={() => setModalTab(null)}
       />
-    </SidebarSection>
+    </>
+  );
+  return privateOnly ? <div className="krysta-private-screenshots">{content}</div> : (
+    <SidebarSection title={fallsBackToCommunity ? t("community_screenshots_tab") : t("my_screenshots")}>{content}</SidebarSection>
   );
 }
 
