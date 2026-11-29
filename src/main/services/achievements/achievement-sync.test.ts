@@ -120,6 +120,8 @@ async function fixture(
     export const recordAchievementClip = async () => {};
     export const PendingAchievementSouvenirStore = {get: async () => ({}), clearSynced: async () => {}};
     export const PendingGroupedSouvenirStore = {};
+    export const PrivateAchievementCaptureStore = {put: async () => { throw Error("Unexpected private screenshot in disabled capture fixture"); }};
+    export const net = {isOnline: () => true};
     export const groupedSouvenirWorker = {trigger: async () => {}};
     export const launchedGamePids = new Map();
     export const Wine = {};

@@ -54,6 +54,7 @@ function createRefresh(options: {
     },
     "@shared": { composeAssetsWithArtwork },
     "./window-manager": { WindowManager: { sendToAppWindows: () => {} } },
+    "./game-boost-background-sync": { waitForGameBoostBackgroundSync: async () => {} },
     "./hydra-api": {
       HydraApi: {
         getAuthContext: () => ({ generation: 1 }),

@@ -54,7 +54,13 @@ describe("SteamGridDB disk cache", () => {
     );
   });
 
-  it("replaces existing cache headers with a one-week TTL", () => {
+  it("adds the default cache lifetime only if the server has no cache policy", () => {
+    assert.deepEqual(addSteamGridDbCacheControl({"Content-Type":["image/webp"]}), {
+      "Content-Type":["image/webp"],
+      "Cache-Control":[STEAM_GRID_DB_CACHE_CONTROL],
+    });
+  });
+  it("preserves the server cache policy, including no-cache", () => {
     assert.deepEqual(
       addSteamGridDbCacheControl({
         "Content-Type": ["image/webp"],
@@ -62,7 +68,7 @@ describe("SteamGridDB disk cache", () => {
       }),
       {
         "Content-Type": ["image/webp"],
-        "Cache-Control": [STEAM_GRID_DB_CACHE_CONTROL],
+        "cache-control": ["no-cache"],
       }
     );
   });

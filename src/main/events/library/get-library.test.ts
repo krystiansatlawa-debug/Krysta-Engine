@@ -83,6 +83,9 @@ function fixture(
       gamesSublevel: {
         iterator: () => ({
           all: async () => options.records ?? [[key, { ...game }]],
+          async *[Symbol.asyncIterator]() {
+            yield* options.records ?? [[key, { ...game }]];
+          },
         }),
         get: async (gameKey: string) =>
           (options.records ?? [[key, game]]).find(([k]) => k === gameKey)?.[1],
@@ -98,7 +101,7 @@ function fixture(
         getMany: async (gameKeys: string[]) =>
           gameKeys.map((gameKey) => assets.get(gameKey) ?? null),
       },
-      gamesShopCacheSublevel: { iterator: () => ({ all: async () => [] }) },
+      gamesShopCacheSublevel: { iterator: () => ({ all: async () => [], async *[Symbol.asyncIterator]() {} }) },
     },
     "@shared": {
       composeAssetsWithArtwork: (

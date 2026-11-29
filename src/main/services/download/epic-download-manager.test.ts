@@ -182,6 +182,7 @@ function fixture() {
         },
       },
     },
+    "../krysta-download-security": { scanCompletedDownload: async () => {} },
     "./disk-space": {
       DISK_SPACE_CHECK_INTERVAL_MS: 10000,
       getDownloadDiskSpace: async () => ({

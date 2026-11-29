@@ -31,6 +31,14 @@ jobs:
       - name: Run Windows release regressions
         run: >
           node --import ./scripts/register-ts-node.mjs --test
+          src/main/events/library/get-library.test.ts
+          src/main/services/achievements/achievement-sync.test.ts
+          src/main/services/download/epic-download-manager.test.ts
+          src/main/services/epic-library-artwork.test.ts
+          src/main/services/steam-grid-db-cache.test.ts
+      - name: Run remaining Windows release regressions
+        run: >
+          node --import ./scripts/register-ts-node.mjs --test
           src/renderer/src/helpers/response-cache.test.ts
           src/main/services/krysta-settings-recovery.test.ts
           src/main/services/achievements/ubisoft-recording-baseline.test.ts
