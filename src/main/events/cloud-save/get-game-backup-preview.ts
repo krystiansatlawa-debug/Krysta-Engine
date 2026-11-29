@@ -10,10 +10,14 @@ const getGameBackupPreview = async (
 ) => {
   const game = await gamesSublevel.get(levelKeys.game(shop, objectId));
 
+  const signal = AbortSignal.timeout(90000);
+  const title = game?.title || objectId;
+  const canonical = await Ludusavi.findTitle(shop, title, objectId, signal).catch(() => null);
   return Ludusavi.getBackupPreview(
     shop,
-    objectId,
-    Wine.getEffectivePrefixPath(game?.winePrefixPath, objectId)
+    canonical || title,
+    Wine.getEffectivePrefixPath(game?.winePrefixPath, objectId),
+    signal
   );
 };
 
