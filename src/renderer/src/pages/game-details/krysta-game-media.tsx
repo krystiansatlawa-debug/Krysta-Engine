@@ -81,27 +81,38 @@ export function KrystaGameMedia({game}:{game:ScreenshotsGame;catalogueGame:Scree
     : {kind:"uploaded",time:item.screenshot.capturedAt,screenshot:item.screenshot}),[mine.items]);
   const tiles = useMemo<Tile[]>(()=>{
     const paths=new Set<string>();
+    const ids=new Set<string>();
+    const clientIds=new Set(mine.localScreenshots.map(shot=>shot.clientId));
+    const pathKey=(value:string)=>value.replace(/\\/g,"/").replace(/\/+/g,"/").toLowerCase();
     const publishedIds=new Set(entries.flatMap(entry=>entry.kind==="uploaded"?[entry.screenshot.id]:[]));
     for(const screenshot of mine.localScreenshots) {
-      if(screenshot.screenshotId&&publishedIds.has(screenshot.screenshotId))paths.add(screenshot.path.toLowerCase());
+      if(screenshot.screenshotId&&publishedIds.has(screenshot.screenshotId))paths.add(pathKey(screenshot.path));
     }
     const result:Tile[]=[];
     for(const entry of entries){
+      const id=getMyScreenshotsEntryKey(entry);
+      if(ids.has(id))continue;
+      ids.add(id);
       if(entry.kind==="local"){
-        const path=entry.screenshot.path.toLowerCase();
+        const path=pathKey(entry.screenshot.path);
         if(paths.has(path))continue;
         paths.add(path);
       }
       result.push({kind:"screenshot",id:getMyScreenshotsEntryKey(entry),time:entry.time,entry});
     }
     for(const item of souvenirs){
-      const path=item.path.toLowerCase();
-      if(paths.has(path))continue;
+      const path=pathKey(item.path);
+      const clientId=item.id.replace(/^(?:private|pending):/,"");
+      if(paths.has(path)||clientIds.has(clientId)||ids.has("achievement:"+item.id))continue;
+      ids.add("achievement:"+item.id);
       paths.add(path);
       result.push({kind:"achievement",id:"achievement:"+item.id,time:item.capturedAt,item});
     }
     for(const clip of data?.clips??[]){
-      result.push({kind:"recording",id:"recording:"+clip.id,time:Date.parse(clip.createdAt)||0,clip});
+      const id="recording:"+clip.id;
+      if(ids.has(id))continue;
+      ids.add(id);
+      result.push({kind:"recording",id,time:Date.parse(clip.createdAt)||0,clip});
     }
     return result.sort((a,b)=>b.time-a.time||a.id.localeCompare(b.id));
   },[entries,mine.localScreenshots,souvenirs,data]);
@@ -121,8 +132,8 @@ export function KrystaGameMedia({game}:{game:ScreenshotsGame;catalogueGame:Scree
       {hasRecordings&&<span><Film size={16}/><MediaStatus data={data?.recordings} pl={pl}/></span>}
     </div>
     {(error||mine.hasFailed||mine.isPartial)&&<small role="alert">{pl?"Nie udało się wczytać części multimediów.":"Some media could not be loaded."}</small>}
-    <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(150px,1fr))",gap:12}}>
-      {tiles.slice(0,limit).map(tile=><div key={tile.id} style={{minWidth:0,display:"flex",flexDirection:"column",gap:5}}>
+    <div className="krysta-game-media__compact-grid">
+      {tiles.slice(0,limit).map(tile=><div key={tile.id} className="krysta-game-media__tile">
         {tile.kind==="recording"?<button type="button" className="game-screenshots-box__thumbnail" title={pl?"Odtwórz nagranie":"Play recording"} aria-label={pl?"Odtwórz nagranie":"Play recording"} onClick={()=>void window.electron.krystaRecordingOpen(tile.clip.id).catch(()=>setError(true))}>
           {tile.clip.thumbnail?<img className="game-screenshots-box__thumbnail-image" src={tile.clip.thumbnail} loading="lazy" alt=""/>:<span className="game-screenshots-box__thumbnail-placeholder"><Film size={32}/></span>}
         </button>:tile.kind==="achievement"?<button type="button" className="game-screenshots-box__thumbnail" onClick={()=>setSelected(tile.id)}><img className="game-screenshots-box__thumbnail-image" src={toLocalScreenshotUrl(tile.item.path)} loading="lazy" alt={tile.item.achievementNames.join(", ")||tile.item.gameTitle}/></button>:tile.entry.kind==="local"?<LocalScreenshotTile
