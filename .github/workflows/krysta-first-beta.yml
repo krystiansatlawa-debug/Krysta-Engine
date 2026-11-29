@@ -79,6 +79,7 @@ jobs:
           src/main/services/epic/sync-runtime.test.ts
           src/main/services/library-sync/epic-hydra-writes.test.ts
           src/main/services/cloud-save/cloud-save-game-context.test.ts
+          src/main/services/cloud-save/krysta-save-discovery.test.ts
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
