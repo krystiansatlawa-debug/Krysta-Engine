@@ -253,6 +253,7 @@ contextBridge.exposeInMainWorld("electron", {
     ipcRenderer.invoke("getWindowsGameBarControllerEnabled"),
   setWindowsGameBarControllerEnabled: (enabled: boolean) =>
     ipcRenderer.invoke("setWindowsGameBarControllerEnabled", enabled),
+  krystaEfxlveInstalledGames: ():Promise<{store:"ea"|"ubisoft"|"battlenet";id:string;name:string;installPath:string}[]> => ipcRenderer.invoke("krysta:efxlve-installed-games"),
   krystaSaveFolderStatus: (shop:string,id:string):Promise<{folder:string|null}> => ipcRenderer.invoke("krysta:save-folder-status",shop,id),
   krystaSaveFolderScan: (shop:string,id:string):Promise<{folder:string|null;count:number;files:string[]}> => ipcRenderer.invoke("krysta:save-folder-scan",shop,id),
   krystaSaveFolderChange: (shop:string,id:string,action:"choose"|"reset"):Promise<{folder:string|null}> => ipcRenderer.invoke("krysta:save-folder-change",shop,id,action),
