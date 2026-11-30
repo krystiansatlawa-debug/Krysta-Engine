@@ -344,9 +344,10 @@ async function discover(shop: GameShop, id: string, signal?: AbortSignal) {
   // Use the canonical manifest title first: the launcher title or ID may not
   // be the key understood by the standalone Ludusavi database.
   const identities = [...new Set([manifestKey, game.title, game.remoteId, id].filter((value): value is string => typeof value === "string" && value.length > 0))];
-  const deadline = AbortSignal.timeout(90000);
-  const previewSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
-  const resolvedTitle = await Ludusavi.findTitle(shop, game.title, id, previewSignal).catch(error => {
+  // Give title resolution its own budget; a failed lookup must not consume the preview budget.
+  const lookupDeadline = AbortSignal.timeout(30000);
+  const lookupSignal = signal ? AbortSignal.any([signal, lookupDeadline]) : lookupDeadline;
+  const resolvedTitle = await Ludusavi.findTitle(shop, game.title, id, lookupSignal).catch(error => {
     signal?.throwIfAborted();
     console.warn("[Krysta Cloud] Ludusavi title lookup failed", error instanceof Error ? error.message : String(error));
     return null;
@@ -354,10 +355,13 @@ async function discover(shop: GameShop, id: string, signal?: AbortSignal) {
   if (resolvedTitle && !identities.includes(resolvedTitle)) identities.unshift(resolvedTitle);
   for (const identity of identities) {
     signal?.throwIfAborted();
-    if (deadline.aborted) break;
+    const deadline = AbortSignal.timeout(90000);
+    const previewSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
     const data = await Ludusavi.getBackupPreview(shop,identity,context.pathContext.winePrefixPath,previewSignal)
       .catch(error=>{signal?.throwIfAborted();console.warn("[Krysta Cloud] Ludusavi preview failed", error instanceof Error ? error.message : String(error));return null;});
-    const files = await verify(selectLudusaviSaveFiles(data,identities),false);
+    // A verified game-specific manifest is stronger evidence than a filename suffix.
+    const selected = selectLudusaviSaveFiles(data, identities);
+    const files = await verify(selected, true);
     if (files.length) return files;
   }
   // Shared emulator manifests must never be backed up wholesale under a game.
