@@ -13,7 +13,7 @@ import { publishKrystaNotification } from "@main/services/notifications/krysta-n
 import { Ludusavi } from "@main/services/ludusavi";
 import { getCloudSavePathContext, getCloudSaveGameContext } from "@main/services/cloud-save/cloud-save-game-context";
 import { discoverEmulatorSaveFiles } from "@main/services/cloud-save/emulator-save-provider";
-import { isKrystaSaveCandidate, selectLudusaviSaveFiles, alternateSaveManifestTitles, selectAlternateGameSaveFiles, mapRelocatedSaveFiles, compareSaveFormats } from "@main/services/cloud-save/krysta-save-discovery";
+import { isKrystaSaveCandidate, selectLudusaviSaveFiles, mapRelocatedSaveFiles, compareSaveFormats } from "@main/services/cloud-save/krysta-save-discovery";
 import { NativeAddon } from "@main/services/native-addon";
 import { SystemPath } from "@main/services/system-path";
 import { getRecompilationSaveRules } from "@main/services/cloud-save/recompilation-cloud-save";
@@ -258,35 +258,6 @@ async function scanCustomSaveFolder(folder:string,signal?:AbortSignal) {
   await walk(root,0);
   return files.sort();
 }
-// Bounded fallback: inspect game-named directories only, not whole user profiles.
-async function discoverWindowsProfileSaves(title: string, signal?: AbortSignal): Promise<string[]> {
-  if (process.platform !== "win32") return [];
-  const nameKey = (s: string) => s.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
-  const target = nameKey(title);
-  if (target.length < 3) return [];
-  const home = app.getPath("home");
-  const roots = [...new Set([app.getPath("appData"), process.env.LOCALAPPDATA, path.join(home,"AppData","LocalLow"), app.getPath("documents"), path.join(home,"Saved Games"), process.env.PUBLIC ? path.join(process.env.PUBLIC,"Documents") : undefined, process.env.ProgramData].filter((p):p is string=>!!p))];
-  const output: string[] = [];
-  let visited = 0;
-  const deadline = Date.now()+12000;
-  const walk = async (dir:string, depth:number, matched:boolean):Promise<void> => {
-    signal?.throwIfAborted();
-    if (Date.now()>deadline || visited>=12000 || output.length>=500 || depth> (matched?7:3)) return;
-    if (comparablePath(await fs.realpath(dir).catch(()=> ""))!==comparablePath(dir)) return;
-    for (const entry of await fs.readdir(dir,{withFileTypes:true}).catch(()=>[])) {
-      signal?.throwIfAborted();
-      if (++visited>=12000 || Date.now()>deadline || output.length>=500) return;
-      if (entry.isSymbolicLink()) continue;
-      const full=path.join(dir,entry.name);
-      if (entry.isDirectory()) {
-        if (!isKrystaSaveCandidate(path.join(full,"slot.sav"),true)) continue;
-        await walk(full,depth+1,matched||nameKey(entry.name)===target);
-      } else if (matched && entry.isFile() && isKrystaSaveCandidate(full,false)) output.push(full);
-    }
-  };
-  for (const root of roots) await walk(root,0,false);
-  return output;
-}
 async function discover(shop: GameShop, id: string, signal?: AbortSignal) {
   signal?.throwIfAborted();
   const context = await getCloudSavePathContext(id, shop);
@@ -303,8 +274,7 @@ async function discover(shop: GameShop, id: string, signal?: AbortSignal) {
       if (!path.isAbsolute(p) || !isKrystaSaveCandidate(p, precise)) continue;
       const info = await fs.lstat(p).catch(() => null);
       if (!info?.isFile() || info.isSymbolicLink()) continue;
-      const actual = await fs.realpath(p).catch(() => null);
-      if (!actual) continue;
+      const actual = await fs.realpath(p);
       // Reject paths redirected through a symlink/junction to another location.
       if (comparablePath(actual) !== comparablePath(p)) continue;
       files.set(comparablePath(actual), actual);
@@ -316,106 +286,27 @@ async function discover(shop: GameShop, id: string, signal?: AbortSignal) {
     const { discovery } = await discoverEmulatorSaveFiles(game,environment.environmentId);
     return verify(discovery.files.filter(file=>file.confidence==="exact").map(file=>file.absolutePath),true);
   }
-  // Ubisoft documents game-specific numeric save folders for Black Flag Resynced.
-  // Never confuse the remake with the original Black Flag or merge multiple accounts.
-  const titleKey = game.title.normalize("NFKC").toLowerCase().replace(/[^a-z0-9]/g, "");
-  const isBlackFlagResynced = titleKey === "assassinscreedblackflagresynced" ||
-    titleKey === "assassinscreedivblackflagresynced" ||
-    (shop === "steam" && id === "3751950");
-  if (process.platform === "win32" && isBlackFlagResynced) {
-    const roots = [...new Set([process.env["ProgramFiles(x86)"], process.env.ProgramFiles]
-      .filter((p): p is string => !!p)
-      .map(p => path.join(p, "Ubisoft", "Ubisoft Game Launcher", "savegames")))];
-    const gameFolderId = shop === "steam" ? "66088" : "65043";
-    const candidates = new Map<string, string[]>();
-    const scanKnownFolder = async (folder: string) => {
-      signal?.throwIfAborted();
-      try {
-        return await verify(await scanCustomSaveFolder(folder, signal), true);
-      } catch (error) {
-        signal?.throwIfAborted();
-        console.warn("[Krysta Cloud] Known save folder unavailable", folder, error);
-        return [];
-      }
-    };
-    for (const root of roots) {
-      for (const account of await fs.readdir(root, { withFileTypes: true }).catch(() => [])) {
-        signal?.throwIfAborted();
-        if (!account.isDirectory() || account.isSymbolicLink()) continue;
-        const folder = path.join(root, account.name, gameFolderId);
-        const files = await scanKnownFolder(folder);
-        if (files.length) candidates.set(comparablePath(folder), files);
-      }
-    }
-    if (candidates.size === 1) return [...candidates.values()][0];
-    if (candidates.size > 1) throw Error("Multiple Ubisoft save accounts detected; select the correct save folder");
-    if (process.env.LOCALAPPDATA) {
-      const files = await scanKnownFolder(path.join(process.env.LOCALAPPDATA, "Ubisoft", "Assassin's Creed Black Flag Resynced", "save"));
-      if (files.length) return files;
-    }
-  }
-  let manifestKey: string | undefined;
   const native = await (async () => {
-    const result = await NativeAddon.getSaveRulesForGame({
+    const { rules } = await NativeAddon.getSaveRulesForGame({
       shop, objectId: id, title: game.title, remoteId: game.remoteId ?? undefined,
       userDataPath: SystemPath.getPath("userData"),
       recompilationRules: getRecompilationSaveRules(context.pathContext, game.executablePath)
     });
-    manifestKey = result.manifestKey ?? undefined;
-    const scan = async (rules: typeof result.rules, precise: boolean) => {
-      if (!rules.length) return [];
-      signal?.throwIfAborted();
-      try {
-        return await verify(await NativeAddon.scanLocalSaveRuleFiles(context.pathContext, rules), precise);
-      } catch (error) {
-        signal?.throwIfAborted();
-        console.warn("[Krysta Cloud] Manifest scan unavailable", error);
-        return [];
-      }
-    };
-    // Preserve precise results if the secondary scan fails.
-    const exact = await scan(result.rules.filter(({ tags }) => tags.includes("save")), true);
-    const additional = await scan(result.rules.filter(({ tags }) => !tags.includes("save") && !tags.includes("config")), false);
-    return [...new Set([...exact, ...additional])];
+    signal?.throwIfAborted();
+    return NativeAddon.scanLocalSaveRuleFiles(context.pathContext, rules.filter(({ tags }) => tags.includes("save")));
   })().catch(error=>{signal?.throwIfAborted();console.warn("[Krysta Cloud] Save rule scan unavailable",error);return [];});
-  if (native.length) return native;
-  // Use the canonical manifest title first: the launcher title or ID may not
-  // be the key understood by the standalone Ludusavi database.
-  const identities = [...new Set([manifestKey, game.title, game.remoteId, id].filter((value): value is string => typeof value === "string" && value.length > 0))];
-  // Give title resolution its own budget; a failed lookup must not consume the preview budget.
-  const lookupDeadline = AbortSignal.timeout(30000);
-  const lookupSignal = signal ? AbortSignal.any([signal, lookupDeadline]) : lookupDeadline;
-  const resolvedTitle = await Ludusavi.findTitle(shop, game.title, id, lookupSignal).catch(error => {
+  const preciseFiles = await verify(native,true);
+  if (preciseFiles.length) return preciseFiles;
+  // Only fall back to a manifest result matching the actual game ID or exact
+  // title. Never assume that an unrelated single returned entry belongs to it.
+  for (const identity of new Set([id,game.title].filter(Boolean))) {
     signal?.throwIfAborted();
-    console.warn("[Krysta Cloud] Ludusavi title lookup failed", error instanceof Error ? error.message : String(error));
-    return null;
-  });
-  if (resolvedTitle && !identities.includes(resolvedTitle)) identities.unshift(resolvedTitle);
-  for (const identity of identities) {
-    signal?.throwIfAborted();
-    const deadline = AbortSignal.timeout(90000);
-    const previewSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
-    const data = await Ludusavi.getBackupPreview(shop,identity,context.pathContext.winePrefixPath,previewSignal)
-      .catch(error=>{signal?.throwIfAborted();console.warn("[Krysta Cloud] Ludusavi preview failed", error instanceof Error ? error.message : String(error));return null;});
-    // A verified game-specific manifest is stronger evidence than a filename suffix.
-    const selected = selectLudusaviSaveFiles(data, identities);
-    const files = await verify(selected, true);
+    const data = await Ludusavi.getBackupPreview(shop,identity,context.pathContext.winePrefixPath,signal)
+      .catch(()=>{signal?.throwIfAborted();return null;});
+    const files = await verify(selectLudusaviSaveFiles(data,[identity]),false);
     if (files.length) return files;
   }
-  // Shared emulator manifests must never be backed up wholesale under a game.
-  // Only trust a Steam app ID from a Steam library record.
-  if (process.platform === "win32" && shop === "steam" && /^\d+$/.test(id)) {
-    const alternateSignal = AbortSignal.timeout(90000);
-    const scanSignal = signal ? AbortSignal.any([signal, alternateSignal]) : alternateSignal;
-    const alternate = await Ludusavi.getAlternateSavePreview(shop, [...alternateSaveManifestTitles], scanSignal).catch(error => {
-      signal?.throwIfAborted();
-      console.warn("[Krysta Cloud] Alternate save preview failed", error instanceof Error ? error.message : String(error));
-      return null;
-    });
-    const files = await verify(selectAlternateGameSaveFiles(alternate, id), false);
-    if (files.length) return files;
-  }
-  return verify(await discoverWindowsProfileSaves(game.title,signal),false);
+  return [];
 }
 // A green status means a confirmed save backup/comparison in this session,
  // not merely a connected account or an offline local snapshot.
