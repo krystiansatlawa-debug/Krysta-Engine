@@ -75,6 +75,7 @@ export interface CloudSavePanelProps {
 interface CloudSaveModalProps extends Omit<CloudSavePanelProps, "active"> {
   visible: boolean;
   onClose: () => void;
+  additionalContent?: ReactNode;
 }
 
 interface CloudSaveSyncActionProps {
@@ -708,6 +709,7 @@ export function CloudSavePanel({
 export function CloudSaveModal({
   visible,
   onClose,
+  additionalContent,
   ...panelProps
 }: Readonly<CloudSaveModalProps>) {
   const { t } = useTranslation("game_details");
@@ -722,6 +724,7 @@ export function CloudSaveModal({
     >
       <div className="cloud-save-v2__dialog-content">
         <CloudSavePanel {...panelProps} active={visible} />
+        {additionalContent}
       </div>
     </Modal>
   );
