@@ -1594,7 +1594,8 @@ export class WindowManager {
       minimizable: false,
       fullscreenable: false,
       frame: false,
-      backgroundColor: "#1c1c1c",
+      ...(process.platform === "win32" ? { transparent: true, hasShadow: false, roundedCorners: false } : {}),
+      backgroundColor: process.platform === "win32" ? "#00000000" : "#1c1c1c",
       icon: process.platform === "win32" ? krystaIcon : originalIcon,
       skipTaskbar: false,
       webPreferences: {
