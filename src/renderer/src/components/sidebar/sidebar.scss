@@ -148,7 +148,7 @@
   }
 
   &__menu-item {
-    transition: all ease 0.1s;
+    transition: background-color 100ms ease, color 100ms ease;
     cursor: pointer;
     text-wrap: nowrap;
     display: flex;
