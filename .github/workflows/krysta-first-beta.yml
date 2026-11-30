@@ -1,5 +1,5 @@
-name: Krysta Efxlve Integration Test
-# Experimental branch; do not publish a release.
+name: Krysta 1.0.52 Optimization Prerelease
+# Publish a prerelease only after tests and packaging succeed.
 # Consolidated optimization test: memory, UI, isolated save scans, scheduling, Drive and gameplay.
 # Build original GPL Efxlve modules in a separate executable.
 on:
@@ -10,7 +10,7 @@ on:
       - ".github/workflows/krysta-first-beta.yml"
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: krysta-release-1-0-52
@@ -128,11 +128,46 @@ jobs:
           MAIN_VITE_NIMBUS_API_URL: ${{ vars.MAIN_VITE_NIMBUS_API_URL || 'https://api.hydranimbus.com' }}
           MAIN_VITE_EXTERNAL_RESOURCES_URL: ${{ vars.EXTERNAL_RESOURCES_URL || 'https://assets.hydralauncher.gg' }}
           RENDERER_VITE_EXTERNAL_RESOURCES_URL: ${{ vars.EXTERNAL_RESOURCES_URL || 'https://assets.hydralauncher.gg' }}
+      - name: Package exact Efxlve corresponding source
+        shell: pwsh
+        run: ./scripts/package-efxlve-helper-source.ps1
       - name: Upload test installers
         uses: actions/upload-artifact@v4
         with:
           name: Krysta-1.0.52-efxlve-test
-          path: dist/*.exe
+          path: |
+            dist/*.exe
+            dist/efxlve-save-helper-0.1.80-corresponding-source.tar.gz
           if-no-files-found: error
           retention-days: 7
 
+
+      - name: Publish verified 1.0.52 prerelease
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = 'dist/krysta-launcher-1.0.52-setup.exe'
+          $portable = 'dist/krysta-launcher-1.0.52-portable.exe'
+          $source = 'dist/efxlve-save-helper-0.1.80-corresponding-source.tar.gz'
+          $files = @($setup,$portable,$source)
+          foreach ($file in $files) {
+            if (!(Test-Path $file) -or (Get-Item $file).Length -le 0) { throw "Missing release asset: $file" }
+          }
+          $hashes = 'dist/SHA256SUMS.txt'
+          $files | ForEach-Object { "{0}  {1}" -f (Get-FileHash $_ -Algorithm SHA256).Hash.ToLowerInvariant(), (Split-Path $_ -Leaf) } | Set-Content -Encoding ascii $hashes
+          $notes = @'
+          ## Krysta 1.0.52 TEST
+
+          Zbiorcza optymalizacja: ograniczenie RAM skanera, mniej operacji w tle, osobny proces wykrywania zapisów, lżejsze renderowanie, usprawnienia synchronizacji Google Drive i integracji platform. Zachowane mechanizmy nagrywania, osiągnięć oraz Game Boost.
+
+          Wydanie testowe. Wydajność i działanie na komputerze użytkownika nie zostały jeszcze zmierzone. Zalecana kopia ustawień i zapisów przed testami. Nie zastępuje stabilnego wydania 1.0.50 i nie jest przeznaczone do automatycznej aktualizacji.
+
+          Zawiera osobny program Efxlve Save Helper (GPL-3.0), oparty na Efxlve v0.1.80: https://github.com/efxlve/efxlve_launcher/tree/v0.1.80 . Załączono odpowiadający kod źródłowy helpera, indeks, zależności i instrukcję budowania. Pełne integracje kont oraz pełny system chmury Efxlve nie są jeszcze wdrożone.
+          '@
+          $notes | Set-Content -Encoding utf8 'dist/release-notes.md'
+          gh release create v1.0.52 $setup $portable $source $hashes --target $env:GITHUB_SHA --title 'Krysta 1.0.52 TEST - Optymalizacja' --notes-file 'dist/release-notes.md' --prerelease --latest=false
+          if ($LASTEXITCODE -ne 0) { throw 'Release publication failed' }
+          gh release view v1.0.52 --json url,isPrerelease,assets
+          if ($LASTEXITCODE -ne 0) { throw 'Release verification failed' }
