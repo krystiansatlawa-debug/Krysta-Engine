@@ -12,11 +12,11 @@ import { db, gamesSublevel, levelKeys } from "@main/level";
 import { publishKrystaNotification } from "@main/services/notifications/krysta-notifications";
 import { getCloudSaveGameContext } from "@main/services/cloud-save/cloud-save-game-context";
 import { buildLocalGameSnapshotContext } from "@main/services/cloud-save/build-local-game-snapshot";
-import { buildPrivateNativeEnvelope, readPrivateNativeEnvelope } from "@main/services/cloud-save/krysta-native-snapshot-transport";
+import { buildPrivateNativeEnvelope, readPrivateNativeEnvelope, planPrivateNativePreLaunch } from "@main/services/cloud-save/krysta-native-snapshot-transport";
 import { cloudSaveFileKey } from "@main/services/cloud-save/cloud-save-contract";
 import { resolveRestoreManifestTargets } from "@main/services/cloud-save/resolve-remote-snapshot-targets";
 import { replaceRestoreTargets } from "@main/services/cloud-save/replace-restore-targets";
-import type { LocalGameSnapshotContext } from "@types";
+import type { LocalGameSnapshotContext, CloudSaveSyncAnchor } from "@types";
 import { assertEmulatorDiscIdentity } from "@main/services/cloud-save/emulator-disc-identity.js";
 import { isKrystaSaveCandidate, mapRelocatedSaveFiles, compareSaveFormats } from "@main/services/cloud-save/krysta-save-discovery";
 import { waitForGameBoostBackgroundSync, isGameBoostBackgroundSyncPaused } from "@main/services/game-boost-background-sync";
@@ -311,8 +311,13 @@ async function discoverLocalFiles(shop: GameShop, id: string, signal?: AbortSign
 // A green status means a confirmed save backup/comparison in this session,
  // not merely a connected account or an offline local snapshot.
 const confirmedSaveSync = new Map<string,{identity:string;version:string;at:string}>();
+const privateSyncHeads = db.sublevel<string, string>("krysta-native-sync-head-v1", {valueEncoding:"json"});
+const privateSyncHeadKey = (key: string, identity: string) => JSON.stringify([identity,key]);
 function confirmSaveSync(key:string,identity:string,version:string) {
   confirmedSaveSync.set(key,{identity,version,at:new Date().toISOString()});
+}
+async function rememberPrivateSyncHead(key: string, identity: string, version: string) {
+  await privateSyncHeads.put(privateSyncHeadKey(key,identity),version);
 }
 const locks = new Set<string>();
 async function saveFolderGameKey(shop:GameShop,id:string) {
@@ -775,7 +780,7 @@ async function readSaveHeader(file: string) {
     return bytes.subarray(0, bytesRead);
   } finally { await handle.close(); }
 }
-async function restoreGame(shop: GameShop, id: string, version: unknown) {
+async function restoreGame(shop: GameShop, id: string, version: unknown, automatic?: { localHash: string; identity: string }) {
   if (
     typeof version !== "string" ||
     !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(
@@ -839,7 +844,9 @@ async function restoreGame(shop: GameShop, id: string, version: unknown) {
       m.files.length > 5000
     )
       throw Error("Invalid backup manifest");
-    const current = await discover(shop, id);
+    let nativeLocal: LocalGameSnapshotContext | undefined;
+    const current = await discover(shop, id, undefined, snapshot => { nativeLocal = snapshot; });
+    if (automatic && (!nativeLocal || (nativeLocal as LocalGameSnapshotContext).aggregateHash !== automatic.localHash || !provider || identity !== automatic.identity || await directCloudIdentity(provider) !== identity || (await config()).provider !== provider)) throw Error("SAVE_CONFLICT: Local saves or account changed before restore");
     const originals = m.files.map((entry: {original?: unknown}) => entry?.original);
     if (!originals.every((value: unknown) => typeof value === "string")) throw Error("Invalid backup entry");
     const nativeActions = new Map<string, Awaited<ReturnType<typeof resolveRestoreManifestTargets>>["actions"][number]>();
@@ -908,7 +915,7 @@ async function restoreGame(shop: GameShop, id: string, version: unknown) {
     }
     const backupDate = typeof m.createdAt === "string" ? Date.parse(m.createdAt) : NaN;
     const possiblyNewer = !Number.isFinite(backupDate) || [...restoreBaseline.values()].some(st => st !== null && st.mtimeMs > backupDate);
-    const answer = await dialog.showMessageBox({
+    const answer = automatic ? {response: 1} : await dialog.showMessageBox({
       type: "warning",
       buttons: ["Cancel / Anuluj", "Restore / Przywróć"],
       defaultId: 0,
@@ -1020,6 +1027,10 @@ async function restoreGame(shop: GameShop, id: string, version: unknown) {
           await replace(f.src, f.dst);
           changed.push(i);
         }
+      }
+      if (provider && identity && m.native && automatic) {
+        await rememberPrivateSyncHead(key,identity,version);
+        confirmSaveSync(key,identity,version);
       }
       return true;
     } catch (e) {
@@ -1807,7 +1818,34 @@ export async function syncKrystaCloudBeforeLaunch(
       const latestVersion = versions[0];
       const remote = latestVersion?.remote;
       if (!remote) return null;
-      const current = await discover(shop, id);
+      let nativeLocal: LocalGameSnapshotContext | undefined;
+      const current = await discover(shop, id, undefined, snapshot => { nativeLocal = snapshot; });
+      let nativeDecision: ReturnType<typeof planPrivateNativePreLaunch> | undefined;
+      const local = nativeLocal as LocalGameSnapshotContext | undefined;
+      if (remote.native && local) {
+        const { manifest } = readPrivateNativeEnvelope(remote.native, remote.id, shop,id,remote.files);
+        const baseId = await privateSyncHeads.get(privateSyncHeadKey(key,identity));
+        const baseRemote = versions.find(item => item.remote.id === baseId)?.remote;
+        let anchor: CloudSaveSyncAnchor | null = null;
+        if (baseRemote?.native) {
+          const baseManifest = readPrivateNativeEnvelope(baseRemote.native,baseRemote.id,shop,id,baseRemote.files).manifest;
+          anchor = {
+            schemaVersion: 4, environmentId: local.environmentId, baseSnapshotId: baseRemote.id,
+            baseVersion: 1, baseAggregateHash: local.aggregateHash,
+            entries: baseManifest.files.map(file => ({variantId:file.variantId,rawPath:file.rawPath,relativePath:file.relativePath,hash:file.hash,sizeBytes:file.sizeBytes,...(file.stateMetadata ? {stateMetadata:file.stateMetadata} : {})})),
+            unresolvedRemoteEntryIds: [], updatedAt: baseRemote.createdAt,
+          };
+        }
+        nativeDecision = planPrivateNativePreLaunch(local,manifest,anchor);
+        if (nativeDecision === "same") {
+          await rememberPrivateSyncHead(key,identity,remote.id);
+          confirmSaveSync(key,identity,remote.id);
+          await clearCloudIssue(identity+":"+key,"Zapisy gry");
+          return null;
+        }
+        // Local-only progress does not need a restore before launch.
+        if (nativeDecision === "local-ahead" && baseRemote?.id === remote.id) return null;
+      }
       await safeDirectory(root, base);
       const dir = path.join(base, remote.id);
       if (!(await fs.lstat(dir).catch(() => null))) {
@@ -1853,11 +1891,12 @@ export async function syncKrystaCloudBeforeLaunch(
         });
         if (!targetInfo || !targetInfo.isFile() || targetInfo.isSymbolicLink() || (await fileHash(target)) !== (await fileHash(source))) same = false;
       }
-      if (same) { confirmSaveSync(key,identity,remote.id); await clearCloudIssue(identity+":"+key,"Zapisy gry"); }
+      if (same) { await rememberPrivateSyncHead(key,identity,remote.id); confirmSaveSync(key,identity,remote.id); await clearCloudIssue(identity+":"+key,"Zapisy gry"); }
       else confirmedSaveSync.delete(key);
-      return same ? null : { remote, canRestore, title: game.title };
+      return same ? null : { remote, canRestore, title: game.title, automatic: nativeDecision === "restore" && canRestore && local ? {localHash:local.aggregateHash,identity} : undefined };
     });
     if (!latest) return true;
+    if (latest.automatic) return await restoreGame(shop,id,latest.remote.id,latest.automatic);
     const options = latest.canRestore
       ? [
           "Cancel / Anuluj",
