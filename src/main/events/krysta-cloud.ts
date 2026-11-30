@@ -979,11 +979,21 @@ async function restoreGame(shop: GameShop, id: string, version: unknown) {
             lastModifiedAt: nativeAction.lastModifiedAt,
             expectedHash: nativeAction.hash,
           };
-          const result = await replaceRestoreTargets([
-            nativeAction.action === "skip-identical"
-              ? { ...identity, action: "skip" }
-              : { ...identity, action: "restore", tempPath: f.src },
-          ]);
+          // Never give the native restorer the only copy of a stored backup.
+          const staging = await fs.mkdtemp(path.join(app.getPath("temp"), "krysta-restore-"));
+          const staged = path.join(staging, "save");
+          const result = await (async () => {
+            try {
+              if (nativeAction.action !== "skip-identical") await copyVerified(f.src, staged);
+              return await replaceRestoreTargets([
+                nativeAction.action === "skip-identical"
+                  ? { ...identity, action: "skip" }
+                  : { ...identity, action: "restore", tempPath: staged },
+              ]);
+            } finally {
+              await fs.rm(staging, { recursive: true, force: true }).catch(() => {});
+            }
+          })();
           if (result.restoredFiles.length + result.skippedFiles.length === 1) changed.push(i);
           if (result.failedFiles.length || result.restoredFiles.length + result.skippedFiles.length !== 1)
             throw Error("Native Hydra restore failed; safety backup retained");
