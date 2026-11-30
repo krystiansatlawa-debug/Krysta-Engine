@@ -42,6 +42,7 @@ import path from "node:path";
 import UserAgent from "user-agents";
 import { HydraApi } from "./hydra-api";
 import { logger } from "./logger";
+import { hasTrackedGamesRunning } from "./game-running-state";
 import {
   isGameBoostBackgroundSyncPaused,
   onGameBoostBackgroundSyncChange,
@@ -453,7 +454,7 @@ export class WindowManager {
     let trimPending = false;
     let lastTrimAt = 0;
     const trimInactiveRenderer = async () => {
-      if (trimPending || Date.now()-lastTrimAt<120_000 || mainWindow.isDestroyed() ||
+      if (hasTrackedGamesRunning() || trimPending || Date.now()-lastTrimAt<120_000 || mainWindow.isDestroyed() ||
           mainWindow.webContents.isDestroyed() || mainWindow.isFocused() ||
           (mainWindow.isVisible() && !mainWindow.isMinimized())) return;
       const contents = mainWindow.webContents;
