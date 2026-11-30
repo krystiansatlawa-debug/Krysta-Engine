@@ -18,8 +18,10 @@ import {
   whileWindowAlive,
 } from "./window-bound-promise";
 
-const SHOULD_HOLD_STREAM = process.platform === "win32";
-const RECYCLE_AFTER_IDLE_MS = SHOULD_HOLD_STREAM ? 5 * 60_000 : 10_000;
+// A held Windows Graphics Capture stream leaves the OS capture outline visible.
+// A screenshot needs one frame only; keep the worker, not the capture stream.
+const SHOULD_HOLD_STREAM = false;
+const RECYCLE_AFTER_IDLE_MS = 10_000;
 const MAX_FRAME_ATTEMPTS = 3;
 const STALE_FRAME_SIZE_TOLERANCE_PX = 16;
 const RESIZED_FRAME_TIMEOUT_MS = 300;
