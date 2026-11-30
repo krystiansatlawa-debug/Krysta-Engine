@@ -5,6 +5,7 @@ import { ClockIcon } from "@primer/octicons-react";
 import { Modal } from "@renderer/components";
 import "./krysta-cloud-popup.scss";
 import { KrystaGameCloud } from "./krysta-game-cloud";
+import { KrystaHydraCloud } from "./krysta-hydra-cloud";
 import { CloudSaveStatusIcon } from "./cloud-save-v2/cloud-save-status-icon";
 import type { CloudSavePresentationIcon, CloudSavePresentationTone } from "./cloud-save-v2/cloud-save-presentation";
 import "./cloud-save-v2/cloud-save-v2.scss";
@@ -52,6 +53,6 @@ export function KrystaCloudIndicator({shop,objectId,native}:{shop:string;objectI
       {status?.state==="waiting"?<ClockIcon size={20}/>:<CloudSaveStatusIcon icon={view?.icon??"spinner"}/>}
       {label}
     </button>
-    {popupKey===key&&<Modal key={key} visible title={pl?"Zapisy w chmurze":"Cloud saves"} onClose={()=>setPopupKey(null)} clickOutsideToClose={false} className="krysta-cloud-popup"><KrystaGameCloud shop={shop} objectId={objectId}/></Modal>}
+    {popupKey===key&&(status?.provider==="google"||status?.provider==="synology"?<KrystaHydraCloud key={key} shop={shop} objectId={objectId} provider={status.provider} onClose={()=>setPopupKey(null)}/>:<Modal key={key} visible title={pl?"Zapisy w chmurze":"Cloud saves"} onClose={()=>setPopupKey(null)} clickOutsideToClose={false} className="krysta-cloud-popup"><KrystaGameCloud shop={shop} objectId={objectId}/></Modal>)}
   </>;
 }
