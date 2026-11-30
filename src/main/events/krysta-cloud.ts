@@ -15,7 +15,7 @@ import { Ludusavi } from "@main/services/ludusavi";
 import { getCloudSavePathContext, getCloudSaveGameContext } from "@main/services/cloud-save/cloud-save-game-context";
 import { discoverEmulatorSaveFiles } from "@main/services/cloud-save/emulator-save-provider";
 import { isKrystaSaveCandidate, selectLudusaviSaveFiles, profileGameFolderMatches, isProfileSaveDirectory, isProfileProgressFile, mapRelocatedSaveFiles, compareSaveFormats } from "@main/services/cloud-save/krysta-save-discovery";
-import { NativeAddon } from "@main/services/native-addon";
+import { scanSavesInUtilityProcess } from "@main/services/krysta-save-scan-process";
 import { SystemPath } from "@main/services/system-path";
 import { getRecompilationSaveRules } from "@main/services/cloud-save/recompilation-cloud-save";
 import { waitForGameBoostBackgroundSync, isGameBoostBackgroundSyncPaused } from "@main/services/game-boost-background-sync";
@@ -389,15 +389,19 @@ async function discoverLocalFiles(shop: GameShop, id: string, signal?: AbortSign
     const { discovery } = await discoverEmulatorSaveFiles(game,environment.environmentId);
     return verify(discovery.files.filter(file=>file.confidence==="exact").map(file=>file.absolutePath),true);
   }
-  const native = await (async () => {
-    const { rules } = await NativeAddon.getSaveRulesForGame({
+  const native = await scanSavesInUtilityProcess({
+    input: {
       shop, objectId: id, title: game.title, remoteId: game.remoteId ?? undefined,
       userDataPath: SystemPath.getPath("userData"),
       recompilationRules: getRecompilationSaveRules(context.pathContext, game.executablePath)
-    });
+    },
+    context: context.pathContext
+  },signal).catch(error=>{
     signal?.throwIfAborted();
-    return NativeAddon.scanLocalSaveRuleFiles(context.pathContext, rules.filter(({ tags }) => tags.includes("save")));
-  })().catch(error=>{signal?.throwIfAborted();if(String(error).includes("cloud_save_scan_limit_exceeded"))throw error;console.warn("[Krysta Cloud] Save rule scan unavailable",error);return [];});
+    if(/cloud_save_scan_limit_exceeded|KRYSTA_SAVE_WORKER_/.test(String(error)))throw error;
+    console.warn("[Krysta Cloud] Save rule scan unavailable",error);
+    return [];
+  });
   const preciseFiles = await verify(native,true);
   if (preciseFiles.length) return preciseFiles;
   const profileFiles = await discoverProfileSaveFolders(game.title, signal).catch(error => { signal?.throwIfAborted(); console.warn("[Krysta Cloud] Profile scan failed", error); return []; });
