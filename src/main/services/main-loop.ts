@@ -6,6 +6,7 @@ import {
 import { sleep } from "@main/helpers";
 import { DownloadManager } from "./download";
 import { gamesPlaytime, watchProcesses } from "./process-watcher";
+import { hasTrackedGamesRunning, onTrackedGamesRunningChange } from "./game-running-state";
 import { AchievementWatcherManager } from "./achievements/achievement-watcher-manager";
 import { UpdateManager } from "./update-manager";
 import { INTERVALS } from "@main/constants";
@@ -18,7 +19,8 @@ import { exportKrystaCloudBackup } from "./krysta-cloud-backup";
 const wrapInLoop = (
   fn: () => unknown,
   interval: number | (() => number),
-  deferDuringGame = false
+  deferDuringGame = false,
+  wakeOnGameChange = false
 ) => {
   const loop = async () => {
     // eslint-disable-next-line no-constant-condition
@@ -36,9 +38,9 @@ const wrapInLoop = (
         );
       }
 
-      if (!deferDuringGame) {
+      if (!deferDuringGame && !wakeOnGameChange) {
         await sleep(typeof interval === "function" ? interval() : interval);
-      } else if (!isGameBoostBackgroundSyncPaused()) {
+      } else if (!deferDuringGame || !isGameBoostBackgroundSyncPaused()) {
         await new Promise<void>((resolve) => {
           const finish = () => {
             clearTimeout(timer);
@@ -46,7 +48,9 @@ const wrapInLoop = (
             resolve();
           };
           const timer = setTimeout(finish, typeof interval === "function" ? interval() : interval);
-          const unsubscribe = onGameBoostBackgroundSyncChange(finish);
+          const unsubscribe = wakeOnGameChange
+            ? onTrackedGamesRunningChange(finish)
+            : onGameBoostBackgroundSyncChange(finish);
         });
       }
     }
@@ -71,9 +75,10 @@ export const startMainLoop = async () => {
   );
   wrapInLoop(
     () => AchievementWatcherManager.watchAchievements(),
-    // Keep rapid checks for running games when background sync is allowed.
-    // On the desktop there is no need to scan every game every two seconds.
-    () => gamesPlaytime.size > 0 ? INTERVALS.achievementWatcher : 30_000,
+    // The watcher itself restricts discovery to active games during gameplay.
+    // Wake on launch/exit so achievement screenshots are not delayed by idle sleep.
+    () => hasTrackedGamesRunning() ? INTERVALS.achievementWatcher : 30_000,
+    false,
     true
   );
   wrapInLoop(
@@ -95,5 +100,5 @@ export const startMainLoop = async () => {
           gamesPlaytime.keys()
         ),
     });
-  }, INTERVALS.powerSaveBlockerSync, true);
+  }, INTERVALS.powerSaveBlockerSync);
 };
