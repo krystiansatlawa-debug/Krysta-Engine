@@ -2,7 +2,7 @@ name: Krysta Release
 # Publish the stable Windows release only after successful tests and packaging.
 # Restore Hydra-style cloud dialog and automatic Krysta installation on shutdown.
 # Validate native save manifests and conflict planning before publishing.
-# Windows native save path compatibility hotfix.
+# Use an unused version for the native save path fix and file browser diagnostics.
 on:
   workflow_dispatch:
   push:
@@ -14,7 +14,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: krysta-release-1-0-53
+  group: krysta-release-1-0-55
   cancel-in-progress: true
 
 jobs:
@@ -31,7 +31,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install dependencies
         run: yarn --frozen-lockfile
-      - name: Type-check Krysta 1.0.53 Windows release
+      - name: Type-check Krysta 1.0.55 Windows release
         run: yarn typecheck
       - name: Run Windows release regressions
         run: >
@@ -109,8 +109,8 @@ jobs:
           $base = (Get-Content package.json -Raw | ConvertFrom-Json).version
           if ($base -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid Hydra base package version' }
           "MAIN_VITE_KRYSTA_HYDRA_BASE=$base" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      - name: Set Krysta 1.0.53 version
-        run: npm version 1.0.53 --no-git-tag-version --ignore-scripts
+      - name: Set Krysta 1.0.55 version
+        run: npm version 1.0.55 --no-git-tag-version --ignore-scripts
       - name: Check optional desktop Google OAuth configuration
         shell: pwsh
         env:
@@ -133,25 +133,25 @@ jobs:
       - name: Upload test installers
         uses: actions/upload-artifact@v4
         with:
-          name: Krysta-1.0.53-windows
+          name: Krysta-1.0.55-windows
           path: dist/*.exe
           if-no-files-found: error
           retention-days: 7
 
-      - name: Publish Krysta 1.0.53 stable release
+      - name: Publish Krysta 1.0.55 stable release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = 'v1.0.53'
-          $files = @('dist/krysta-launcher-1.0.53-setup.exe', 'dist/krysta-launcher-1.0.53-portable.exe')
+          $tag = 'v1.0.55'
+          $files = @('dist/krysta-launcher-1.0.55-setup.exe', 'dist/krysta-launcher-1.0.55-portable.exe')
           foreach ($file in $files) { if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing release installer: $file" } }
           gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null
           if ($LASTEXITCODE -eq 0) { throw 'Release already exists; refusing to overwrite' }
           $hashes = $files | ForEach-Object { $h = Get-FileHash -LiteralPath $_ -Algorithm SHA256; "$($h.Hash.ToLowerInvariant())  $(Split-Path $_ -Leaf)" }
-          $hashes | Set-Content -LiteralPath 'dist/krysta-launcher-1.0.53-sha256.txt' -Encoding ascii
-          $files += 'dist/krysta-launcher-1.0.53-sha256.txt'
+          $hashes | Set-Content -LiteralPath 'dist/krysta-launcher-1.0.55-sha256.txt' -Encoding ascii
+          $files += 'dist/krysta-launcher-1.0.55-sha256.txt'
           if (Test-Path -LiteralPath 'dist/latest.yml') { $files += 'dist/latest.yml' }
           $files += @(Get-ChildItem -Path 'dist/*.blockmap' -File | ForEach-Object { $_.FullName })
-          gh release create $tag @files --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'Krysta Launcher 1.0.53 - Poprawka sciezek Hydra Cloud' --latest --notes 'Poprawiono obsluge natywnych sciezek Windows oraz aliasow zatwierdzonych katalogow zapisow. Zachowano blokade niebezpiecznych przekierowan. Dodano testy regresji.'
+          gh release create $tag @files --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'Krysta Launcher 1.0.55 - Poprawka sciezek Hydra Cloud' --latest --notes 'Poprawiono obsluge natywnych sciezek Windows oraz aliasow zatwierdzonych katalogow zapisow. Zachowano blokade niebezpiecznych przekierowan. Dodano szczegoly bledu i ponawianie wykrywania w oknie zapisow oraz testy regresji.'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
