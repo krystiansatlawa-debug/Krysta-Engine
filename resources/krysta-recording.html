@@ -84,7 +84,23 @@
         if (!config.preferNvidia || !muxer) return null;
         const videoTrack = stream.getVideoTracks()[0];
         const audioTrack = stream.getAudioTracks()[0];
-        const { width, height } = videoTrack.getSettings();
+        let { width, height } = videoTrack.getSettings();
+        // Chromium may not expose dimensions until the first frame arrives.
+        if (!width || !height) {
+          const preview=document.createElement("video");
+          preview.muted=true;
+          preview.srcObject=new MediaStream([videoTrack]);
+          let timeout;
+          try {
+            await Promise.race([preview.play(),new Promise((_,reject)=>{timeout=setTimeout(()=>reject(Error("Capture dimensions unavailable")),3000);})]);
+            width=preview.videoWidth||videoTrack.getSettings().width;
+            height=preview.videoHeight||videoTrack.getSettings().height;
+          } finally {
+            clearTimeout(timeout);
+            preview.pause();
+            preview.srcObject=null;
+          }
+        }
         if (!width || !height) return null;
         const videoConfig = {
           bitrate: videoBitrate(),
@@ -236,7 +252,6 @@
         const ready = Promise.withResolvers();
         let isRecording = true;
         let hasVideo = false;
-        let hasAudio = !audioTrack;
         const s = {
           recording: () => isRecording,
           stop: () => {
@@ -258,7 +273,9 @@
         }
         function packetWritten(packet) {
           s.size += packet.byteLength;
-          if (hasAudio && hasVideo) ready.resolve();
+          // Silent audio tracks can produce their first packet much later.
+          // Start on the first video packet; audio errors are still monitored.
+          if (hasVideo) ready.resolve();
         }
         const video = new muxer.MediaStreamVideoTrackSource(
           videoTrack,
@@ -280,7 +297,6 @@
           const audio = new muxer.MediaStreamAudioTrackSource(audioTrack, {
             ...audioConfig,
             onEncodedPacket(packet) {
-              hasAudio = true;
               packetWritten(packet);
             },
           });
@@ -324,7 +340,7 @@
             new Promise((_, reject) => {
               deadline = setTimeout(
                 () => reject(Error("NVIDIA encoder startup timed out")),
-                2500
+                10000
               );
             }),
           ]);
