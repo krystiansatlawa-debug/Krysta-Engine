@@ -586,8 +586,8 @@ async function backupGame(
     if (files.length > 5000) throw Error("Too many save files");
     if (files.some((p) => within(root, p)))
       throw Error("Save files overlap cloud folder");
-    let comparison = beforeUpdate
-      ? { state: "no-backup", version: undefined }
+    let comparison: Comparison = beforeUpdate
+      ? { state: "no-backup", version: undefined, localFiles: files.length, cloudFiles: 0 }
       : await compareSaves(base, root, files);
     // A smaller detected save set can indicate accidental deletion or a failed scan.
     // Never promote it automatically; keep all previous snapshots untouched.
