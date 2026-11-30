@@ -757,10 +757,11 @@ async function backupGame(
   expected?: Config,
   beforeUpdate = false,
   signal?: AbortSignal,
-  detectedFiles?: readonly string[]
+  detectedFiles?: readonly string[],
+  archiveOnly = false
 ) {
   const { key, game, base, root, provider, identity, remoteKey } =
-    await gameContext(shop, id, beforeUpdate);
+    await gameContext(shop, id, beforeUpdate || archiveOnly);
   return locked(remoteKey, async () => {
     if (signal?.aborted) return false;
     if (isTrackedGameKeyRunning(key))
@@ -780,9 +781,9 @@ async function backupGame(
           throw Error("KRYSTA_PENDING_UPLOAD: Poprzednia kopia oczekuje na synchronizację");
       }
     }
-    if (automatic && hasTrackedGamesRunning()) throw Error("KRYSTA_CLOUD_PAUSED");
+    if ((automatic || archiveOnly) && hasTrackedGamesRunning()) throw Error("KRYSTA_CLOUD_PAUSED");
     const files = detectedFiles ? [...detectedFiles] : await discover(shop, id, signal);
-    if (signal?.aborted || (automatic && hasTrackedGamesRunning())) throw Error("KRYSTA_CLOUD_PAUSED");
+    if (signal?.aborted || ((automatic || archiveOnly) && hasTrackedGamesRunning())) throw Error("KRYSTA_CLOUD_PAUSED");
     if (!files.length) {
       throw Error(
         "KRYSTA_NO_SAVE_FILES: Hydra i Ludusavi nie wykryły plików zapisów / No save files detected"
@@ -798,7 +799,7 @@ async function backupGame(
     // Never promote it automatically; keep all previous snapshots untouched.
     if (automatic && "cloudFiles" in comparison && typeof comparison.cloudFiles === "number" && comparison.cloudFiles > files.length)
       throw Error("SAVE_CONFLICT: Wykryto mniej plików zapisów niż w poprzedniej kopii. Sprawdź historię w menu Chmura.");
-    if (automatic && comparison.state === "same" && !provider) return false;
+    if ((automatic || archiveOnly) && comparison.state === "same" && !provider) return false;
     if (provider && automatic && net.isOnline()) {
       const remote = await listRemoteCloudSnapshots(
         provider,
@@ -835,21 +836,8 @@ async function backupGame(
       throw Error(
         "SAVE_CONFLICT: Local and cloud saves differ or cannot be verified. Open Cloud saves to choose a version."
       );
-    if (!automatic && !beforeUpdate) {
-      const answer = await dialog.showMessageBox({
-        type: "question",
-        buttons: ["Cancel", "Create backup"],
-        defaultId: 0,
-        cancelId: 0,
-        message:
-          comparison.state === "different"
-            ? "Local and cloud saves differ. Keep local saves as a new backup without deleting previous versions? / Zapisy różnią się. Zachować lokalne jako nową kopię?"
-            : "Create a copy of " +
-              files.length +
-              " detected save files in your selected cloud folder?",
-      });
-      if (answer.response !== 1) return false;
-    }
+    // The explicit backup button is already consent to create a new copy.
+    // Existing snapshots are immutable; no additional confirmation is needed.
     if (isTrackedGameKeyRunning(key)) throw Error("Game started before backup");
     await safeDirectory(root, base);
     const uuid = randomUUID(),
@@ -859,9 +847,9 @@ async function backupGame(
       const entries: { name: string; original: string; size: number; sha256: string }[] = [];
       let total = 0;
       for (const [i, p] of files.entries()) {
-        if (signal?.aborted || isTrackedGameKeyRunning(key) || (automatic && hasTrackedGamesRunning())) throw Error("Backup cancelled: game restarted");
-        if (automatic) await waitForGameBoostBackgroundSync(signal);
-        if (signal?.aborted || isTrackedGameKeyRunning(key) || (automatic && hasTrackedGamesRunning())) throw Error("Backup cancelled: game restarted");
+        if (signal?.aborted || isTrackedGameKeyRunning(key) || ((automatic || archiveOnly) && hasTrackedGamesRunning())) throw Error("Backup cancelled: game restarted");
+        if (automatic || archiveOnly) await waitForGameBoostBackgroundSync(signal);
+        if (signal?.aborted || isTrackedGameKeyRunning(key) || ((automatic || archiveOnly) && hasTrackedGamesRunning())) throw Error("Backup cancelled: game restarted");
         const st = await fs.stat(p);
         total += st.size;
         if (total > 5 * 1024 ** 3) throw Error("Backup exceeds 5 GB");
@@ -878,7 +866,7 @@ async function backupGame(
           throw Error("Save changed during backup");
         entries.push({ name, original: p, size: st.size, sha256 });
       }
-      if (signal?.aborted || isTrackedGameKeyRunning(key) || (automatic && hasTrackedGamesRunning()))
+      if (signal?.aborted || isTrackedGameKeyRunning(key) || ((automatic || archiveOnly) && hasTrackedGamesRunning()))
         throw Error("Game started during backup");
       await fs.writeFile(
         path.join(temp, "manifest.json"),
@@ -886,7 +874,7 @@ async function backupGame(
           id: uuid,
           createdAt: new Date().toISOString(),
           deviceId: await cloudDeviceId(),
-          kind: beforeUpdate
+          kind: archiveOnly ? "automatic" : beforeUpdate
             ? "pre-update"
             : automatic
               ? "automatic"
@@ -920,7 +908,7 @@ async function backupGame(
         return true;
       }
       await fs.rename(temp, path.join(base, uuid));
-      if (!automatic) await publishKrystaNotification(
+      if (!automatic && !archiveOnly) await publishKrystaNotification(
         "KRYSTA_CLOUD",
         game.title,
         beforeUpdate
@@ -1491,7 +1479,7 @@ function wakeBackgroundSync() {
 async function enqueueExitedGames(keys:string[]) {
   const c = await config();
   if (!c.autoBackup || c.provider === "hydra" || (c.provider === "local" && !c.folder)) return;
-  const identity = c.provider === "google" || c.provider === "synology" ? await directCloudIdentity(c.provider) : undefined;
+  const identity = c.provider === "google" || c.provider === "synology" ? await directCloudIdentity(c.provider).catch(()=>undefined) : undefined;
   for (const key of keys) {
     confirmedSaveSync.delete(key);
     if (!await selected(c,"backupSaves",key)) continue;
@@ -1510,14 +1498,14 @@ async function runBackgroundSync() {
     const c = await config();
     if (paused() || signal.aborted || !c.autoBackup || c.provider === "hydra") return;
     const direct = c.provider === "google" || c.provider === "synology";
-    const identity = direct ? await directCloudIdentity(c.provider as "google"|"synology") : undefined;
+    const identity = direct ? await directCloudIdentity(c.provider as "google"|"synology").catch(()=>undefined) : undefined;
     // A failed upload already owns a persistent snapshot ID. Flush it before
     // creating another snapshot so an offline retry cannot fork the history.
     await flushPendingCloudSaves();
     let processed=0;
     for await (const [key,job] of deferredGameBackups.iterator()) {
       if (paused() || signal.aborted) return;
-      if (job.provider !== c.provider || job.folder !== c.folder || job.identity !== identity) continue;
+      if (job.provider !== c.provider || job.folder !== c.folder) continue;
       if(job.nextAttemptAt>Date.now()){scheduleBackgroundSync(Math.max(1000,Math.min(CLOUD_IDLE_INTERVAL,job.nextAttemptAt-Date.now())));continue;}
       // Bound work per pass so a large initial queue cannot starve media sync.
       if (processed++>=3) { scheduleBackgroundSync(CLOUD_QUEUE_INTERVAL); break; }
@@ -1527,7 +1515,18 @@ async function runBackgroundSync() {
         continue;
       }
       try {
-        const done = await backupGame(game.shop,game.objectId,true,c,false,signal);
+        if(!await selected(c,"backupSaves",key)){
+          if((await deferredGameBackups.get(key))?.generation===job.generation)await deferredGameBackups.del(key);
+          continue;
+        }
+        // Archive changed local saves independently of cloud account and conflict.
+        // Reuse the discovered paths for the subsequent cloud upload.
+        const files=await discover(game.shop,game.objectId,signal);
+        if(!files.length)throw Error("KRYSTA_NO_SAVE_FILES");
+        if(direct)await backupGame(game.shop,game.objectId,false,undefined,false,signal,files,true);
+        if(direct&&(!identity||job.identity!==identity))
+          throw Error("KRYSTA_RETRYABLE_READ: Cloud account unavailable or changed; local backup preserved");
+        const done = await backupGame(game.shop,game.objectId,true,c,false,signal,files);
         if (paused() || signal.aborted) return;
         if ((await deferredGameBackups.get(key))?.generation === job.generation) await deferredGameBackups.del(key);
         autoResults.set(key,{state:done?"saved":"skipped",at:new Date().toISOString()});
@@ -1550,7 +1549,7 @@ async function runBackgroundSync() {
     }
     // Each metadata/media category runs independently even if a save has failed.
     // Content hashes prevent repeated uploads; after restart the scan resumes.
-    if (c.provider !== "google" || !net.isOnline() || Date.now() < metadataDue || paused() || signal.aborted) return;
+    if (c.provider !== "google" || !identity || !net.isOnline() || Date.now() < metadataDue || paused() || signal.aborted) return;
     let failed = false;
     const tasks = [
       ["Osiągnięcia",backupAchievementsToGoogle],["Biblioteka",backupLibraryToGoogle],["Ustawienia",backupSettingsToGoogle],["Zdjęcia i nagrania",backupMediaToGoogle],["Pamiątki",backupSouvenirsToGoogle]
