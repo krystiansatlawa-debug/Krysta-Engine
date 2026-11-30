@@ -1,6 +1,7 @@
 import { useContext, useEffect, useRef, useState } from "react";
 import { gameDetailsContext } from "@renderer/context";
 import { useTranslation } from "react-i18next";
+import { getSharedCloudStatus, equalCloudStatus } from "./krysta-cloud-status-request";
 import { Button } from "@renderer/components";
 import { CloudSaveStatusIcon } from "./cloud-save-v2/cloud-save-status-icon";
 import "./krysta-game-cloud.scss";
@@ -45,7 +46,7 @@ export function KrystaGameCloud({
     const refresh=async()=>{
       if(!active||running||document.hidden||!document.hasFocus())return;
       running=true;
-      try{const value=await window.electron.krystaCloudIndicator(shop,objectId);if(active)setCloudStatus(previous=>previous?.provider===value.provider&&previous.state===value.state&&previous.at===value.at&&previous.reason===value.reason?previous:value);}
+      try{const value=await getSharedCloudStatus(shop,objectId);if(active)setCloudStatus(previous=>equalCloudStatus(previous,value)?previous:value);}
       catch{if(active)setCloudStatus(null);}
       finally{running=false;}
     };
