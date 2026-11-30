@@ -457,6 +457,7 @@ ipcMain.handle("krysta:save-folder-scan",async(_e,shop:GameShop,id:string)=>{
     return await locked(key,async()=>{
       const folder=await customSaveFolders.get(key)??null;
       const files=await discover(shop,id,controller.signal);
+      if(files.length)await enqueueDetectedSaves(key).catch(error=>console.warn("[Krysta Cloud] Cannot queue detected saves",error));
       return {folder,count:files.length,files:files.slice(0,100)};
     });
   } finally { if(savePreviewController===controller)savePreviewController=undefined; }
@@ -1344,7 +1345,7 @@ async function clearCloudIssue(scope:string, category:string) {
 const autoResults = new Map<string, AutoResult>();
 type DeferredGameBackup = {provider:Provider; folder?:string; identity?:string; generation:string; attempts:number; nextAttemptAt:number};
 const deferredGameBackups = db.sublevel<string,DeferredGameBackup>("krysta-deferred-game-backups-v1",{valueEncoding:"json"});
-const initialSaveChecks = db.sublevel<string,boolean>("krysta-auto-initial-save-checks-v2",{valueEncoding:"json"});
+const initialSaveChecks = db.sublevel<string,boolean>("krysta-auto-initial-save-checks-v3",{valueEncoding:"json"});
 let initialScanScope: string | undefined;
 let nextLibrarySeedAt = 0;
 let previousRunning = new Set(gamesPlaytime.keys());
@@ -1376,6 +1377,20 @@ function scheduleBackgroundSync(delay = CLOUD_IDLE_INTERVAL) {
 function wakeBackgroundSync() {
   if(paused())return;
   void runBackgroundSync().catch(()=>{}).finally(()=>scheduleBackgroundSync());
+}
+// A successful preview is also evidence that a first backup can be attempted.
+async function enqueueDetectedSaves(key:string) {
+  const c=await config();
+  if(!c.autoBackup||(c.provider!=="google"&&c.provider!=="synology")||!await selected(c,"backupSaves",key))return;
+  const identity=await directCloudIdentity(c.provider);
+  if(confirmedSaveSync.get(key)?.identity===identity)return;
+  const existing=await deferredGameBackups.get(key);
+  if(existing?.identity===identity&&existing.provider===c.provider){
+    // Respect network/conflict backoff, but recover a previous zero-file result.
+    if(!autoResults.get(key)?.message?.includes("KRYSTA_NO_SAVE_FILES"))return;
+  }
+  await deferredGameBackups.put(key,{provider:c.provider,folder:c.folder,identity,generation:randomUUID(),attempts:0,nextAttemptAt:Date.now()});
+  scheduleBackgroundSync(1000);
 }
 async function enqueueExitedGames(keys:string[]) {
   const c = await config();
