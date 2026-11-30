@@ -448,6 +448,36 @@ export class WindowManager {
     mainWindow.on("show", wake);
     mainWindow.once("closed", clearIdle);
     mainWindow.once("closed", unsubscribeSleep);
+    // Minimized renderers retain their decoded artwork and JavaScript heaps.
+    // Reclaim unreachable objects only in the inactive launcher, not capture windows.
+    let trimPending = false;
+    let lastTrimAt = 0;
+    const trimInactiveRenderer = async () => {
+      if (trimPending || Date.now()-lastTrimAt<120_000 || mainWindow.isDestroyed() ||
+          mainWindow.webContents.isDestroyed() || mainWindow.isFocused() ||
+          (mainWindow.isVisible() && !mainWindow.isMinimized())) return;
+      const contents = mainWindow.webContents;
+      const pid = contents.getOSProcessId();
+      const metric = app.getAppMetrics().find(item=>item.pid===pid);
+      if (!metric || metric.memory.workingSetSize < 512*1024 || contents.debugger.isAttached()) return;
+      trimPending = true;
+      lastTrimAt = Date.now();
+      let attached = false;
+      try {
+        contents.debugger.attach("1.3");
+        attached = true;
+        await contents.debugger.sendCommand("HeapProfiler.collectGarbage");
+        logger.info("[Krysta Memory] Inactive launcher garbage collection", {pid, beforeKiB:metric.memory.workingSetSize});
+      } catch(error) {
+        logger.warn("[Krysta Memory] Could not collect inactive renderer",error);
+      } finally {
+        if(attached && !contents.isDestroyed() && contents.debugger.isAttached()) contents.debugger.detach();
+        trimPending=false;
+      }
+    };
+    const trimTimer = setInterval(()=>void trimInactiveRenderer(),60_000);
+    trimTimer.unref();
+    mainWindow.once("closed",()=>clearInterval(trimTimer));
     sleepLauncher();
 
     this.deferredMainMaximize = false;
