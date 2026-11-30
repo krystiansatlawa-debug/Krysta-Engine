@@ -443,6 +443,7 @@ export const LibraryGameCardLarge = memo(function LibraryGameCardLarge({
           alt={game.title}
           className="library-game-card-large__classics-foreground"
           loading="lazy"
+        decoding="async"
         />
       )}
       {!hideAchievementProgress &&
