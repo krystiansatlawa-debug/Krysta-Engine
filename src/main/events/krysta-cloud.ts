@@ -403,9 +403,11 @@ async function discoverLocalFiles(shop: GameShop, id: string, signal?: AbortSign
     const { discovery } = await discoverEmulatorSaveFiles(game,environment.environmentId);
     return verify(discovery.files.filter(file=>file.confidence==="exact").map(file=>file.absolutePath),true);
   }
+  const helperId=game.catalogueGame?.shop==="steam"?game.catalogueGame.objectId:id;
+  const helperShop=game.catalogueGame?.shop==="steam"?"steam":shop;
   const native = await scanSavesInUtilityProcess({
     input: {
-      shop, objectId: id, title: game.title, remoteId: game.remoteId ?? undefined,
+      shop, objectId: id, title: game.title, remoteId: helperId!==id?helperId:game.remoteId ?? undefined,
       userDataPath: SystemPath.getPath("userData"),
       recompilationRules: getRecompilationSaveRules(context.pathContext, game.executablePath)
     },
@@ -420,8 +422,25 @@ async function discoverLocalFiles(shop: GameShop, id: string, signal?: AbortSign
   if (preciseFiles.length) return preciseFiles;
   // Only fall back to a manifest result matching the actual game ID or exact
   // title. Never assume that an unrelated single returned entry belongs to it.
-  const helperId=game.catalogueGame?.shop==="steam"?game.catalogueGame.objectId:id;
-  const helperShop=game.catalogueGame?.shop==="steam"?"steam":shop;
+  // Hydra's CDN manifest and the official Ludusavi manifest are distinct
+  // sources. Use a separate disk cache to avoid invalidating Hydra's index.
+  if(!getRecompilationSaveRules(context.pathContext,game.executablePath)){
+    const official=await scanSavesInUtilityProcess({
+      input:{
+        shop,objectId:id,title:game.title,remoteId:helperId!==id?helperId:game.remoteId??undefined,
+        sourceUrl:"https://raw.githubusercontent.com/mtkennerly/ludusavi-manifest/refs/heads/data/data/manifest.yaml",
+        userDataPath:path.join(SystemPath.getPath("userData"),"krysta-official-save-manifest")
+      },
+      context:context.pathContext
+    },signal).catch(error=>{
+      signal?.throwIfAborted();
+      if(/cloud_save_scan_limit_exceeded|KRYSTA_SAVE_WORKER_(?:ABORTED|SHUTDOWN|BUSY)/.test(String(error)))throw error;
+      console.warn("[Krysta Cloud] Official manifest scan unavailable",error);
+      return [];
+    });
+    const officialFiles=await verify(official,true);
+    if(officialFiles.length)return officialFiles;
+  }
   const resolvedTitle = await Ludusavi.findTitle(helperShop, game.title, helperId, signal).catch(error => {
     signal?.throwIfAborted();
     console.warn("[Krysta Cloud] Title resolution failed", error);
