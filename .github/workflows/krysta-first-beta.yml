@@ -1,6 +1,6 @@
 name: Krysta Windows Test Build
 # Test build only: no release publication.
-# Include nested save discovery and profile alias regression tests.
+# Include automatic save synchronization and remove integrated artwork and antivirus scanning.
 on:
   workflow_dispatch:
   push:
@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: krysta-release-1-0-47
+  group: krysta-release-1-0-48
   cancel-in-progress: true
 
 jobs:
@@ -29,7 +29,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install dependencies
         run: yarn --frozen-lockfile
-      - name: Type-check Krysta 1.0.47 Windows release
+      - name: Type-check Krysta 1.0.48 Windows release
         run: yarn typecheck
       - name: Run Windows release regressions
         run: >
@@ -103,8 +103,8 @@ jobs:
           $base = (Get-Content package.json -Raw | ConvertFrom-Json).version
           if ($base -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid Hydra base package version' }
           "MAIN_VITE_KRYSTA_HYDRA_BASE=$base" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      - name: Set Krysta 1.0.47 version
-        run: npm version 1.0.47 --no-git-tag-version --ignore-scripts
+      - name: Set Krysta 1.0.48 version
+        run: npm version 1.0.48 --no-git-tag-version --ignore-scripts
       - name: Check optional desktop Google OAuth configuration
         shell: pwsh
         env:
@@ -127,7 +127,7 @@ jobs:
       - name: Upload test installers
         uses: actions/upload-artifact@v4
         with:
-          name: Krysta-1.0.47-windows-test
+          name: Krysta-1.0.48-windows-test
           path: dist/*.exe
           if-no-files-found: error
           retention-days: 7
