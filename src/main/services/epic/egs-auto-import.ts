@@ -24,15 +24,16 @@ export async function importEpicStoreInstallations(
 ) {
   const installations = await dependencies.listInstallations(signal);
   if (!installations.length) return 0;
-  const games = await dependencies.listGames();
+  const games = new Map<string,Game>();
+  for (const game of await dependencies.listGames()) {
+    if(game.shop==="epic"&&!games.has(game.objectId))games.set(game.objectId,game);
+  }
   let imported = 0;
   for (const store of installations) {
     if (signal.aborted) break;
     if (!store.namespace || !store.itemId) continue;
     const objectId = `${store.namespace}:${store.itemId}`;
-    const game = games.find(
-      (game) => game.shop === "epic" && game.objectId === objectId
-    );
+    const game = games.get(objectId);
     if (
       !game ||
       game.isDeleted ||
