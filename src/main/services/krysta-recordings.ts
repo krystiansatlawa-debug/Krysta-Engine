@@ -710,7 +710,7 @@ async function openCapture(
       new Promise<never>((_, reject) => {
         deadline = setTimeout(
           () => reject(Error("Capture startup timed out")),
-          15000
+          30000
         );
       }),
     ]);
