@@ -586,7 +586,7 @@ async function backupGame(
     if (files.length > 5000) throw Error("Too many save files");
     if (files.some((p) => within(root, p)))
       throw Error("Save files overlap cloud folder");
-    const comparison = beforeUpdate
+    let comparison = beforeUpdate
       ? { state: "no-backup", version: undefined }
       : await compareSaves(base, root, files);
     // A smaller detected save set can indicate accidental deletion or a failed scan.
@@ -605,7 +605,36 @@ async function backupGame(
           throw Error("KRYSTA_RETRYABLE_READ: " + message);
         throw error;
       });
-      if (remote[0] && remote[0].files.length > files.length)
+      const head = remote[0];
+      const local = nativeSnapshot as LocalGameSnapshotContext | undefined;
+      if (head?.native && local) {
+        const { manifest } = readPrivateNativeEnvelope(head.native,head.id,shop,id,head.files);
+        const baseId = await privateSyncHeads.get(privateSyncHeadKey(key,identity!));
+        const baseRemote = remote.find(item => item.id === baseId);
+        let anchor: CloudSaveSyncAnchor | null = null;
+        if (baseRemote?.native) {
+          const baseManifest = readPrivateNativeEnvelope(baseRemote.native,baseRemote.id,shop,id,baseRemote.files).manifest;
+          anchor = {
+            schemaVersion: 4, environmentId: local.environmentId, baseSnapshotId: baseRemote.id,
+            baseVersion: 1, baseAggregateHash: buildCloudSaveAggregateHash({variants:baseManifest.variants, files:baseManifest.files}),
+            entries: baseManifest.files.map(file => ({variantId:file.variantId,rawPath:file.rawPath,relativePath:file.relativePath,hash:file.hash,sizeBytes:file.sizeBytes,...(file.stateMetadata ? {stateMetadata:file.stateMetadata} : {})})),
+            unresolvedRemoteEntryIds: [], updatedAt: baseRemote.createdAt,
+          };
+        }
+        const decision = planPrivateNativePreLaunch(local,manifest,anchor);
+        if (decision === "same") {
+          await rememberPrivateSyncHead(key,identity!,head.id).catch(error=>console.warn("[Krysta Cloud] Cannot store sync head",error));
+          confirmSaveSync(key,identity!,head.id);
+          await clearCloudIssue(identity!+":"+key,"Zapisy gry");
+          return false;
+        }
+        if (decision !== "local-ahead" || baseId !== head.id)
+          throw Error("SAVE_CONFLICT: Lokalne i zdalne zapisy wymagają uzgodnienia. Poprzednie kopie zachowano.");
+        // The verified common head authorizes a new local-only version even
+        // when its cached absolute paths originated on another PC.
+        comparison = {...comparison, state:"different", version:head.id};
+      }
+      if (head && head.files.length > files.length)
         throw Error("SAVE_CONFLICT: Brakuje lokalnych plików zapisów. Poprzednia kopia w chmurze została zachowana.");
       if (comparison.state === "same" && remote[0] && remote[0].id === comparison.version) {
         await rememberPrivateSyncHead(key,identity!,remote[0].id).catch(error=>console.warn("[Krysta Cloud] Cannot store sync head",error));
@@ -1758,13 +1787,26 @@ ipcMain.handle(
     return locked(key, async () => {
       if (isTrackedGameKeyRunning(key))
         throw Error("Close the game before comparing saves");
-      const files = await discover(shop, id);
+      let nativeSnapshot: LocalGameSnapshotContext | undefined;
+      const files = await discover(shop, id, undefined, snapshot => { nativeSnapshot = snapshot; });
       if (!provider || !identity) return compareSaves(base, root, files);
       try {
         const remote = (await listRemoteCloudSnapshots(provider, identity, remoteKey))[0];
         if (!remote) return {state:"no-backup",localFiles:files.length,cloudFiles:0};
         const result: Comparison = {state:"unavailable",version:remote.id,createdAt:remote.createdAt,localFiles:files.length,cloudFiles:remote.files.length};
-        if (!files.length || isTrackedGameKeyRunning(key)) return result;
+        if (isTrackedGameKeyRunning(key)) return result;
+        const local = nativeSnapshot as LocalGameSnapshotContext | undefined;
+        if (remote.native && local) {
+          const {manifest} = readPrivateNativeEnvelope(remote.native,remote.id,shop,id,remote.files);
+          const decision = planPrivateNativePreLaunch(local,manifest,null);
+          if (decision === "same") {
+            await rememberPrivateSyncHead(key,identity,remote.id).catch(error=>console.warn("[Krysta Cloud] Cannot store sync head",error));
+            confirmSaveSync(key,identity,remote.id);
+            await clearCloudIssue(identity+":"+key,"Zapisy gry");
+          } else confirmedSaveSync.delete(key);
+          return {...result,state:decision === "same" ? "same" : "different"};
+        }
+        if (!files.length) return result;
         await safeDirectory(root, base);
         const temp = path.join(base, ".compare-" + randomUUID());
         await fs.mkdir(temp);
