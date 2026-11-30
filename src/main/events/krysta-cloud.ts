@@ -269,32 +269,34 @@ async function discoverProfileSaveFolders(title: string, signal?: AbortSignal): 
   const found = new Set<string>();
   let deadline = Date.now() + 15000;
   let visited = 0;
-  const walk = async (dir: string, depth: number): Promise<void> => {
-    signal?.throwIfAborted();
-    if (depth > 3 || visited >= 8000 || Date.now() > deadline) return;
-    if (comparablePath(await fs.realpath(dir).catch(() => "")) !== comparablePath(dir)) return;
-    for (const entry of await fs.readdir(dir, { withFileTypes: true }).catch(() => [])) {
-      signal?.throwIfAborted();
-      if (++visited >= 8000 || Date.now() > deadline) return;
-      if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
-      const child = path.join(dir, entry.name);
-      if (key(entry.name) === target) {
-        for (const sub of await fs.readdir(child, { withFileTypes: true }).catch(() => [])) {
-          if (sub.isDirectory() && !sub.isSymbolicLink() && /^(?:save|saves|savedgames|savegames|savedata|savefiles)$/i.test(key(sub.name))) {
-            const folder = path.join(child, sub.name);
-            if (comparablePath(await fs.realpath(folder).catch(() => "")) === comparablePath(folder)) found.add(folder);
-          }
-        }
-      } else if (isKrystaSaveCandidate(path.join(child, "slot.sav"), true)) {
-        await walk(child, depth + 1);
-      }
-    }
-  };
-  // Each root gets its own search budget, so a large LocalAppData cannot starve Roaming.
+  // Breadth-first traversal prioritizes shallow game folders over large unrelated caches.
   for (const root of roots) {
     visited = 0;
     deadline = Date.now() + 15000;
-    await walk(root, 0);
+    const queue = [{ dir: root, depth: 0 }];
+    for (let i = 0; i < queue.length && visited < 8000 && Date.now() <= deadline; i++) {
+      signal?.throwIfAborted();
+      const { dir, depth } = queue[i];
+      if (comparablePath(await fs.realpath(dir).catch(() => "")) !== comparablePath(dir)) continue;
+      const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
+      for (const entry of entries) {
+        signal?.throwIfAborted();
+        if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+        const child = path.join(dir, entry.name);
+        if (key(entry.name) === target) {
+          if (comparablePath(await fs.realpath(child).catch(() => "")) !== comparablePath(child)) continue;
+          for (const sub of await fs.readdir(child, { withFileTypes: true }).catch(() => [])) {
+            if (sub.isDirectory() && !sub.isSymbolicLink() && /^(?:save|saves|savedgames|savegames|savedata|savefiles)$/i.test(key(sub.name))) {
+              const folder = path.join(child, sub.name);
+              if (comparablePath(await fs.realpath(folder).catch(() => "")) === comparablePath(folder)) found.add(folder);
+            }
+          }
+        } else if (depth < 3 && queue.length < 8000 && isKrystaSaveCandidate(path.join(child, "slot.sav"), true)) {
+          queue.push({ dir: child, depth: depth + 1 });
+        }
+      }
+      visited++;
+    }
   }
   if (found.size !== 1) {
     console.warn("[Krysta Cloud] Profile save folders", title, found.size);
@@ -348,7 +350,12 @@ async function discover(shop: GameShop, id: string, signal?: AbortSignal) {
   if (profileFiles.length) return verify(profileFiles, true);
   // Only fall back to a manifest result matching the actual game ID or exact
   // title. Never assume that an unrelated single returned entry belongs to it.
-  for (const identity of new Set([id,game.title].filter(Boolean))) {
+  const resolvedTitle = await Ludusavi.findTitle(shop, game.title, id, signal).catch(error => {
+    signal?.throwIfAborted();
+    console.warn("[Krysta Cloud] Title resolution failed", error);
+    return null;
+  });
+  for (const identity of new Set([id, game.title, resolvedTitle].filter((v): v is string => !!v))) {
     signal?.throwIfAborted();
     const data = await Ludusavi.getBackupPreview(shop,identity,context.pathContext.winePrefixPath,signal)
       .catch(error=>{signal?.throwIfAborted();console.warn("[Krysta Cloud] Ludusavi preview failed", identity, error);return null;});
