@@ -20,6 +20,13 @@ export class Ludusavi {
     process.platform === "win32" ? "ludusavi.exe" : "ludusavi";
 
   private static binaryPath = path.join(this.configPath, this.binaryName);
+  private static lastManifestAttempt = 0;
+  private static manifestUpdateArgs(): string[] {
+    const now=Date.now();
+    if(now-this.lastManifestAttempt<30*60_000)return [];
+    this.lastManifestAttempt=now;
+    return ["--try-manifest-update"];
+  }
 
   public static async getConfig() {
     await this.copyConfigFileToUserData();
@@ -81,7 +88,7 @@ export class Ludusavi {
       const args = [
         "--config",
         this.configPath,
-        "--try-manifest-update",
+        ...this.manifestUpdateArgs(),
         "backup",
         ...(Array.isArray(objectId) ? objectId : [objectId]),
         "--api",
@@ -96,7 +103,7 @@ export class Ludusavi {
       cp.execFile(
         this.binaryPath,
         args,
-        { signal, windowsHide: true, maxBuffer: 32 * 1024 * 1024 },
+        { signal, ...(preview ? {timeout:30000} : {}), windowsHide: true, maxBuffer: 32 * 1024 * 1024 },
         (err: cp.ExecFileException | null, stdout: string) => {
           if (err) {
             return reject(err);
@@ -121,13 +128,13 @@ export class Ludusavi {
   public static async findTitle(shop: GameShop, title: string, id: string, signal?: AbortSignal): Promise<string | null> {
     await this.getConfig();
     await this.copyBinaryToUserData();
-    const args = ["--config", this.configPath, "--try-manifest-update", "find", "--backup", "--multiple"];
+    const args = ["--config", this.configPath, ...this.manifestUpdateArgs(), "find", "--backup", "--multiple"];
     if (shop === "steam" && /^\d+$/.test(id)) args.push("--steam-id", id);
     else if (String(shop) === "gog" && /^\d+$/.test(id)) args.push("--gog-id", id);
     if (title.trim()) args.push("--normalized", "--", title);
     else if (args.length === 6) return null;
     return new Promise((resolve, reject) => {
-      cp.execFile(this.binaryPath, args, { signal, windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
+      cp.execFile(this.binaryPath, args, { signal, timeout: 15000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
         if (error) return reject(error);
         const titles = stdout.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
         resolve(titles.length === 1 ? titles[0] : null);
@@ -153,7 +160,7 @@ export class Ludusavi {
       const args = ["--config", this.configPath, "backup", objectId, "--api", "--force", "--preview"];
       if (winePrefix) args.push("--wine-prefix", winePrefix);
       return new Promise<LudusaviBackup>((resolve, reject) => {
-        cp.execFile(this.binaryPath, args, { signal, windowsHide: true, maxBuffer: 32 * 1024 * 1024 }, (err, stdout, stderr) => {
+        cp.execFile(this.binaryPath, args, { signal, timeout: 30000, windowsHide: true, maxBuffer: 32 * 1024 * 1024 }, (err, stdout, stderr) => {
           if (err) {
             console.warn("[Krysta Cloud] Legacy Ludusavi preview failed", stderr || err.message);
             return reject(err);
