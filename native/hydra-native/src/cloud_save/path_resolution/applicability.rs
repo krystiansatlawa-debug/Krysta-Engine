@@ -4,10 +4,12 @@ use super::types::PathResolutionContext;
 
 pub const FOREIGN_ENVIRONMENT_TOKEN: &str = "cloud_save_foreign_environment";
 
-const WINDOWS_ONLY_TOKENS: [&str; 9] = [
+const WINDOWS_ONLY_TOKENS: [&str; 11] = [
     "<winAppData>",
     "%APPDATA%",
     "<winLocalAppData>",
+    "<winLocalAppDataLow>",
+    "<winSavedGames>",
     "%LOCALAPPDATA%",
     "<winDocuments>",
     "<winPublic>",
