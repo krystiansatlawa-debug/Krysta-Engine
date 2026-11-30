@@ -6,6 +6,7 @@ import {
 import { app, dialog, ipcMain, shell, net } from "electron";
 import fs from "node:fs/promises";
 import { createReadStream } from "node:fs";
+import { execFile } from "node:child_process";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { db, gamesSublevel, levelKeys } from "@main/level";
@@ -334,6 +335,31 @@ async function discover(shop: GameShop, id: string, signal?: AbortSignal) {
   savePreviews.set(key,{count:files.length,files:files.slice(0,100),at:Date.now()});
   return files;
 }
+// Efxlve's original resolver runs out of process. Its result is a candidate,
+// never an authorization to upload the entire directory it names.
+async function discoverEfxlveSaveFiles(shop: GameShop, id: string, title: string, executablePath?: string, signal?: AbortSignal): Promise<string[]> {
+  if (process.platform !== "win32") return [];
+  const helper = path.join(app.isPackaged ? process.resourcesPath : app.getAppPath(), "efxlve-save-helper", "efxlve-save-helper.exe");
+  const install = executablePath ? path.dirname(executablePath) : "";
+  const result = await new Promise<string>((resolve, reject) => {
+    execFile(helper, [shop + "::" + id, title, install], {windowsHide:true, timeout:10000, maxBuffer:65536, signal}, (error, stdout) => error ? reject(error) : resolve(stdout));
+  });
+  signal?.throwIfAborted();
+  const candidate: unknown = JSON.parse(result);
+  if (typeof candidate !== "string" || !path.isAbsolute(candidate)) return [];
+  const folder = await validateCustomSaveFolder(candidate);
+  const roots = [app.getPath("documents"),app.getPath("appData"),process.env.LOCALAPPDATA,path.join(app.getPath("home"),"Saved Games"),path.join(app.getPath("home"),"AppData","LocalLow")].filter((v):v is string=>!!v);
+  // Upstream may return the parent of a single save file or shorten a title.
+  // For automatic backup, accept only an independently game-specific profile path.
+  const gameSpecific = roots.some(root => {
+    const relative = path.relative(root,folder);
+    return relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative) &&
+      relative.split(path.sep).some(part => profileGameFolderMatches(title,part));
+  });
+  if (!gameSpecific || (install && (within(folder,install) || within(install,folder)))) return [];
+  const files = await scanCustomSaveFolder(folder,signal);
+  return files.filter(file=>isProfileProgressFile(title,file));
+}
 async function discoverLocalFiles(shop: GameShop, id: string, signal?: AbortSignal) {
   signal?.throwIfAborted();
   const context = await getCloudSavePathContext(id, shop);
@@ -363,6 +389,15 @@ async function discoverLocalFiles(shop: GameShop, id: string, signal?: AbortSign
     const { discovery } = await discoverEmulatorSaveFiles(game,environment.environmentId);
     return verify(discovery.files.filter(file=>file.confidence==="exact").map(file=>file.absolutePath),true);
   }
+  const efxlve = await discoverEfxlveSaveFiles(shop,id,game.title,context.pathContext.executablePath,signal).catch(error=>{
+    signal?.throwIfAborted();
+    console.warn("[Krysta Cloud] Efxlve helper unavailable",error);
+    return [];
+  });
+  const efxlveFiles = await verify(efxlve,false);
+  // Do not replace an existing cloud backup's established discovery rules
+  // with an unverified subset. Existing native/manifest discovery remains the
+  // authority; the helper is only a fallback after the existing methods miss.
   const native = await (async () => {
     const { rules } = await NativeAddon.getSaveRulesForGame({
       shop, objectId: id, title: game.title, remoteId: game.remoteId ?? undefined,
@@ -390,7 +425,7 @@ async function discoverLocalFiles(shop: GameShop, id: string, signal?: AbortSign
     const files = await verify(selectLudusaviSaveFiles(data,[identity]),true);
     if (files.length) return files;
   }
-  return [];
+  return efxlveFiles;
 }
 // A green status means a confirmed save backup/comparison in this session,
  // not merely a connected account or an offline local snapshot.
