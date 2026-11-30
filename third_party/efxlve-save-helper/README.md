@@ -1,0 +1,5 @@
+# Efxlve save helper
+
+This separate GPL-3.0 program includes the original, unmodified `src-tauri/src/ludusavi.rs` from Efxlve Launcher v0.1.80, commit `c45ffa78eb931730303c69a50c139767154ab981`. Original project: https://github.com/efxlve/efxlve_launcher/tree/v0.1.80. Copyright remains with the upstream authors. The CLI adapter and build script in this directory are new and licensed GPL-3.0. See LICENSE. The embedded upstream data asset is obtained by the pinned build script. The helper is an independent executable communicating via ordinary command-line arguments and a JSON path; it does not share process memory or cloud credentials with Krysta.
+
+It only resolves a candidate save location. It does not back up, restore, or upload files. Krysta must validate any returned path independently. Full Efxlve cloud and store modules are not included; their Tauri and account-service dependencies require separate integration. Do not distribute combined binaries until license obligations, corresponding source, and integration tests have been reviewed.
