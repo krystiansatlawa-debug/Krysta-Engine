@@ -2016,7 +2016,7 @@ ipcMain.handle("krysta:cloud-hydra-overview",async(_e,shop:GameShop,id:string):P
         state="synced";
         if(identity){confirmSaveSync(key,identity,remote.id);await clearCloudIssue(identity+":"+key,"Zapisy gry");}
       }else if(!localFiles.length){state="partial";}
-      else if(allVerified&&localFiles.length===remoteFiles.length&&comparisons.every(file=>file.local&&file.remote)&&localNewer&&!remoteNewer){state="local-ahead";suggestedAction="upload";}
+      else if(allVerified&&comparisons.every(file=>file.local!==null)&&(localNewer||comparisons.some(file=>file.status==="local-only"))&&!remoteNewer){state="local-ahead";suggestedAction="upload";}
       else if(allVerified&&localFiles.length===remoteFiles.length&&comparisons.every(file=>file.local&&file.remote)&&remoteNewer&&!localNewer){state="remote-ahead";suggestedAction="restore";}
       else{state="conflict";suggestedAction="conflict";}
       const activeRemoteSnapshot=remote?{id:remote.id,version:versionCount,createdAt:remote.createdAt,updatedAt:remote.createdAt,fileCount:remoteFiles.length,totalSizeBytes:remoteSize,aggregateHash:""}:null;
@@ -2103,7 +2103,8 @@ export async function syncKrystaCloudBeforeLaunch(
       const mapping = mapRelocatedSaveFiles(remote.files.map(entry => entry.original), current, process.platform === "win32");
       let same = current.length === remote.files.length && !!mapping,
         canRestore = !!mapping;
-      let localNewer=false, cloudNewer=false;
+      const completeLocalMapping=!!mapping&&remote.files.every(entry=>comparablePath(mapping.get(entry.original)??"")===comparablePath(entry.original));
+      let localNewer=completeLocalMapping&&current.length>remote.files.length, cloudNewer=false;
       const remoteDate=Date.parse(remote.createdAt);
       for (const entry of remote.files) {
         const target = mapping?.get(entry.original);
@@ -2131,7 +2132,7 @@ export async function syncKrystaCloudBeforeLaunch(
       }
       if (same) { confirmSaveSync(key,identity,remote.id); await clearCloudIssue(identity+":"+key,"Zapisy gry"); }
       else confirmedSaveSync.delete(key);
-      return same ? null : { remote, canRestore, remoteKey:latestVersion!.remoteKey, title: game.title, localNewer, cloudNewer, complete:current.length===remote.files.length&&!!mapping };
+      return same ? null : { remote, canRestore, remoteKey:latestVersion!.remoteKey, title: game.title, localNewer, cloudNewer, complete:completeLocalMapping&&current.length>=remote.files.length };
     });
     if (!latest) {
       if(firstBackupFiles?.length){
