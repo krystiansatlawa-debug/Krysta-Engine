@@ -523,6 +523,31 @@ app.on("activate", () => {
 // Some Electron APIs can only be used after initialization finishes.
 // Top-level await blocks Electron startup when running through electron-vite.
 app.once("ready", initializeApp);
+// Record abnormal memory usage without logging normal activity or private data.
+app.once("ready", () => {
+  let lastWarning = 0;
+  const timer = setInterval(() => {
+    try {
+      const metrics = app.getAppMetrics();
+      const totalKiB = metrics.reduce((sum, item) => sum + item.memory.workingSetSize, 0);
+      if (totalKiB < 1536 * 1024 || Date.now() - lastWarning < 5 * 60_000) return;
+      lastWarning = Date.now();
+      const mainMemory = process.memoryUsage();
+      logger.warn("[Krysta Memory] High working set", {
+        totalMiB: Math.round(totalKiB / 1024),
+        mainHeapMiB: Math.round(mainMemory.heapUsed / 1048576),
+        mainExternalMiB: Math.round(mainMemory.external / 1048576),
+        processes: metrics.map(item => ({
+          pid: item.pid, type: item.type, workingSetMiB: Math.round(item.memory.workingSetSize / 1024)
+        }))
+      });
+    } catch (error) {
+      logger.warn("[Krysta Memory] Metrics unavailable", error);
+    }
+  }, 60_000);
+  timer.unref();
+  app.once("will-quit", () => clearInterval(timer));
+});
 if (process.env.KRYSTA_PERFORMANCE_DIAGNOSTICS === "1") {
   app.once("ready", () => {
     let samples = 0;
