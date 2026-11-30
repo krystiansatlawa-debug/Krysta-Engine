@@ -258,6 +258,52 @@ async function scanCustomSaveFolder(folder:string,signal?:AbortSignal) {
   await walk(root,0);
   return files.sort();
 }
+// Search only explicit save subdirectories of an exactly matching game title.
+async function discoverProfileSaveFolders(title: string, signal?: AbortSignal): Promise<string[]> {
+  if (process.platform !== "win32") return [];
+  const key = (v: string) => v.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  const target = key(title);
+  if (target.length < 5) return [];
+  const home = app.getPath("home");
+  const roots = [...new Set([process.env.LOCALAPPDATA, app.getPath("appData"), path.join(home, "AppData", "LocalLow"), app.getPath("documents"), path.join(home, "Saved Games")].filter((v): v is string => !!v))];
+  const found = new Set<string>();
+  let deadline = Date.now() + 15000;
+  let visited = 0;
+  const walk = async (dir: string, depth: number): Promise<void> => {
+    signal?.throwIfAborted();
+    if (depth > 3 || visited >= 8000 || Date.now() > deadline) return;
+    if (comparablePath(await fs.realpath(dir).catch(() => "")) !== comparablePath(dir)) return;
+    for (const entry of await fs.readdir(dir, { withFileTypes: true }).catch(() => [])) {
+      signal?.throwIfAborted();
+      if (++visited >= 8000 || Date.now() > deadline) return;
+      if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+      const child = path.join(dir, entry.name);
+      if (key(entry.name) === target) {
+        for (const sub of await fs.readdir(child, { withFileTypes: true }).catch(() => [])) {
+          if (sub.isDirectory() && !sub.isSymbolicLink() && /^(?:save|saves|savedgames|savegames|savedata|savefiles)$/i.test(key(sub.name))) {
+            const folder = path.join(child, sub.name);
+            if (comparablePath(await fs.realpath(folder).catch(() => "")) === comparablePath(folder)) found.add(folder);
+          }
+        }
+      } else if (isKrystaSaveCandidate(path.join(child, "slot.sav"), true)) {
+        await walk(child, depth + 1);
+      }
+    }
+  };
+  // Each root gets its own search budget, so a large LocalAppData cannot starve Roaming.
+  for (const root of roots) {
+    visited = 0;
+    deadline = Date.now() + 15000;
+    await walk(root, 0);
+  }
+  if (found.size !== 1) {
+    console.warn("[Krysta Cloud] Profile save folders", title, found.size);
+    return [];
+  }
+  const folder = [...found][0];
+  console.info("[Krysta Cloud] Matched profile save folder", folder);
+  return scanCustomSaveFolder(folder, signal);
+}
 async function discover(shop: GameShop, id: string, signal?: AbortSignal) {
   signal?.throwIfAborted();
   const context = await getCloudSavePathContext(id, shop);
@@ -274,7 +320,8 @@ async function discover(shop: GameShop, id: string, signal?: AbortSignal) {
       if (!path.isAbsolute(p) || !isKrystaSaveCandidate(p, precise)) continue;
       const info = await fs.lstat(p).catch(() => null);
       if (!info?.isFile() || info.isSymbolicLink()) continue;
-      const actual = await fs.realpath(p);
+      const actual = await fs.realpath(p).catch(() => null);
+      if (!actual) continue;
       // Reject paths redirected through a symlink/junction to another location.
       if (comparablePath(actual) !== comparablePath(p)) continue;
       files.set(comparablePath(actual), actual);
@@ -297,13 +344,15 @@ async function discover(shop: GameShop, id: string, signal?: AbortSignal) {
   })().catch(error=>{signal?.throwIfAborted();console.warn("[Krysta Cloud] Save rule scan unavailable",error);return [];});
   const preciseFiles = await verify(native,true);
   if (preciseFiles.length) return preciseFiles;
+  const profileFiles = await discoverProfileSaveFolders(game.title, signal).catch(error => { signal?.throwIfAborted(); console.warn("[Krysta Cloud] Profile scan failed", error); return []; });
+  if (profileFiles.length) return verify(profileFiles, true);
   // Only fall back to a manifest result matching the actual game ID or exact
   // title. Never assume that an unrelated single returned entry belongs to it.
   for (const identity of new Set([id,game.title].filter(Boolean))) {
     signal?.throwIfAborted();
     const data = await Ludusavi.getBackupPreview(shop,identity,context.pathContext.winePrefixPath,signal)
-      .catch(()=>{signal?.throwIfAborted();return null;});
-    const files = await verify(selectLudusaviSaveFiles(data,[identity]),false);
+      .catch(error=>{signal?.throwIfAborted();console.warn("[Krysta Cloud] Ludusavi preview failed", identity, error);return null;});
+    const files = await verify(selectLudusaviSaveFiles(data,[identity]),true);
     if (files.length) return files;
   }
   return [];
