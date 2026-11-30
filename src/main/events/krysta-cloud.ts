@@ -321,7 +321,19 @@ async function discoverProfileSaveFolders(title: string, signal?: AbortSignal): 
   }
   return [...found.values()][0];
 }
+const savePreviews = new Map<string,{count:number;files:string[];at:number}>();
 async function discover(shop: GameShop, id: string, signal?: AbortSignal) {
+  const files = await discoverLocalFiles(shop,id,signal);
+  signal?.throwIfAborted();
+  const key = levelKeys.game(shop,id);
+  if (savePreviews.size >= 1000 && !savePreviews.has(key)) {
+    const oldest = savePreviews.keys().next().value;
+    if (oldest !== undefined) savePreviews.delete(oldest);
+  }
+  savePreviews.set(key,{count:files.length,files:files.slice(0,100),at:Date.now()});
+  return files;
+}
+async function discoverLocalFiles(shop: GameShop, id: string, signal?: AbortSignal) {
   signal?.throwIfAborted();
   const context = await getCloudSavePathContext(id, shop);
   const game = context.game;
@@ -395,11 +407,12 @@ async function saveFolderGameKey(shop:GameShop,id:string) {
 }
 ipcMain.handle("krysta:save-folder-status",async(_e,shop:GameShop,id:string)=>{
   const key=await saveFolderGameKey(shop,id);
-  return {folder:await customSaveFolders.get(key)??null};
+  return {folder:await customSaveFolders.get(key)??null,preview:savePreviews.get(key)??null};
 });
 ipcMain.handle("krysta:save-folder-scan",async(_e,shop:GameShop,id:string)=>{
   const key=await saveFolderGameKey(shop,id);
   if(hasTrackedGamesRunning())throw Error("Close the game before scanning saves");
+  if(backgroundBusy || isGameBoostBackgroundSyncPaused())throw Error("KRYSTA_CLOUD_BUSY");
   return locked(key,async()=>{
     const folder=await customSaveFolders.get(key)??null;
     const files=await discover(shop,id);
@@ -425,6 +438,7 @@ ipcMain.handle("krysta:save-folder-change",async(_e,shop:GameShop,id:string,acti
       await customSaveFolders.del(key);
     }
     confirmedSaveSync.delete(key);
+    savePreviews.delete(key);
     initialScanScope=undefined;
     syncSelectionChanged();
     // Recheck just this game when the private cloud is enabled.
@@ -1530,7 +1544,7 @@ ipcMain.handle("krysta:cloud-warning-status", async (_e,shop:GameShop,id:string)
 onTrackedGamesRunningChange(() => {
   const now = new Set(gamesPlaytime.keys());
   if (hasTrackedGamesRunning()) backgroundController?.abort();
-  for (const key of now) confirmedSaveSync.delete(key);
+  for (const key of now) { confirmedSaveSync.delete(key); savePreviews.delete(key); }
   const exited = [...previousRunning].filter(key=>!now.has(key));
   const started = [...now].filter(key=>!previousRunning.has(key));
   previousRunning = now;
