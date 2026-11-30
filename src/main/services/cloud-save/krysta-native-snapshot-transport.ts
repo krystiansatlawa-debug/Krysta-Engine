@@ -1,5 +1,7 @@
 import type { GameShop, LocalGameSnapshotContext, RestoreManifestResponse, SnapshotFile } from "@types";
-import { cloudSaveFileKey, validateRestoreManifest } from "./cloud-save-contract";
+import { cloudSaveFileKey, validateRestoreManifest } from "./cloud-save-contract.js";
+import { mergeUserVariantSnapshots } from "./merge-user-variant-snapshots.js";
+import type { CloudSaveSyncAnchor } from "@types";
 
 type BackupEntry = { name: string; original: string; size: number; sha256?: string };
 type NativeEnvelope = {
@@ -73,4 +75,36 @@ export function readPrivateNativeEnvelope(
     used.add(item.key);
   }
   return { manifest, byName };
+}
+
+/** Use Hydra's three-way merge, but do not delete saves or automatically
+ * overwrite divergent local progress in the private history transport. */
+export function planPrivateNativePreLaunch(
+  local: LocalGameSnapshotContext,
+  remote: RestoreManifestResponse,
+  base: CloudSaveSyncAnchor | null
+): "same" | "local-ahead" | "restore" | "conflict" {
+  const merge = mergeUserVariantSnapshots({
+    local, remoteVariants: remote.variants, remoteFiles: remote.files,
+    base, direction: "restore-only",
+  });
+  const remoteById = new Map(remote.files.map(file => [cloudSaveFileKey(file), file]));
+  const matchesRemote = (file: SnapshotFile) => {
+    const other = remoteById.get(cloudSaveFileKey(file));
+    return other?.hash === file.hash && other.sizeBytes === file.sizeBytes;
+  };
+  if (local.files.length === remote.files.length && local.files.every(matchesRemote)) return "same";
+  if (merge.conflicts.length || merge.deleteLocalEntryIds.length || merge.deleteRemoteEntryIds.length)
+    return "conflict";
+  const restoreIds = new Set(merge.restoreEntryIds);
+  const localById = new Map(local.files.map(file => [cloudSaveFileKey(file), file]));
+  const remoteCovered = remote.files.every(file => {
+    const entryId = cloudSaveFileKey(file);
+    const existing = localById.get(entryId);
+    return (existing?.hash === file.hash && existing.sizeBytes === file.sizeBytes) || restoreIds.has(entryId);
+  });
+  if (restoreIds.size && remoteCovered && merge.files.length === remote.files.length &&
+      merge.files.every(matchesRemote)) return "restore";
+  if (!restoreIds.size && local.files.length && !merge.partial) return "local-ahead";
+  return "conflict";
 }
