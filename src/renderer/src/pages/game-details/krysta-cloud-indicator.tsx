@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { ClockIcon } from "@primer/octicons-react";
 import { Button, Modal } from "@renderer/components";
 import { CloudArrowUpIcon, FolderOpenIcon, FileIcon, MonitorIcon } from "@phosphor-icons/react";
+import { CloudSaveDialog, CloudSaveAutomaticToggle } from "./cloud-save-v2/cloud-save-modal";
 import { CloudSaveStatusIcon } from "./cloud-save-v2/cloud-save-status-icon";
 import type { CloudSavePresentationIcon, CloudSavePresentationTone } from "./cloud-save-v2/cloud-save-presentation";
 import "./cloud-save-v2/cloud-save-v2.scss";
@@ -108,22 +109,16 @@ function KrystaCloudPopup({shop,objectId,status,onClose,onAdvanced}:{shop:string
   const saveCount=folder?.preview?.count;
   const toggleTitle=pl?(automaticEnabled?"Automatyczna synchronizacja włączona":"Automatyczna synchronizacja wyłączona"):(automaticEnabled?"Automatic synchronization enabled":"Automatic synchronization disabled");
   return <>
-    <Modal visible={!showFiles} title={pl?"Zapisy w chmurze":"Cloud saves"} description={providerName} onClose={onClose} className="cloud-save-v2__dialog">
-      <div className="cloud-save-v2__dialog-content">
+    <CloudSaveDialog visible={!showFiles} title={pl?"Zapisy w chmurze":"Cloud saves"} description={providerName} onClose={onClose}>
         <div className="cloud-save-v2__modal">
-          <div className="cloud-save-v2__toggle-row">
-            <div className="cloud-save-v2__toggle-copy">
-              <strong>{toggleTitle}</strong>
-              <span>{pl?"Synchronizuj zapisy gry automatycznie.":"Automatically synchronize game saves."}</span>
-            </div>
-            <button type="button" role="switch" aria-checked={automaticEnabled} aria-label={toggleTitle}
-              disabled={!cfg?.autoBackup||provider!=="google"||!selection||toggleBusy||syncing}
-              title={!cfg?.autoBackup?(pl?"Włącz automatyczną synchronizację w ustawieniach globalnych.":"Enable automatic synchronization in global settings."):undefined}
-              className={`cloud-save-v2__switch ${automaticEnabled?"cloud-save-v2__switch--enabled":""}`}
-              onClick={()=>void toggleAutomatic()}>
-              <span className="cloud-save-v2__switch-thumb"/>
-            </button>
-          </div>
+          <CloudSaveAutomaticToggle
+            title={toggleTitle}
+            description={pl?"Synchronizuj zapisy gry automatycznie.":"Automatically synchronize game saves."}
+            enabled={automaticEnabled}
+            disabled={!cfg?.autoBackup||provider!=="google"||!selection||toggleBusy||syncing}
+            hint={!cfg?.autoBackup?(pl?"Włącz automatyczną synchronizację w ustawieniach globalnych.":"Enable automatic synchronization in global settings."):undefined}
+            onChange={()=>void toggleAutomatic()}
+          />
           {error&&<p className="cloud-save-v2__error" role="alert">{pl?"Nie udało się wykonać operacji.":"Operation failed."}</p>}
           <section className="cloud-save-v2__active-snapshot">
             <article className="cloud-save-v2__snapshot cloud-save-v2__snapshot--active">
@@ -158,8 +153,7 @@ function KrystaCloudPopup({shop,objectId,status,onClose,onAdvanced}:{shop:string
             </article>
           </section>
         </div>
-      </div>
-    </Modal>
+    </CloudSaveDialog>
     {showFiles&&<Modal visible title={pl?"Lokalizacje zapisów":"Save locations"} description={providerName}
       onClose={()=>setShowFiles(false)} className="cloud-save-v2__file-browser-modal">
       <div className="cloud-save-v2__file-browser">

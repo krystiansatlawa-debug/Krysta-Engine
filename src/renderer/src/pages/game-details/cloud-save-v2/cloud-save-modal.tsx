@@ -623,28 +623,18 @@ export function CloudSavePanel({
 
   return (
     <div className="cloud-save-v2__modal">
-      <div className="cloud-save-v2__toggle-row">
-        <div className="cloud-save-v2__toggle-copy">
-          <strong>{cloudSaveToggleTitle}</strong>
-          <span>{t("cloud_save_v2_toggle_description")}</span>
-        </div>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={isCloudSaveEnabled}
-          aria-label={cloudSaveToggleTitle}
-          disabled={
-            isUpdatingAutomaticSync ||
-            !hasExecutablePath ||
-            (retroArchNeedsConfig && !isCloudSaveEnabled) ||
-            isAutomaticSyncEnabled === null
-          }
-          className={`cloud-save-v2__switch ${isCloudSaveEnabled ? "cloud-save-v2__switch--enabled" : ""}`}
-          onClick={() => void handleAutomaticSyncChange()}
-        >
-          <span className="cloud-save-v2__switch-thumb" />
-        </button>
-      </div>
+      <CloudSaveAutomaticToggle
+        title={cloudSaveToggleTitle}
+        description={t("cloud_save_v2_toggle_description")}
+        enabled={isCloudSaveEnabled}
+        disabled={
+          isUpdatingAutomaticSync ||
+          !hasExecutablePath ||
+          (retroArchNeedsConfig && !isCloudSaveEnabled) ||
+          isAutomaticSyncEnabled === null
+        }
+        onChange={() => void handleAutomaticSyncChange()}
+      />
 
       {showLaunchConflictWarning && overview?.state === "conflict" && (
         <p className="cloud-save-v2__launch-conflict-warning">
@@ -705,24 +695,52 @@ export function CloudSavePanel({
   );
 }
 
+export function CloudSaveAutomaticToggle({
+  title, description, enabled, disabled, onChange, hint,
+}: Readonly<{
+  title: string; description: string; enabled: boolean;
+  disabled: boolean; onChange: () => void; hint?: string;
+}>) {
+  return (
+    <div className="cloud-save-v2__toggle-row">
+      <div className="cloud-save-v2__toggle-copy">
+        <strong>{title}</strong>
+        <span>{description}</span>
+      </div>
+      <button type="button" role="switch" aria-checked={enabled}
+        aria-label={title} disabled={disabled} title={hint}
+        className={`cloud-save-v2__switch ${enabled ? "cloud-save-v2__switch--enabled" : ""}`}
+        onClick={onChange}>
+        <span className="cloud-save-v2__switch-thumb" />
+      </button>
+    </div>
+  );
+}
+
+export function CloudSaveDialog({
+  visible, title, description, onClose, children,
+}: Readonly<{
+  visible: boolean; title: string; description: string;
+  onClose: () => void; children: ReactNode;
+}>) {
+  return (
+    <Modal className="cloud-save-v2__dialog" visible={visible}
+      title={title} description={description} onClose={onClose}>
+      <div className="cloud-save-v2__dialog-content">{children}</div>
+    </Modal>
+  );
+}
+
 export function CloudSaveModal({
   visible,
   onClose,
   ...panelProps
 }: Readonly<CloudSaveModalProps>) {
   const { t } = useTranslation("game_details");
-
   return (
-    <Modal
-      className="cloud-save-v2__dialog"
-      visible={visible}
-      title={t("cloud_save_v2_modal_title")}
-      description={t("cloud_save_v2_modal_description")}
-      onClose={onClose}
-    >
-      <div className="cloud-save-v2__dialog-content">
-        <CloudSavePanel {...panelProps} active={visible} />
-      </div>
-    </Modal>
+    <CloudSaveDialog visible={visible} title={t("cloud_save_v2_modal_title")}
+      description={t("cloud_save_v2_modal_description")} onClose={onClose}>
+      <CloudSavePanel {...panelProps} active={visible} />
+    </CloudSaveDialog>
   );
 }

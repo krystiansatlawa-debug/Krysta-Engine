@@ -10,13 +10,16 @@ import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { db, gamesSublevel, levelKeys } from "@main/level";
 import { publishKrystaNotification } from "@main/services/notifications/krysta-notifications";
-import { Ludusavi } from "@main/services/ludusavi";
-import { getCloudSavePathContext, getCloudSaveGameContext } from "@main/services/cloud-save/cloud-save-game-context";
-import { discoverEmulatorSaveFiles } from "@main/services/cloud-save/emulator-save-provider";
-import { isKrystaSaveCandidate, selectLudusaviSaveFiles, profileGameFolderMatches, isProfileSaveDirectory, isProfileProgressFile, mapRelocatedSaveFiles, compareSaveFormats } from "@main/services/cloud-save/krysta-save-discovery";
-import { NativeAddon } from "@main/services/native-addon";
-import { SystemPath } from "@main/services/system-path";
-import { getRecompilationSaveRules } from "@main/services/cloud-save/recompilation-cloud-save";
+import { getCloudSaveGameContext } from "@main/services/cloud-save/cloud-save-game-context";
+import { buildLocalGameSnapshotContext } from "@main/services/cloud-save/build-local-game-snapshot";
+import { buildPrivateNativeEnvelope, readPrivateNativeEnvelope, planPrivateNativePreLaunch } from "@main/services/cloud-save/krysta-native-snapshot-transport";
+import { cloudSaveFileKey } from "@main/services/cloud-save/cloud-save-contract";
+import { buildCloudSaveAggregateHash } from "@main/services/cloud-save/snapshot-aggregate-hash";
+import { resolveRestoreManifestTargets } from "@main/services/cloud-save/resolve-remote-snapshot-targets";
+import { replaceRestoreTargets } from "@main/services/cloud-save/replace-restore-targets";
+import type { LocalGameSnapshotContext, CloudSaveSyncAnchor } from "@types";
+import { assertEmulatorDiscIdentity } from "@main/services/cloud-save/emulator-disc-identity.js";
+import { isKrystaSaveCandidate, mapRelocatedSaveFiles, compareSaveFormats } from "@main/services/cloud-save/krysta-save-discovery";
 import { waitForGameBoostBackgroundSync, isGameBoostBackgroundSyncPaused } from "@main/services/game-boost-background-sync";
 import {
   gamesPlaytime,
@@ -258,73 +261,10 @@ async function scanCustomSaveFolder(folder:string,signal?:AbortSignal) {
   return files.sort();
 }
 // Discover nested save folders only under a verified game directory.
-async function discoverProfileSaveFolders(title: string, signal?: AbortSignal): Promise<string[]> {
-  if (process.platform !== "win32") return [];
-  const home = app.getPath("home");
-  const roots = [...new Set([process.env.LOCALAPPDATA, app.getPath("appData"), path.join(home, "AppData", "LocalLow"), app.getPath("documents"), path.join(home, "Saved Games"), process.env.PUBLIC ? path.join(process.env.PUBLIC, "Documents") : undefined].filter((v): v is string => !!v))];
-  const found = new Map<string, string[]>();
-  const safeDir = async (dir: string) => comparablePath(await fs.realpath(dir).catch(() => "")) === comparablePath(dir);
-  const read = async (dir: string) => fs.readdir(dir, { withFileTypes: true }).catch(() => []);
-  const scanGame = async (gameDir: string) => {
-    const queue = [{ dir: gameDir, depth: 0, profile: false }];
-    const deadline = Date.now() + 10000;
-    for (let i = 0; i < queue.length && i < 2500 && Date.now() <= deadline; i++) {
-      signal?.throwIfAborted();
-      const { dir, depth, profile } = queue[i];
-      if (!await safeDir(dir)) continue;
-      if (isProfileSaveDirectory(path.basename(dir))) {
-        const files = await scanCustomSaveFolder(dir, signal).catch(error => {
-          signal?.throwIfAborted();
-          console.warn("[Krysta Cloud] Save folder scan failed", dir, error);
-          return [];
-        });
-        if (files.length) found.set(comparablePath(dir), files);
-        continue;
-      }
-      const inProfile = profile || /^(?:profiles?|players)$/i.test(path.basename(dir));
-      const progress: string[] = [];
-      for (const entry of await read(dir)) {
-        signal?.throwIfAborted();
-        if (entry.isSymbolicLink()) continue;
-        const child = path.join(dir, entry.name);
-        if (entry.isDirectory() && depth < 8 && queue.length < 2500 && isKrystaSaveCandidate(path.join(child, "slot.sav"), true)) {
-          queue.push({ dir: child, depth: depth + 1, profile: inProfile });
-        } else if (entry.isFile() && inProfile && isProfileProgressFile(title, child)) {
-          progress.push(child);
-        }
-      }
-      if (progress.length) found.set(comparablePath(dir), progress);
-    }
-  };
-  for (const root of roots) {
-    const deadline = Date.now() + 15000;
-    const queue = [{ dir: root, depth: 0 }];
-    for (let i = 0; i < queue.length && i < 8000 && Date.now() <= deadline; i++) {
-      signal?.throwIfAborted();
-      const { dir, depth } = queue[i];
-      if (!await safeDir(dir)) continue;
-      for (const entry of await read(dir)) {
-        signal?.throwIfAborted();
-        if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
-        const child = path.join(dir, entry.name);
-        if (profileGameFolderMatches(title, entry.name)) {
-          await scanGame(child);
-        } else if (depth < 3 && queue.length < 8000 && isKrystaSaveCandidate(path.join(child, "slot.sav"), true)) {
-          queue.push({ dir: child, depth: depth + 1 });
-        }
-      }
-    }
-  }
-  if (found.size !== 1) {
-    console.warn("[Krysta Cloud] Profile save folders", title, found.size);
-    return [];
-  }
-  return [...found.values()][0];
-}
 const savePreviews = new Map<string,{count:number;files:string[];at:number}>();
 let savePreviewController:AbortController|undefined;
-async function discover(shop: GameShop, id: string, signal?: AbortSignal) {
-  const files = await discoverLocalFiles(shop,id,signal);
+async function discover(shop: GameShop, id: string, signal?: AbortSignal, onSnapshot?: (snapshot: LocalGameSnapshotContext) => void) {
+  const files = await discoverLocalFiles(shop,id,signal,onSnapshot);
   signal?.throwIfAborted();
   const key = levelKeys.game(shop,id);
   if (savePreviews.size >= 1000 && !savePreviews.has(key)) {
@@ -334,83 +274,51 @@ async function discover(shop: GameShop, id: string, signal?: AbortSignal) {
   savePreviews.set(key,{count:files.length,files:files.slice(0,100),at:Date.now()});
   return files;
 }
-async function discoverLocalFiles(shop: GameShop, id: string, signal?: AbortSignal) {
+async function discoverLocalFiles(shop: GameShop, id: string, signal?: AbortSignal, onSnapshot?: (snapshot: LocalGameSnapshotContext) => void) {
   signal?.throwIfAborted();
-  const context = await getCloudSavePathContext(id, shop);
-  const game = context.game;
-  if (!game || game.isDeleted) return [];
-  const custom=await customSaveFolders.get(levelKeys.game(shop,id));
-  // An explicit location is authoritative; never silently fall back to another folder.
-  if(custom)return scanCustomSaveFolder(custom,signal);
-  const verify = async (paths: string[], precise: boolean) => {
-    if (paths.length > 5000) throw Error("Too many detected save files");
-    const files = new Map<string,string>();
-    for (const p of new Set(paths)) {
-      signal?.throwIfAborted();
-      if (!path.isAbsolute(p) || !isKrystaSaveCandidate(p, precise)) continue;
-      const info = await fs.lstat(p).catch(() => null);
-      if (!info?.isFile() || info.isSymbolicLink()) continue;
-      const actual = await fs.realpath(p).catch(() => null);
-      if (!actual) continue;
-      // Reject paths redirected through a symlink/junction to another location.
-      if (comparablePath(actual) !== comparablePath(p)) continue;
-      files.set(comparablePath(actual), actual);
-    }
-    return [...files.values()].sort();
-  };
-  if (context.emulatorProvider) {
-    const environment = await getCloudSaveGameContext(id,shop);
-    const { discovery } = await discoverEmulatorSaveFiles(game,environment.environmentId);
-    return verify(discovery.files.filter(file=>file.confidence==="exact").map(file=>file.absolutePath),true);
-  }
-  const native = await (async () => {
-    const { rules } = await NativeAddon.getSaveRulesForGame({
-      shop, objectId: id, title: game.title, remoteId: game.remoteId ?? undefined,
-      userDataPath: SystemPath.getPath("userData"),
-      recompilationRules: getRecompilationSaveRules(context.pathContext, game.executablePath)
-    });
-    signal?.throwIfAborted();
-    const saveRules = rules.filter(({ tags }) => tags.includes("save"));
-    const additionalRules = rules.filter(({ tags }) => !tags.includes("save") && !tags.includes("config"));
-    const exact = await NativeAddon.scanLocalSaveRuleFiles(context.pathContext, saveRules);
-    signal?.throwIfAborted();
-    const verified = await verify(exact, true);
-    if (verified.length) return verified;
-    // Some upstream manifest paths have no save tag. Use only game-specific
-    // rules and require positive save evidence for these less precise paths.
-    const additional = await NativeAddon.scanLocalSaveRuleFiles(context.pathContext, additionalRules);
-    return verify(additional, false);
-  })().catch(error=>{signal?.throwIfAborted();console.warn("[Krysta Cloud] Save rule scan unavailable",error);return [];});
-  if (native.length) return native;
-  // Only fall back to a manifest result matching the actual game ID or exact
-  // title. Never assume that an unrelated single returned entry belongs to it.
-  const resolvedTitle = await Ludusavi.findTitle(shop, game.title, id, signal).catch(error => {
-    signal?.throwIfAborted();
-    console.warn("[Krysta Cloud] Title resolution failed", error);
-    return null;
+  const context = await getCloudSaveGameContext(id, shop);
+  if (!context.game || context.game.isDeleted) return [];
+  const custom = await customSaveFolders.get(levelKeys.game(shop, id));
+  // Keep the existing explicit Krysta location authoritative for old backups.
+  if (custom) return scanCustomSaveFolder(custom, signal);
+
+  // The same native pipeline as Hydra Cloud, including resolved environments,
+  // emulator providers, custom bindings, coverage and persistent hash cache.
+  // No second manifest scanner or broad profile-directory crawl.
+  const identity = await assertEmulatorDiscIdentity(context.game);
+  const snapshot = await buildLocalGameSnapshotContext(id, shop, context, {
+    // Private cloud has its own manually selected folder and does not depend on a Hydra account.
+    customPathBindings: { ready: [], unresolved: [] },
+    savedataTitleIds: identity?.savedataTitleIds,
   });
-  for (const identity of new Set([id, game.title, resolvedTitle].filter((v): v is string => !!v))) {
+  if (snapshot.sourceFiles.length > 5000) throw Error("Too many detected save files");
+  signal?.throwIfAborted();
+  const paths = new Map<string, string>();
+  for (const source of snapshot.sourceFiles) {
     signal?.throwIfAborted();
-    const data = await Ludusavi.getBackupPreview(shop,identity,context.pathContext.winePrefixPath,signal)
-      .catch(error=>{signal?.throwIfAborted();console.warn("[Krysta Cloud] Ludusavi preview failed", identity, error);return null;});
-    const files = await verify(selectLudusaviSaveFiles(data,[identity]),true);
-    if (files.length) return files;
+    const p = source.absolutePath;
+    if (!path.isAbsolute(p)) throw Error("Invalid Hydra save source");
+    const info = await fs.lstat(p);
+    if (!info.isFile() || info.isSymbolicLink())
+      throw Error("Unsafe Hydra save source");
+    const actual = await fs.realpath(p);
+    if (comparablePath(actual) !== comparablePath(p))
+      throw Error("Redirected Hydra save source");
+    paths.set(comparablePath(actual), actual);
   }
-  // Only crawl profile directories after the targeted native and Ludusavi
-  // manifest paths have failed. A false-positive profile result must not
-  // prevent an exact manifest lookup.
-  const profileFiles = await discoverProfileSaveFolders(game.title, signal).catch(error => {
-    signal?.throwIfAborted();
-    console.warn("[Krysta Cloud] Profile scan failed", error);
-    return [];
-  });
-  return verify(profileFiles, true);
+  onSnapshot?.(snapshot);
+  return [...paths.values()].sort();
 }
 // A green status means a confirmed save backup/comparison in this session,
  // not merely a connected account or an offline local snapshot.
 const confirmedSaveSync = new Map<string,{identity:string;version:string;at:string}>();
+const privateSyncHeads = db.sublevel<string, string>("krysta-native-sync-head-v1", {valueEncoding:"json"});
+const privateSyncHeadKey = (key: string, identity: string) => JSON.stringify([identity,key]);
 function confirmSaveSync(key:string,identity:string,version:string) {
   confirmedSaveSync.set(key,{identity,version,at:new Date().toISOString()});
+}
+async function rememberPrivateSyncHead(key: string, identity: string, version: string) {
+  await privateSyncHeads.put(privateSyncHeadKey(key,identity),version);
 }
 const locks = new Set<string>();
 async function saveFolderGameKey(shop:GameShop,id:string) {
@@ -589,7 +497,7 @@ async function flushPendingCloudSaves() {
         await locked(ctx.remoteKey,async () => {
           if (hasTrackedGamesRunning()) return;
           const remote = await listRemoteCloudSnapshots(item.provider,item.identity,ctx.remoteKey);
-          if (remote.some(m=>m.id===item.version)) { await pendingCloudSaves.del(queueKey); if (remote[0]?.id===item.version) confirmSaveSync(ctx.key,item.identity,item.version); await clearCloudIssue(item.identity+":"+ctx.key,"Zapisy gry"); return; }
+          if (remote.some(m=>m.id===item.version)) { await pendingCloudSaves.del(queueKey); if (remote[0]?.id===item.version) { await rememberPrivateSyncHead(ctx.key,item.identity,item.version).catch(error=>console.warn("[Krysta Cloud] Cannot store sync head",error)); confirmSaveSync(ctx.key,item.identity,item.version); } await clearCloudIssue(item.identity+":"+ctx.key,"Zapisy gry"); return; }
           if ((remote[0]?.id ?? null) !== item.expectedRemote) {
             await reportCloudIssue(item.identity+":"+ctx.key,"Zapisy gry","SAVE_CONFLICT",ctx.game.title);
             await pendingCloudSaves.put(queueKey,{...item,nextAttemptAt:Date.now()+15*60_000});
@@ -621,6 +529,7 @@ async function flushPendingCloudSaves() {
           if (hasTrackedGamesRunning() || latest.provider!==item.provider || (item.automatic && (!latest.autoBackup || !await selected(latest,"backupSaves",ctx.key)))) return;
           await uploadCloudSnapshot(item.provider,item.identity,ctx.remoteKey,item.version,dir,names, () => hasTrackedGamesRunning() || isGameBoostBackgroundSyncPaused(),ctx.game.title);
           await pendingCloudSaves.del(queueKey);
+          await rememberPrivateSyncHead(ctx.key,item.identity,item.version).catch(error=>console.warn("[Krysta Cloud] Cannot store sync head",error));
           confirmSaveSync(ctx.key,item.identity,item.version);
           await clearCloudIssue(item.identity+":"+ctx.key,"Zapisy gry");
         });
@@ -666,17 +575,18 @@ async function backupGame(
       }
     }
     if (automatic && hasTrackedGamesRunning()) throw Error("KRYSTA_CLOUD_PAUSED");
-    const files = await discover(shop, id, signal);
+    let nativeSnapshot: LocalGameSnapshotContext | undefined;
+    const files = await discover(shop, id, signal, snapshot => { nativeSnapshot = snapshot; });
     if (signal?.aborted || (automatic && hasTrackedGamesRunning())) throw Error("KRYSTA_CLOUD_PAUSED");
     if (!files.length) {
       throw Error(
-        "KRYSTA_NO_SAVE_FILES: Hydra i Ludusavi nie wykryły plików zapisów / No save files detected"
+        "KRYSTA_NO_SAVE_FILES: Hydra Cloud nie wykryła plików zapisów / No save files detected"
       );
     }
     if (files.length > 5000) throw Error("Too many save files");
     if (files.some((p) => within(root, p)))
       throw Error("Save files overlap cloud folder");
-    const comparison = beforeUpdate
+    let comparison = beforeUpdate
       ? { state: "no-backup", version: undefined }
       : await compareSaves(base, root, files);
     // A smaller detected save set can indicate accidental deletion or a failed scan.
@@ -695,9 +605,39 @@ async function backupGame(
           throw Error("KRYSTA_RETRYABLE_READ: " + message);
         throw error;
       });
-      if (remote[0] && remote[0].files.length > files.length)
+      const head = remote[0];
+      const local = nativeSnapshot as LocalGameSnapshotContext | undefined;
+      if (head?.native && local) {
+        const { manifest } = readPrivateNativeEnvelope(head.native,head.id,shop,id,head.files);
+        const baseId = await privateSyncHeads.get(privateSyncHeadKey(key,identity!));
+        const baseRemote = remote.find(item => item.id === baseId);
+        let anchor: CloudSaveSyncAnchor | null = null;
+        if (baseRemote?.native) {
+          const baseManifest = readPrivateNativeEnvelope(baseRemote.native,baseRemote.id,shop,id,baseRemote.files).manifest;
+          anchor = {
+            schemaVersion: 4, environmentId: local.environmentId, baseSnapshotId: baseRemote.id,
+            baseVersion: 1, baseAggregateHash: buildCloudSaveAggregateHash({variants:baseManifest.variants, files:baseManifest.files}),
+            entries: baseManifest.files.map(file => ({variantId:file.variantId,rawPath:file.rawPath,relativePath:file.relativePath,hash:file.hash,sizeBytes:file.sizeBytes,...(file.stateMetadata ? {stateMetadata:file.stateMetadata} : {})})),
+            unresolvedRemoteEntryIds: [], updatedAt: baseRemote.createdAt,
+          };
+        }
+        const decision = planPrivateNativePreLaunch(local,manifest,anchor);
+        if (decision === "same") {
+          await rememberPrivateSyncHead(key,identity!,head.id).catch(error=>console.warn("[Krysta Cloud] Cannot store sync head",error));
+          confirmSaveSync(key,identity!,head.id);
+          await clearCloudIssue(identity!+":"+key,"Zapisy gry");
+          return false;
+        }
+        if (decision !== "local-ahead" || baseId !== head.id)
+          throw Error("SAVE_CONFLICT: Lokalne i zdalne zapisy wymagają uzgodnienia. Poprzednie kopie zachowano.");
+        // The verified common head authorizes a new local-only version even
+        // when its cached absolute paths originated on another PC.
+        comparison = {...comparison, state:"different", version:head.id};
+      }
+      if (head && head.files.length > files.length)
         throw Error("SAVE_CONFLICT: Brakuje lokalnych plików zapisów. Poprzednia kopia w chmurze została zachowana.");
       if (comparison.state === "same" && remote[0] && remote[0].id === comparison.version) {
+        await rememberPrivateSyncHead(key,identity!,remote[0].id).catch(error=>console.warn("[Krysta Cloud] Cannot store sync head",error));
         confirmSaveSync(key,identity!,remote[0].id);
         await clearCloudIssue(identity!+":"+key,"Zapisy gry");
         return false;
@@ -766,10 +706,16 @@ async function backupGame(
       }
       if (signal?.aborted || isTrackedGameKeyRunning(key) || (automatic && hasTrackedGamesRunning()))
         throw Error("Game started during backup");
+      const native = nativeSnapshot && (shop === "steam" || shop === "epic" || shop === "launchbox")
+        ? buildPrivateNativeEnvelope(nativeSnapshot, shop, id, uuid, entries, comparablePath)
+        : undefined;
+      // Older versions cap the manifest at 8 MiB; retain compatibility for large manifests.
+      const portable = native && Buffer.byteLength(JSON.stringify({files: entries, native})) < 7 * 1024 ** 2 ? native : undefined;
       await fs.writeFile(
         path.join(temp, "manifest.json"),
         JSON.stringify({
           id: uuid,
+          ...(portable ? { native: portable } : {}),
           createdAt: new Date().toISOString(),
           deviceId: await cloudDeviceId(),
           kind: beforeUpdate
@@ -797,6 +743,7 @@ async function backupGame(
           try {
             await uploadCloudSnapshot(provider,identity!,remoteKey,uuid,destination,entries.map(e=>e.name), () => !!signal?.aborted || (automatic && (hasTrackedGamesRunning() || isGameBoostBackgroundSyncPaused())),game.title);
             await pendingCloudSaves.del(queueKey);
+            await rememberPrivateSyncHead(key,identity!,uuid).catch(error=>console.warn("[Krysta Cloud] Cannot store sync head",error));
             confirmSaveSync(key,identity!,uuid);
             await clearCloudIssue(identity!+":"+key,"Zapisy gry");
             return true;
@@ -866,7 +813,7 @@ async function readSaveHeader(file: string) {
     return bytes.subarray(0, bytesRead);
   } finally { await handle.close(); }
 }
-async function restoreGame(shop: GameShop, id: string, version: unknown) {
+async function restoreGame(shop: GameShop, id: string, version: unknown, automatic?: { localHash: string; identity: string }) {
   if (
     typeof version !== "string" ||
     !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(
@@ -930,13 +877,29 @@ async function restoreGame(shop: GameShop, id: string, version: unknown) {
       m.files.length > 5000
     )
       throw Error("Invalid backup manifest");
-    const current = await discover(shop, id);
+    let nativeLocal: LocalGameSnapshotContext | undefined;
+    const current = await discover(shop, id, undefined, snapshot => { nativeLocal = snapshot; });
+    if (automatic) {
+      const currentConfig = await config();
+      if (!nativeLocal || (nativeLocal as LocalGameSnapshotContext).aggregateHash !== automatic.localHash ||
+          !provider || identity !== automatic.identity || await directCloudIdentity(provider) !== identity ||
+          currentConfig.provider !== provider || !await selected(currentConfig,"backupSaves",key) ||
+          !(currentConfig.syncBeforeLaunch ?? (provider === "google" && currentConfig.autoBackup)))
+        throw Error("SAVE_CONFLICT: Local saves or account changed before restore");
+      const histories = await relatedSaveContexts(shop,id);
+      const heads = (await Promise.all(histories.map(ctx => listRemoteCloudSnapshots(provider, identity, ctx.remoteKey)))).flat()
+        .sort((a,b)=>Date.parse(b.createdAt)-Date.parse(a.createdAt));
+      if (heads[0]?.id !== version) throw Error("SAVE_CONFLICT: Remote head changed before restore");
+    }
     const originals = m.files.map((entry: {original?: unknown}) => entry?.original);
     if (!originals.every((value: unknown) => typeof value === "string")) throw Error("Invalid backup entry");
-    const mapping = mapRelocatedSaveFiles(originals as string[], current, process.platform === "win32");
+    const nativeActions = new Map<string, Awaited<ReturnType<typeof resolveRestoreManifestTargets>>["actions"][number]>();
+    const mapping = await resolvePrivateSaveMapping(m, shop, id, current, action => {
+      nativeActions.set(comparablePath(action.targetPath), action);
+    });
     if (!mapping) throw Error("SAVE_CONFLICT: Nie można jednoznacznie dopasować zapisów do nowego wydania.");
     const seen = new Set<string>();
-    const files: { src: string; dst: string; size: number }[] = [];
+    const files: { src: string; dst: string; size: number; hash: string }[] = [];
     let total = 0;
     let relocatedUnknown = false;
     for (const entry of m.files) {
@@ -965,16 +928,29 @@ async function restoreGame(shop: GameShop, id: string, version: unknown) {
       if (entry.sha256 !== undefined && (typeof entry.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(entry.sha256) || await fileHash(src) !== entry.sha256)) throw Error("KRYSTA_INTEGRITY: Uszkodzona kopia zapisu");
       total += st.size;
       if (total > 5 * 1024 ** 3) throw Error("Backup exceeds 5 GB");
-      if (comparablePath(entry.original) !== comparablePath(dst)) {
+      const destination = await fs.lstat(dst).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return null;
+        throw error;
+      });
+      if (!destination && !nativeActions.has(comparablePath(dst))) throw Error("Missing legacy save destination");
+      if (destination && comparablePath(entry.original) !== comparablePath(dst)) {
         const format = compareSaveFormats(await readSaveHeader(src), await readSaveHeader(dst));
         if (format === "mismatch") throw Error("SAVE_CONFLICT: Niezgodne formaty zapisów między wydaniami. Kopie pozostają bez zmian.");
         if (format === "unknown") relocatedUnknown = true;
       }
-      files.push({ src, dst, size: st.size });
+      files.push({ src, dst, size: st.size, hash: await fileHash(src) });
     }
-    const restoreBaseline = new Map<string, {size:number; mtimeMs:number; hash:string}>();
+    const restoreBaseline = new Map<string, {size:number; mtimeMs:number; hash:string} | null>();
     for (const f of files) {
-      const st = await fs.lstat(f.dst);
+      const st = await fs.lstat(f.dst).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return null;
+        throw error;
+      });
+      if (!st) {
+        if (!nativeActions.has(comparablePath(f.dst))) throw Error("Missing legacy save destination");
+        restoreBaseline.set(f.dst, null);
+        continue;
+      }
       if (!st.isFile() || st.isSymbolicLink()) throw Error("Unsafe save destination");
       const hash = await fileHash(f.dst);
       const after = await fs.lstat(f.dst);
@@ -982,8 +958,8 @@ async function restoreGame(shop: GameShop, id: string, version: unknown) {
       restoreBaseline.set(f.dst,{size:st.size,mtimeMs:st.mtimeMs,hash});
     }
     const backupDate = typeof m.createdAt === "string" ? Date.parse(m.createdAt) : NaN;
-    const possiblyNewer = !Number.isFinite(backupDate) || [...restoreBaseline.values()].some(st => st.mtimeMs > backupDate);
-    const answer = await dialog.showMessageBox({
+    const possiblyNewer = !Number.isFinite(backupDate) || [...restoreBaseline.values()].some(st => st !== null && st.mtimeMs > backupDate);
+    const answer = automatic ? {response: 1} : await dialog.showMessageBox({
       type: "warning",
       buttons: ["Cancel / Anuluj", "Restore / Przywróć"],
       defaultId: 0,
@@ -1002,6 +978,9 @@ async function restoreGame(shop: GameShop, id: string, version: unknown) {
     try {
       const entries: { name: string; original: string; size: number; sha256: string }[] = [];
       for (const [i, f] of files.entries()) {
+        const baseline = restoreBaseline.get(f.dst);
+        if (baseline === null) continue;
+        if (!baseline) throw Error("Missing restore baseline");
         const st = await fs.lstat(f.dst);
         if (
           !st.isFile() ||
@@ -1011,7 +990,6 @@ async function restoreGame(shop: GameShop, id: string, version: unknown) {
           throw Error("Save destination changed");
         const name = String(i);
         await copyVerified(f.dst, path.join(pending, name));
-        const baseline = restoreBaseline.get(f.dst)!;
         if (st.size !== baseline.size || st.mtimeMs !== baseline.mtimeMs || await fileHash(path.join(pending,name)) !== baseline.hash)
           throw Error("SAVE_CONFLICT: Lokalny zapis zmienił się po potwierdzeniu.");
         entries.push({ name, original: f.dst, size: st.size, sha256: baseline.hash });
@@ -1025,7 +1003,8 @@ async function restoreGame(shop: GameShop, id: string, version: unknown) {
           files: entries,
         })
       );
-      await fs.rename(pending, path.join(base, safetyId));
+      if (entries.length) await fs.rename(pending, path.join(base, safetyId));
+      else await fs.rm(pending, { recursive: true, force: true });
     } catch (e) {
       await fs.rm(pending, { recursive: true, force: true });
       throw e;
@@ -1051,18 +1030,64 @@ async function restoreGame(shop: GameShop, id: string, version: unknown) {
       for (const [i, f] of files.entries()) {
         if (isTrackedGameKeyRunning(key))
           throw Error("Game started during restore");
-        const baseline = restoreBaseline.get(f.dst)!;
-        const st = await fs.lstat(f.dst);
-        if (st.size !== baseline.size || st.mtimeMs !== baseline.mtimeMs || await fileHash(f.dst) !== baseline.hash) throw Error("SAVE_CONFLICT: Lokalny zapis zmienił się przed przywróceniem.");
-        await replace(f.src, f.dst);
-        changed.push(i);
+        const baseline = restoreBaseline.get(f.dst);
+        const st = await fs.lstat(f.dst).catch((error: NodeJS.ErrnoException) => {
+          if (error.code === "ENOENT") return null;
+          throw error;
+        });
+        if (baseline === undefined || (baseline === null ? st !== null : !st || !st.isFile() || st.isSymbolicLink() || st.size !== baseline.size || st.mtimeMs !== baseline.mtimeMs || await fileHash(f.dst) !== baseline.hash)) throw Error("SAVE_CONFLICT: Lokalny zapis zmienił się przed przywróceniem.");
+        const nativeAction = nativeActions.get(comparablePath(f.dst));
+        if (nativeAction) {
+          // Reuse Hydra's native, root-scoped restore primitive. The verified
+          // safety copy above remains available for rollback and history.
+          const identity = {
+            variantId: nativeAction.variantId,
+            rawPath: nativeAction.rawPath,
+            relativePath: nativeAction.relativePath,
+            targetPath: nativeAction.targetPath,
+            restoreRootPath: nativeAction.restoreRootPath,
+            lastModifiedAt: nativeAction.lastModifiedAt,
+            expectedHash: nativeAction.hash,
+          };
+          // Never give the native restorer the only copy of a stored backup.
+          const staging = await fs.mkdtemp(path.join(app.getPath("temp"), "krysta-restore-"));
+          const staged = path.join(staging, "save");
+          const result = await (async () => {
+            try {
+              if (nativeAction.action !== "skip-identical") await copyVerified(f.src, staged);
+              return await replaceRestoreTargets([
+                nativeAction.action === "skip-identical"
+                  ? { ...identity, action: "skip" }
+                  : { ...identity, action: "restore", tempPath: staged },
+              ]);
+            } finally {
+              await fs.rm(staging, { recursive: true, force: true }).catch(() => {});
+            }
+          })();
+          if (result.restoredFiles.length + result.skippedFiles.length === 1) changed.push(i);
+          if (result.failedFiles.length || result.restoredFiles.length + result.skippedFiles.length !== 1)
+            throw Error("Native Hydra restore failed; safety backup retained");
+        } else {
+          await replace(f.src, f.dst);
+          changed.push(i);
+        }
+      }
+      if (provider && identity && m.native && automatic) {
+        await rememberPrivateSyncHead(key,identity,version).catch(error=>console.warn("[Krysta Cloud] Cannot store sync head",error));
+        confirmSaveSync(key,identity,version);
       }
       return true;
     } catch (e) {
       const failures: number[] = [];
       for (const i of changed.reverse()) {
         try {
-          await replace(path.join(safety, String(i)), files[i].dst);
+          const file = files[i];
+          if (restoreBaseline.get(file.dst) === null) {
+            // Remove only the exact file created by this restore, never a new game save.
+            const st = await fs.lstat(file.dst);
+            if (!st.isFile() || st.isSymbolicLink() || comparablePath(await fs.realpath(file.dst)) !== comparablePath(file.dst) || await fileHash(file.dst) !== file.hash) throw Error("New restore target changed");
+            await fs.unlink(file.dst);
+          } else await replace(path.join(safety, String(i)), file.dst);
         } catch {
           failures.push(i);
         }
@@ -1600,6 +1625,45 @@ const comparablePath = (p: string) =>
   process.platform === "win32"
     ? path.normalize(p).toLowerCase()
     : path.normalize(p);
+// Existing copies retain their old layout. For new native manifests use Hydra's
+// original approved-rule resolver. Do not write to paths supplied by Drive.
+async function resolvePrivateSaveMapping(
+  backup: { id: string; native?: unknown; files: { name: string; original: string; size: number; sha256?: string }[] },
+  shop: GameShop,
+  id: string,
+  current: string[],
+  onAction?: (action: Awaited<ReturnType<typeof resolveRestoreManifestTargets>>["actions"][number]) => void
+): Promise<Map<string, string> | null> {
+  if (backup.native === undefined || await customSaveFolders.get(levelKeys.game(shop,id)))
+    return mapRelocatedSaveFiles(backup.files.map(entry => entry.original), current, process.platform === "win32");
+  const { manifest, byName } = readPrivateNativeEnvelope(backup.native, backup.id, shop, id, backup.files);
+  const context = await getCloudSaveGameContext(id, shop);
+  const identity = await assertEmulatorDiscIdentity(context.game);
+  const plan = await resolveRestoreManifestTargets(manifest, context.pathContext, { ready: [], unresolved: [] }, identity?.savedataTitleIds);
+  if (plan.blocked.length || plan.deferred.length || plan.actions.length !== backup.files.length)
+    return null;
+  const actions = new Map(plan.actions.map(action => [cloudSaveFileKey(action), action]));
+  const knownPaths = new Map(current.map(file => [comparablePath(file), file]));
+  const mapping = new Map<string, string>();
+  const targets = new Set<string>();
+  for (const entry of backup.files) {
+    const file = byName.get(entry.name);
+    const action = file && actions.get(cloudSaveFileKey(file));
+    if (!action) return null;
+    const target = comparablePath(action.targetPath);
+    if (targets.has(target) || mapping.has(entry.original)) return null;
+    // Missing files are allowed only through Hydra’s approved native target plan.
+    const existing = await fs.lstat(action.targetPath).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (existing && (!knownPaths.has(target) || !existing.isFile() || existing.isSymbolicLink())) return null;
+    targets.add(target);
+    mapping.set(entry.original, knownPaths.get(target) ?? action.targetPath);
+    onAction?.(action);
+  }
+  return mapping;
+}
 async function compareSaves(
   base: string,
   root: string,
@@ -1723,13 +1787,26 @@ ipcMain.handle(
     return locked(key, async () => {
       if (isTrackedGameKeyRunning(key))
         throw Error("Close the game before comparing saves");
-      const files = await discover(shop, id);
+      let nativeSnapshot: LocalGameSnapshotContext | undefined;
+      const files = await discover(shop, id, undefined, snapshot => { nativeSnapshot = snapshot; });
       if (!provider || !identity) return compareSaves(base, root, files);
       try {
         const remote = (await listRemoteCloudSnapshots(provider, identity, remoteKey))[0];
         if (!remote) return {state:"no-backup",localFiles:files.length,cloudFiles:0};
         const result: Comparison = {state:"unavailable",version:remote.id,createdAt:remote.createdAt,localFiles:files.length,cloudFiles:remote.files.length};
-        if (!files.length || isTrackedGameKeyRunning(key)) return result;
+        if (isTrackedGameKeyRunning(key)) return result;
+        const local = nativeSnapshot as LocalGameSnapshotContext | undefined;
+        if (remote.native && local) {
+          const {manifest} = readPrivateNativeEnvelope(remote.native,remote.id,shop,id,remote.files);
+          const decision = planPrivateNativePreLaunch(local,manifest,null);
+          if (decision === "same") {
+            await rememberPrivateSyncHead(key,identity,remote.id).catch(error=>console.warn("[Krysta Cloud] Cannot store sync head",error));
+            confirmSaveSync(key,identity,remote.id);
+            await clearCloudIssue(identity+":"+key,"Zapisy gry");
+          } else confirmedSaveSync.delete(key);
+          return {...result,state:decision === "same" ? "same" : "different"};
+        }
+        if (!files.length) return result;
         await safeDirectory(root, base);
         const temp = path.join(base, ".compare-" + randomUUID());
         await fs.mkdir(temp);
@@ -1747,7 +1824,7 @@ ipcMain.handle(
             const after = await fs.lstat(target);
             if (before.size !== after.size || before.mtimeMs !== after.mtimeMs) return result;
           }
-          if (same) { confirmSaveSync(key,identity,remote.id); await clearCloudIssue(identity+":"+key,"Zapisy gry"); }
+          if (same) { await rememberPrivateSyncHead(key,identity,remote.id).catch(error=>console.warn("[Krysta Cloud] Cannot store sync head",error)); confirmSaveSync(key,identity,remote.id); await clearCloudIssue(identity+":"+key,"Zapisy gry"); }
           else { confirmedSaveSync.delete(key); await reportCloudIssue(identity+":"+key,"Zapisy gry","SAVE_CONFLICT","Krysta Cloud"); }
           return {...result,state:same ? "same" : "different"};
         } finally { await fs.rm(temp,{recursive:true,force:true}); }
@@ -1798,7 +1875,34 @@ export async function syncKrystaCloudBeforeLaunch(
       const latestVersion = versions[0];
       const remote = latestVersion?.remote;
       if (!remote) return null;
-      const current = await discover(shop, id);
+      let nativeLocal: LocalGameSnapshotContext | undefined;
+      const current = await discover(shop, id, undefined, snapshot => { nativeLocal = snapshot; });
+      let nativeDecision: ReturnType<typeof planPrivateNativePreLaunch> | undefined;
+      const local = nativeLocal as LocalGameSnapshotContext | undefined;
+      if (remote.native && local) {
+        const { manifest } = readPrivateNativeEnvelope(remote.native, remote.id, shop,id,remote.files);
+        const baseId = await privateSyncHeads.get(privateSyncHeadKey(key,identity));
+        const baseRemote = versions.find(item => item.remote.id === baseId)?.remote;
+        let anchor: CloudSaveSyncAnchor | null = null;
+        if (baseRemote?.native) {
+          const baseManifest = readPrivateNativeEnvelope(baseRemote.native,baseRemote.id,shop,id,baseRemote.files).manifest;
+          anchor = {
+            schemaVersion: 4, environmentId: local.environmentId, baseSnapshotId: baseRemote.id,
+            baseVersion: 1, baseAggregateHash: buildCloudSaveAggregateHash({variants:baseManifest.variants, files:baseManifest.files}),
+            entries: baseManifest.files.map(file => ({variantId:file.variantId,rawPath:file.rawPath,relativePath:file.relativePath,hash:file.hash,sizeBytes:file.sizeBytes,...(file.stateMetadata ? {stateMetadata:file.stateMetadata} : {})})),
+            unresolvedRemoteEntryIds: [], updatedAt: baseRemote.createdAt,
+          };
+        }
+        nativeDecision = planPrivateNativePreLaunch(local,manifest,anchor);
+        if (nativeDecision === "same") {
+          await rememberPrivateSyncHead(key,identity,remote.id);
+          confirmSaveSync(key,identity,remote.id);
+          await clearCloudIssue(identity+":"+key,"Zapisy gry");
+          return null;
+        }
+        // Local-only progress does not need a restore before launch.
+        if (nativeDecision === "local-ahead" && baseRemote?.id === remote.id) return null;
+      }
       await safeDirectory(root, base);
       const dir = path.join(base, remote.id);
       if (!(await fs.lstat(dir).catch(() => null))) {
@@ -1819,7 +1923,7 @@ export async function syncKrystaCloudBeforeLaunch(
         }
       }
       if ((await fs.realpath(dir)) !== dir) throw Error("Unsafe snapshot");
-      const mapping = mapRelocatedSaveFiles(remote.files.map(entry => entry.original), current, process.platform === "win32");
+      const mapping = await resolvePrivateSaveMapping(remote, shop, id, current);
       let same = current.length === remote.files.length && !!mapping,
         canRestore = !!mapping;
       for (const entry of remote.files) {
@@ -1838,13 +1942,18 @@ export async function syncKrystaCloudBeforeLaunch(
           (await fs.realpath(source)) !== source
         )
           throw Error("Incomplete snapshot");
-        if ((await fileHash(target)) !== (await fileHash(source))) same = false;
+        const targetInfo = await fs.lstat(target).catch((error: NodeJS.ErrnoException) => {
+          if (error.code === "ENOENT") return null;
+          throw error;
+        });
+        if (!targetInfo || !targetInfo.isFile() || targetInfo.isSymbolicLink() || (await fileHash(target)) !== (await fileHash(source))) same = false;
       }
-      if (same) { confirmSaveSync(key,identity,remote.id); await clearCloudIssue(identity+":"+key,"Zapisy gry"); }
+      if (same) { await rememberPrivateSyncHead(key,identity,remote.id); confirmSaveSync(key,identity,remote.id); await clearCloudIssue(identity+":"+key,"Zapisy gry"); }
       else confirmedSaveSync.delete(key);
-      return same ? null : { remote, canRestore, title: game.title };
+      return same ? null : { remote, canRestore, title: game.title, automatic: nativeDecision === "restore" && canRestore && local ? {localHash:local.aggregateHash,identity} : undefined };
     });
     if (!latest) return true;
+    if (latest.automatic) return await restoreGame(shop,id,latest.remote.id,latest.automatic);
     const options = latest.canRestore
       ? [
           "Cancel / Anuluj",
