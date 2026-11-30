@@ -364,7 +364,13 @@ async function discoverEfxlveSaveFiles(shop: GameShop, id: string, title: string
     return relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative) &&
       relative.split(path.sep).some(part => profileGameFolderMatches(title,part));
   });
-  if (!gameSpecific || (install && (within(folder,install) || within(install,folder)))) return [];
+  // A concrete manifest folder inside the installed game is also eligible,
+  // provided it is an actual save subfolder, never the entire installation.
+  const installRelative=install?path.relative(install,folder):"";
+  const installSaveFolder=!!install&&installRelative!==""&&!installRelative.startsWith("..")&&
+    !path.isAbsolute(installRelative)&&installRelative.split(path.sep).some(isProfileSaveDirectory);
+  if(!gameSpecific&&!installSaveFolder)return [];
+  if(install&&within(folder,install))return [];
   const files = await scanCustomSaveFolder(folder,signal);
   return files.filter(file=>isProfileProgressFile(title,file));
 }
@@ -414,20 +420,20 @@ async function discoverLocalFiles(shop: GameShop, id: string, signal?: AbortSign
   if (preciseFiles.length) return preciseFiles;
   // Only fall back to a manifest result matching the actual game ID or exact
   // title. Never assume that an unrelated single returned entry belongs to it.
-  const resolvedTitle = await Ludusavi.findTitle(shop, game.title, id, signal).catch(error => {
+  const helperId=game.catalogueGame?.shop==="steam"?game.catalogueGame.objectId:id;
+  const helperShop=game.catalogueGame?.shop==="steam"?"steam":shop;
+  const resolvedTitle = await Ludusavi.findTitle(helperShop, game.title, helperId, signal).catch(error => {
     signal?.throwIfAborted();
     console.warn("[Krysta Cloud] Title resolution failed", error);
     return null;
   });
-  for (const identity of new Set([id, game.title, resolvedTitle].filter((v): v is string => !!v))) {
+  for (const identity of new Set([resolvedTitle, game.title, helperId, id].filter((v): v is string => !!v))) {
     signal?.throwIfAborted();
     const data = await Ludusavi.getBackupPreview(shop,identity,context.pathContext.winePrefixPath,signal)
       .catch(error=>{signal?.throwIfAborted();console.warn("[Krysta Cloud] Ludusavi preview failed", identity, error);return null;});
     const files = await verify(selectLudusaviSaveFiles(data,[identity]),true);
     if (files.length) return files;
   }
-  const helperId=game.catalogueGame?.shop==="steam"?game.catalogueGame.objectId:id;
-  const helperShop=game.catalogueGame?.shop==="steam"?"steam":shop;
   const efxlve = await discoverEfxlveSaveFiles(helperShop,helperId,game.title,context.pathContext.executablePath,signal).catch(error=>{
     signal?.throwIfAborted();
     console.warn("[Krysta Cloud] Efxlve helper unavailable",error);
