@@ -8,6 +8,21 @@ enum WindowsLayout {
     Legacy,
 }
 
+fn expand_game_tokens(path: &str, context: &PathResolutionContext) -> String {
+    let game = context.install_dir.as_deref()
+        .and_then(|dir| dir.rsplit('/').next())
+        .filter(|name| !name.is_empty())
+        .map(literal)
+        .unwrap_or_else(missing);
+    let store_game_id = if context.shop == "steam" && !context.object_id.is_empty() &&
+        context.object_id.bytes().all(|b| b.is_ascii_digit()) {
+        literal(&context.object_id)
+    } else {
+        missing()
+    };
+    path.replace("<game>", &game).replace("<storeGameId>", &store_game_id)
+}
+
 fn native_values(context: &PathResolutionContext, root: Option<&str>) -> TokenValues {
     let windows = context.platform == "windows";
     let windows_path = |path| {
@@ -86,7 +101,7 @@ fn windows_environment_paths(
 ) -> Vec<String> {
     [WindowsLayout::Modern, WindowsLayout::Legacy]
         .into_iter()
-        .map(|layout| apply(path, &windows_values(context, &root, &drive, &home, layout)))
+        .map(|layout| windows_environment_path(path, context, &root, &drive, &home, layout))
         .collect()
 }
 
@@ -98,7 +113,10 @@ fn windows_environment_path(
     home: &str,
     layout: WindowsLayout,
 ) -> String {
-    apply(path, &windows_values(context, root, drive, home, layout))
+    let path = expand_game_tokens(path, context)
+        .replace("<winLocalAppDataLow>", "<home>/AppData/LocalLow")
+        .replace("<winSavedGames>", "<home>/Saved Games");
+    apply(&path, &windows_values(context, root, drive, home, layout))
 }
 
 pub fn native_paths(
@@ -106,6 +124,12 @@ pub fn native_paths(
     context: &PathResolutionContext,
     root: Option<&str>,
 ) -> Vec<String> {
+    let expanded = expand_game_tokens(path, context);
+    let expanded = if context.platform == "windows" {
+        expanded.replace("<winLocalAppDataLow>", "<home>/AppData/LocalLow")
+            .replace("<winSavedGames>", &context.saved_games_dir.as_deref().map(literal).unwrap_or_else(missing))
+    } else { expanded };
+    let path = expanded.as_str();
     let mut paths = vec![apply(path, &native_values(context, root))];
 
     if root.is_none() && context.platform == "windows" && path.contains("<home>/Saved Games/") {
