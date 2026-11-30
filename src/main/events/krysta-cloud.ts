@@ -397,7 +397,7 @@ async function discoverLocalFiles(shop: GameShop, id: string, signal?: AbortSign
     });
     signal?.throwIfAborted();
     return NativeAddon.scanLocalSaveRuleFiles(context.pathContext, rules.filter(({ tags }) => tags.includes("save")));
-  })().catch(error=>{signal?.throwIfAborted();console.warn("[Krysta Cloud] Save rule scan unavailable",error);return [];});
+  })().catch(error=>{signal?.throwIfAborted();if(String(error).includes("cloud_save_scan_limit_exceeded"))throw error;console.warn("[Krysta Cloud] Save rule scan unavailable",error);return [];});
   const preciseFiles = await verify(native,true);
   if (preciseFiles.length) return preciseFiles;
   const profileFiles = await discoverProfileSaveFolders(game.title, signal).catch(error => { signal?.throwIfAborted(); console.warn("[Krysta Cloud] Profile scan failed", error); return []; });
