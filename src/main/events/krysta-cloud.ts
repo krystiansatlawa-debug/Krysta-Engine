@@ -890,7 +890,8 @@ async function readSaveHeader(file: string) {
     return bytes.subarray(0, bytesRead);
   } finally { await handle.close(); }
 }
-async function restoreGame(shop: GameShop, id: string, version: unknown) {
+type AutomaticCloudRestore = {provider:"google"|"synology";identity:string;remoteKey:string};
+async function restoreGame(shop: GameShop, id: string, version: unknown, automatic?:AutomaticCloudRestore) {
   if (
     typeof version !== "string" ||
     !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(
@@ -900,21 +901,35 @@ async function restoreGame(shop: GameShop, id: string, version: unknown) {
     throw Error("Invalid backup version");
   const target = await gameContext(shop, id, true);
   let source: Awaited<ReturnType<typeof gameContext>> | undefined;
-  for (const ctx of await relatedSaveContexts(shop, id, true)) {
+  if(!automatic)for (const ctx of await relatedSaveContexts(shop, id, true)) {
     if (await fs.lstat(path.join(ctx.base, version)).catch(() => null)) { source = ctx; break; }
   }
   if (!source) {
     for (const ctx of await relatedSaveContexts(shop, id)) {
+      if(automatic && (ctx.provider!==automatic.provider||ctx.identity!==automatic.identity||ctx.remoteKey!==automatic.remoteKey))continue;
       if (await fs.lstat(path.join(ctx.base, version)).catch(() => null)) { source = ctx; break; }
       if (ctx.provider && (await listRemoteCloudSnapshots(ctx.provider, ctx.identity!, ctx.remoteKey)).some(m => m.id === version)) {
         source = ctx; break;
       }
     }
   }
-  if (!source) throw Error("Backup version not found");
+  if (!source) { if(automatic)return false; throw Error("Backup version not found"); }
   const { base, root, provider, identity, remoteKey } = source;
   const key = target.key;
   return locked(remoteKey, async () => {
+    const queuedAtStart=automatic?await deferredGameBackups.get(key):undefined;
+    if(automatic){
+      if(hasTrackedGamesRunning()||!provider||!identity)return false;
+      const cfg=await config();
+      if(cfg.provider!==provider||!await selected(cfg,"backupSaves",key)||
+          !(cfg.syncBeforeLaunch??(cfg.provider==="google"&&cfg.autoBackup))||
+          await directCloudIdentity(provider)!==identity)return false;
+      for await(const pending of pendingCloudSaves.values()){
+        if(pending.shop===shop&&pending.id===id&&pending.provider===provider&&pending.identity===identity)return false;
+      }
+      const latest=(await listRemoteCloudSnapshots(provider,identity,remoteKey))[0];
+      if(latest?.id!==version||!latest.files.every(f=>typeof f.sha256==="string"&&/^[a-f0-9]{64}$/.test(f.sha256)))return false;
+    }
     if (isTrackedGameKeyRunning(key))
       throw Error("Close the game before restoring");
     await safeDirectory(root, base);
@@ -958,7 +973,8 @@ async function restoreGame(shop: GameShop, id: string, version: unknown) {
     const originals = m.files.map((entry: {original?: unknown}) => entry?.original);
     if (!originals.every((value: unknown) => typeof value === "string")) throw Error("Invalid backup entry");
     const mapping = mapRelocatedSaveFiles(originals as string[], current, process.platform === "win32");
-    if (!mapping) throw Error("SAVE_CONFLICT: Nie można jednoznacznie dopasować zapisów do nowego wydania.");
+    if (!mapping) {if(automatic)return false;throw Error("SAVE_CONFLICT: Nie można jednoznacznie dopasować zapisów do nowego wydania.");}
+    if(automatic&&(current.length!==m.files.length||originals.some((original:string)=>comparablePath(original)!==comparablePath(mapping.get(original)!))))return false;
     const seen = new Set<string>();
     const files: { src: string; dst: string; size: number }[] = [];
     let total = 0;
@@ -1007,7 +1023,8 @@ async function restoreGame(shop: GameShop, id: string, version: unknown) {
     }
     const backupDate = typeof m.createdAt === "string" ? Date.parse(m.createdAt) : NaN;
     const possiblyNewer = !Number.isFinite(backupDate) || [...restoreBaseline.values()].some(st => st.mtimeMs > backupDate);
-    const answer = await dialog.showMessageBox({
+    if(automatic&&(possiblyNewer||relocatedUnknown||hasTrackedGamesRunning()))return false;
+    const answer = automatic?{response:1}:await dialog.showMessageBox({
       type: "warning",
       buttons: ["Cancel / Anuluj", "Restore / Przywróć"],
       defaultId: 0,
@@ -1080,6 +1097,12 @@ async function restoreGame(shop: GameShop, id: string, version: unknown) {
         if (st.size !== baseline.size || st.mtimeMs !== baseline.mtimeMs || await fileHash(f.dst) !== baseline.hash) throw Error("SAVE_CONFLICT: Lokalny zapis zmienił się przed przywróceniem.");
         await replace(f.src, f.dst);
         changed.push(i);
+      }
+      if(automatic&&identity){
+        if((await deferredGameBackups.get(key))?.generation===queuedAtStart?.generation&&queuedAtStart)
+          await deferredGameBackups.del(key).catch(()=>{});
+        confirmSaveSync(key,identity,version);
+        await clearCloudIssue(identity+":"+key,"Zapisy gry").catch(()=>{});
       }
       return true;
     } catch (e) {
@@ -1922,9 +1945,13 @@ export async function syncKrystaCloudBeforeLaunch(
       }
       if (same) { confirmSaveSync(key,identity,remote.id); await clearCloudIssue(identity+":"+key,"Zapisy gry"); }
       else confirmedSaveSync.delete(key);
-      return same ? null : { remote, canRestore, title: game.title };
+      return same ? null : { remote, canRestore, remoteKey:latestVersion!.remoteKey, title: game.title };
     });
     if (!latest) return true;
+    // Automatically prefer a verified newer cloud version only when the local
+    // destinations are exact, no newer local files exist, and no upload is pending.
+    // restoreGame keeps a verified pre-restore safety copy and rolls back failures.
+    if(latest.canRestore && await restoreGame(shop,id,latest.remote.id,{provider,identity,remoteKey:latest.remoteKey}))return true;
     const options = latest.canRestore
       ? [
           "Cancel / Anuluj",
