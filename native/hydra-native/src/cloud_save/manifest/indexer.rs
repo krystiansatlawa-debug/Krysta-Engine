@@ -75,12 +75,41 @@ pub fn build_manifest_index(
     };
     let mut games = IndexMap::new();
 
+    // Official Ludusavi uses titles as keys and stores Steam IDs and aliases
+    // in the entry metadata. Do not lose that information in our index.
+    let mut steam_ids = std::collections::BTreeMap::<String, Option<String>>::new();
+    let mut aliases = Vec::new();
     for (key, value) in root {
         let Some(manifest_key) = string_value(key) else {
             continue;
         };
+        if let Some(game) = value.as_mapping() {
+            if let Some(alias) = mapping_value(game, "alias").and_then(string_value) {
+                aliases.push((manifest_key, alias));
+                continue;
+            }
+            if let Some(id) = mapping_value(game, "steam")
+                .and_then(Value::as_mapping)
+                .and_then(|steam| mapping_value(steam, "id"))
+                .and_then(Value::as_u64)
+            {
+                steam_ids.entry(id.to_string())
+                    .and_modify(|previous| *previous = None)
+                    .or_insert_with(|| Some(manifest_key.clone()));
+            }
+        }
         if let Some(entry) = map_game_entry(&manifest_key, value) {
             games.insert(manifest_key, entry);
+        }
+    }
+    for (id, name) in steam_ids {
+        if let Some(entry) = name.and_then(|name| games.get(&name)).cloned() {
+            games.entry(format!("steam:{id}")).or_insert(entry);
+        }
+    }
+    for (alias, target) in aliases {
+        if let Some(entry) = games.get(&target).cloned() {
+            games.entry(alias).or_insert(entry);
         }
     }
 
