@@ -15,6 +15,15 @@ use crate::cloud_save::path_resolution::{
 use crate::cloud_save::restore::is_cloud_save_artifact_path;
 
 const MAX_SCAN_DEPTH: usize = 100;
+// Reject overly broad rules rather than return a silently truncated backup.
+// Keep allocation bounded before handing results to JavaScript.
+const MAX_SCAN_RESULTS: usize = 20_000;
+const MAX_SCAN_VISITS: usize = 100_000;
+const SCAN_LIMIT_ERROR: &str = "cloud_save_scan_limit_exceeded";
+
+fn check_scan_limit(count: usize, limit: usize) -> Result<(), String> {
+    if count > limit { Err(SCAN_LIMIT_ERROR.to_string()) } else { Ok(()) }
+}
 
 fn filesystem_path(path: &Path) -> String {
     let path = path.to_string_lossy();
@@ -121,7 +130,8 @@ fn component_matches(
     };
     let mut matches = Vec::new();
 
-    for entry in entries {
+    for (index, entry) in entries.enumerate() {
+        check_scan_limit(index + 1, MAX_SCAN_VISITS)?;
         let entry = entry.map_err(|error| format!("cloud_save_filesystem_error: {error}"))?;
         let file_name = entry.file_name();
         let matches_pattern = if let Some(matcher) = &matcher {
@@ -137,6 +147,7 @@ fn component_matches(
 
         let path = entry.path();
         if is_last || can_descend(&path, follow_links)? {
+            check_scan_limit(matches.len() + 1, MAX_SCAN_RESULTS)?;
             matches.push(path);
         }
     }
@@ -150,8 +161,10 @@ fn recursive_components(
     follow_links: bool,
 ) -> Result<Vec<PathBuf>, String> {
     let mut matches = Vec::new();
+    let mut visited = 0;
     for root in roots {
         if !is_last {
+            check_scan_limit(matches.len() + 1, MAX_SCAN_RESULTS)?;
             matches.push(root.clone());
         }
         for entry in WalkDir::new(&root)
@@ -160,7 +173,10 @@ fn recursive_components(
             .follow_links(follow_links)
         {
             let entry = entry.map_err(|error| format!("cloud_save_filesystem_error: {error}"))?;
+            visited += 1;
+            check_scan_limit(visited, MAX_SCAN_VISITS)?;
             if is_last || entry.file_type().is_dir() {
+                check_scan_limit(matches.len() + 1, MAX_SCAN_RESULTS)?;
                 matches.push(entry.into_path());
             }
         }
@@ -193,12 +209,9 @@ fn case_insensitive_matches(pattern: &str, follow_links: bool) -> Result<Vec<Pat
         } else {
             let mut next = Vec::new();
             for parent in matches {
-                next.extend(component_matches(
-                    &parent,
-                    component,
-                    is_last,
-                    follow_links,
-                )?);
+                let found = component_matches(&parent, component, is_last, follow_links)?;
+                check_scan_limit(next.len() + found.len(), MAX_SCAN_RESULTS)?;
+                next.extend(found);
             }
             next
         };
@@ -231,11 +244,14 @@ fn glob_matches(pattern: &str, options: MatchOptions) -> Result<Vec<PathBuf>, St
             let entries = globetter::glob_with(&expanded, options)
                 .map_err(|error| format!("cloud_save_invalid_glob: {error}"))?;
             for entry in entries {
+                check_scan_limit(matches.len() + 1, MAX_SCAN_RESULTS)?;
                 matches
                     .push(entry.map_err(|error| format!("cloud_save_filesystem_error: {error}"))?);
             }
         } else {
-            matches.extend(case_insensitive_matches(&expanded, options.follow_links)?);
+            let found = case_insensitive_matches(&expanded, options.follow_links)?;
+            check_scan_limit(matches.len() + found.len(), MAX_SCAN_RESULTS)?;
+            matches.extend(found);
         }
     }
 
@@ -284,10 +300,12 @@ fn scan_directory(root: &Path, follow_links: bool) -> Result<ScannedCloudSavePat
     let traversal_root = std::fs::canonicalize(root)
         .map_err(|error| format!("cloud_save_filesystem_error: {error}"))?;
 
-    for entry in WalkDir::new(&traversal_root)
+    for (index, entry) in WalkDir::new(&traversal_root)
         .max_depth(MAX_SCAN_DEPTH)
         .follow_links(follow_links)
+        .into_iter().enumerate()
     {
+        check_scan_limit(index + 1, MAX_SCAN_VISITS)?;
         let entry = entry.map_err(|error| format!("cloud_save_filesystem_error: {error}"))?;
         if !entry.file_type().is_file() || is_cloud_save_artifact_path(entry.path()) {
             continue;
@@ -296,6 +314,7 @@ fn scan_directory(root: &Path, follow_links: bool) -> Result<ScannedCloudSavePat
         let Some(relative_path) = relative_path(&traversal_root, entry.path()) else {
             continue;
         };
+        check_scan_limit(files.len() + 1, MAX_SCAN_RESULTS)?;
         files.push(ScannedCloudSaveFile {
             absolute_path: canonical_path(entry.path())?,
             relative_path,
@@ -482,6 +501,7 @@ pub fn scan_resolved_path_with_capture(
         .unwrap_or_default();
     let mut scanned_by_root = BTreeMap::<String, ScannedCloudSavePath>::new();
 
+    let mut total_files = 0usize;
     for matched in matches {
         if is_cloud_save_artifact_path(&matched) {
             continue;
@@ -511,6 +531,8 @@ pub fn scan_resolved_path_with_capture(
 
         if metadata.is_dir() {
             let mut scanned = scan_directory(&matched, follow_links)?;
+            total_files += scanned.files.len();
+            check_scan_limit(total_files, MAX_SCAN_RESULTS)?;
             scanned.store_user_id = captured;
             scanned.case_sensitive = case_sensitive;
             if let Some((shared_root, relative_root)) =
@@ -530,10 +552,10 @@ pub fn scan_resolved_path_with_capture(
             );
             let group_key =
                 scanned_group_key(&scanned.resolved_path, scanned.store_user_id.as_deref());
-            scanned_by_root
-                .entry(group_key)
-                .and_modify(|existing| existing.files.extend(scanned.files.iter().cloned()))
-                .or_insert(scanned);
+            match scanned_by_root.entry(group_key) {
+                std::collections::btree_map::Entry::Occupied(mut entry) => entry.get_mut().files.append(&mut scanned.files),
+                std::collections::btree_map::Entry::Vacant(entry) => { entry.insert(scanned); }
+            }
             continue;
         }
 
@@ -543,6 +565,8 @@ pub fn scan_resolved_path_with_capture(
 
             if let Some(root) = root {
                 let resolved_root = canonical_path(root)?;
+                total_files += 1;
+                check_scan_limit(total_files, MAX_SCAN_RESULTS)?;
                 let group_key =
                     add_file(&mut scanned_by_root, root, &matched, captured.as_deref())?;
                 if let Some(scanned) = scanned_by_root.get_mut(&group_key) {
@@ -604,6 +628,13 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
+
+    #[test]
+    fn scan_limits_fail_instead_of_truncating_results() {
+        assert!(check_scan_limit(MAX_SCAN_RESULTS, MAX_SCAN_RESULTS).is_ok());
+        assert_eq!(check_scan_limit(MAX_SCAN_RESULTS + 1, MAX_SCAN_RESULTS).unwrap_err(), SCAN_LIMIT_ERROR);
+        assert!(check_scan_limit(MAX_SCAN_VISITS + 1, MAX_SCAN_VISITS).is_err());
+    }
 
     fn filesystem_is_case_sensitive(root: &Path) -> bool {
         let exact = root.join("HydraCaseSensitivityProbe");
