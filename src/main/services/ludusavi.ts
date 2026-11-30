@@ -134,14 +134,25 @@ export class Ludusavi {
     const config = await this.getConfig();
 
     await this.copyBinaryToUserData();
+    // Older bundled binaries may reject newer CLI flags. A preview is read-only.
     const backupData = await this.backupGame(
-      _shop,
-      objectId,
-      null,
-      winePrefix,
-      true,
-      signal
-    );
+      _shop, objectId, null, winePrefix, true, signal
+    ).catch(async (error) => {
+      signal?.throwIfAborted();
+      console.warn("[Krysta Cloud] Modern Ludusavi preview failed; trying legacy preview", error instanceof Error ? error.message : String(error));
+      const args = ["--config", this.configPath, "backup", objectId, "--api", "--force", "--preview"];
+      if (winePrefix) args.push("--wine-prefix", winePrefix);
+      return new Promise<LudusaviBackup>((resolve, reject) => {
+        cp.execFile(this.binaryPath, args, { signal, windowsHide: true, maxBuffer: 32 * 1024 * 1024 }, (err, stdout, stderr) => {
+          if (err) {
+            console.warn("[Krysta Cloud] Legacy Ludusavi preview failed", stderr || err.message);
+            return reject(err);
+          }
+          try { resolve(JSON.parse(stdout) as LudusaviBackup); }
+          catch (parseError) { reject(parseError); }
+        });
+      });
+    });
 
     const customGame = config.customGames.find(
       (game) => game.name === objectId
