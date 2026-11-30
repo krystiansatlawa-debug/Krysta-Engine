@@ -14,6 +14,8 @@ electronFuses:
 directories:
   buildResources: build
 extraResources:
+  - from: resources/krysta-save-scan-worker.cjs
+    to: krysta-save-scan-worker.cjs
   - ludusavi
   - hydra-native
   - seeds
