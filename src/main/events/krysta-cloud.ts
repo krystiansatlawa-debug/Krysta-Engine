@@ -14,7 +14,7 @@ import { publishKrystaNotification } from "@main/services/notifications/krysta-n
 import { Ludusavi } from "@main/services/ludusavi";
 import { getCloudSavePathContext, getCloudSaveGameContext } from "@main/services/cloud-save/cloud-save-game-context";
 import { discoverEmulatorSaveFiles } from "@main/services/cloud-save/emulator-save-provider";
-import { isKrystaSaveCandidate, selectLudusaviSaveFiles, profileGameFolderMatches, isProfileSaveDirectory, isProfileProgressFile, mapRelocatedSaveFiles, compareSaveFormats } from "@main/services/cloud-save/krysta-save-discovery";
+import { isKrystaSaveCandidate, stripWindowsSavePathPrefix, selectLudusaviSaveFiles, profileGameFolderMatches, isProfileSaveDirectory, isProfileProgressFile, mapRelocatedSaveFiles, compareSaveFormats } from "@main/services/cloud-save/krysta-save-discovery";
 import { scanSavesInUtilityProcess } from "@main/services/krysta-save-scan-process";
 import { SystemPath } from "@main/services/system-path";
 import { getRecompilationSaveRules } from "@main/services/cloud-save/recompilation-cloud-save";
@@ -439,7 +439,8 @@ async function discoverLocalFiles(shop: GameShop, id: string, signal?: AbortSign
     if (paths.length > 5000) throw Error("Too many detected save files");
     const files = new Map<string,string>();
     const candidates=[...new Set(paths)];
-    for(let offset=0;offset<candidates.length;offset+=8)await Promise.all(candidates.slice(offset,offset+8).map(async p=>{
+    for(let offset=0;offset<candidates.length;offset+=8)await Promise.all(candidates.slice(offset,offset+8).map(async raw=>{
+      const p=process.platform==="win32"?path.normalize(stripWindowsSavePathPrefix(raw)):raw;
       signal?.throwIfAborted();
       if (!path.isAbsolute(p) || !isKrystaSaveCandidate(p, precise)) return;
       const info = await fs.lstat(p).catch(() => null);
@@ -1789,7 +1790,7 @@ async function fileHash(file: string, signal?:AbortSignal, highWaterMark=64*1024
 }
 const comparablePath = (p: string) =>
   process.platform === "win32"
-    ? path.normalize(p).toLowerCase()
+    ? path.normalize(stripWindowsSavePathPrefix(p)).toLowerCase()
     : path.normalize(p);
 async function compareSaves(
   base: string,
