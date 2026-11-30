@@ -50,13 +50,13 @@ export function KrystaGameMedia({game}:{game:ScreenshotsGame;catalogueGame:Scree
   useEffect(()=>{
     let active=true,busy=false,revision=0;
     const load=async()=>{
-      if(!active||busy||document.hidden)return;
+      if(!active||busy||document.hidden||!document.hasFocus())return;
       busy=true;
       const started=revision;
       try {
         const [status, captures] = await Promise.allSettled([
           window.electron.krystaGameMediaStatus(game.shop,game.objectId),
-          window.electron.getKrystaSouvenirGallery(),
+          window.electron.getKrystaSouvenirGallery(game.shop+":"+game.objectId),
         ]);
         if(!active||started!==revision)return;
         if(status.status==="fulfilled")setData(status.value);
@@ -67,10 +67,10 @@ export function KrystaGameMedia({game}:{game:ScreenshotsGame;catalogueGame:Scree
         if(active&&started!==revision)void load();
       }
     };
-    const onChange=()=>{revision++;setSouvenirs([]);void load();};
+    const onChange=()=>{revision++;void load();};
     const unsub=window.electron.onLocalScreenshotsChange(onChange);
     void load();
-    const timer=setInterval(()=>void load(),30000);
+    const timer=setInterval(()=>void load(),120000);
     window.addEventListener("focus",load);
     document.addEventListener("visibilitychange",load);
     return()=>{active=false;clearInterval(timer);unsub();window.removeEventListener("focus",load);document.removeEventListener("visibilitychange",load);};
