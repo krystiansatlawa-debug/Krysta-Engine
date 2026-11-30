@@ -1,6 +1,7 @@
 name: Krysta Release
 # Publish the stable Windows release only after successful tests and packaging.
 # Restore Hydra-style cloud dialog and automatic Krysta installation on shutdown.
+# Retry 1.0.51 after fixing cloud history location type checking.
 on:
   workflow_dispatch:
   push:
