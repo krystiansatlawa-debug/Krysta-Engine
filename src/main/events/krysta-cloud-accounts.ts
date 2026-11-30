@@ -663,6 +663,7 @@ export async function uploadCloudSnapshot(
 type RemoteManifest = {
   id: string;
   createdAt: string;
+  native?: unknown;
   files: { name: string; original: string; size: number; sha256?: string; encoding?: "gzip"; storedSize?: number }[];
 };
 const uuidPattern = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
