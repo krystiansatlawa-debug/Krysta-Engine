@@ -23,7 +23,6 @@ import { NativeAddon } from "./native-addon";
 import { emulatorSessions } from "./emulators/emulator-session-tracker";
 import { launchedGamePids } from "./launched-game-pids";
 import { markGameLauncherGameDetected } from "./game-launcher-status";
-import { queueAutomaticStoryProgress } from "./automatic-story-progress";
 import {
   isValidProcessWatcherScan,
   startOptionalExecutableCatalogueLoad,
@@ -766,7 +765,6 @@ const onCloseGame = (game: Game, options: { isShutdown?: boolean } = {}) => {
   const gamePlaytime = gamesPlaytime.get(gameKey);
   if (!gamePlaytime) return;
   deleteGamePlaytime(gameKey);
-  if (!options.isShutdown) queueAutomaticStoryProgress(game);
   launchedGamePids.delete(gameKey);
   stopLinuxGameCaptureSession(gameKey);
   PowerSaveBlockerManager.markGameClosed(gameKey);
