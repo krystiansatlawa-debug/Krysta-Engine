@@ -829,8 +829,27 @@ export class NativeAddon {
     return this.load().buildLocalGameSnapshot(input);
   }
 
+  private static async measureSaveMemory<T>(stage: string, operation: () => Promise<T>): Promise<T> {
+    const before = process.memoryUsage();
+    const start = Date.now();
+    try {
+      return await operation();
+    } finally {
+      const after = process.memoryUsage();
+      const mib = (bytes: number) => Math.round(bytes / 1048576);
+      if (after.rss >= 1024 ** 3 || Math.abs(after.rss - before.rss) >= 64 * 1024 ** 2) {
+        logger.warn("[Krysta Memory] Save scanner stage", {
+          stage, elapsedMs: Date.now() - start,
+          rssBeforeMiB: mib(before.rss), rssAfterMiB: mib(after.rss),
+          heapBeforeMiB: mib(before.heapUsed), heapAfterMiB: mib(after.heapUsed),
+          externalBeforeMiB: mib(before.external), externalAfterMiB: mib(after.external)
+        });
+      }
+    }
+  }
+
   public static getSaveRulesForGame(input: GetSaveRulesForGameInput) {
-    return this.load().getSaveRulesForGame(input);
+    return this.measureSaveMemory("manifest-lookup", () => this.load().getSaveRulesForGame(input));
   }
 
   public static async scanLocalSaveRuleFiles(
@@ -842,7 +861,8 @@ export class NativeAddon {
     if (!addon.resolveSaveRules || !addon.scanResolvedSaveRules)
       throw new Error("Hydra native save scanner is unavailable; rebuild the native addon");
     const paths = addon.resolveSaveRules({ ...context, rules });
-    const scanned = await addon.scanResolvedSaveRules(paths);
+    const scan = addon.scanResolvedSaveRules;
+    const scanned = await this.measureSaveMemory("filesystem-scan", () => scan(paths));
     return scanned.flatMap((rule) =>
       rule.scannedPaths.flatMap(({ files }) =>
         files.map(({ absolutePath }) => absolutePath)
