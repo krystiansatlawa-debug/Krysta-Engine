@@ -264,9 +264,14 @@ async function discoverProfileSaveFolders(title: string, signal?: AbortSignal): 
   const home = app.getPath("home");
   const roots = [...new Set([process.env.LOCALAPPDATA, app.getPath("appData"), path.join(home, "AppData", "LocalLow"), app.getPath("documents"), path.join(home, "Saved Games"), process.env.PUBLIC ? path.join(process.env.PUBLIC, "Documents") : undefined].filter((v): v is string => !!v))];
   const found = new Map<string, string[]>();
+  const scannedGameDirs = new Set<string>();
   const safeDir = async (dir: string) => comparablePath(await fs.realpath(dir).catch(() => "")) === comparablePath(dir);
   const read = async (dir: string) => fs.readdir(dir, { withFileTypes: true }).catch(() => []);
   const scanGame = async (gameDir: string) => {
+    const gameKey=comparablePath(gameDir);
+    if(scannedGameDirs.has(gameKey))return;
+    scannedGameDirs.add(gameKey);
+    const gameFiles=new Set<string>();
     const queue = [{ dir: gameDir, depth: 0, profile: false }];
     const deadline = Date.now() + 10000;
     for (let i = 0; i < queue.length && i < 2500 && Date.now() <= deadline; i++) {
@@ -279,7 +284,8 @@ async function discoverProfileSaveFolders(title: string, signal?: AbortSignal): 
           console.warn("[Krysta Cloud] Save folder scan failed", dir, error);
           return [];
         });
-        if (files.length) found.set(comparablePath(dir), files);
+        for(const file of files)gameFiles.add(file);
+        if(gameFiles.size>5000)throw Error("KRYSTA_SAVE_FOLDER_TOO_BROAD");
         continue;
       }
       const inProfile = profile || /^(?:profiles?|players)$/i.test(path.basename(dir));
@@ -290,12 +296,14 @@ async function discoverProfileSaveFolders(title: string, signal?: AbortSignal): 
         const child = path.join(dir, entry.name);
         if (entry.isDirectory() && depth < 8 && queue.length < 2500 && isKrystaSaveCandidate(path.join(child, "slot.sav"), true)) {
           queue.push({ dir: child, depth: depth + 1, profile: inProfile });
-        } else if (entry.isFile() && inProfile && isProfileProgressFile(title, child)) {
+        } else if (entry.isFile() && (inProfile || depth===0) && isProfileProgressFile(title, child)) {
           progress.push(child);
         }
       }
-      if (progress.length) found.set(comparablePath(dir), progress);
+      for(const file of progress)gameFiles.add(file);
+      if(gameFiles.size>5000)throw Error("KRYSTA_SAVE_FOLDER_TOO_BROAD");
     }
+    if(gameFiles.size)found.set(gameKey,[...gameFiles]);
   };
   for (const root of roots) {
     const deadline = Date.now() + 15000;
@@ -398,14 +406,12 @@ async function discoverLocalFiles(shop: GameShop, id: string, signal?: AbortSign
     context: context.pathContext
   },signal).catch(error=>{
     signal?.throwIfAborted();
-    if(/cloud_save_scan_limit_exceeded|KRYSTA_SAVE_WORKER_/.test(String(error)))throw error;
+    if(/cloud_save_scan_limit_exceeded|KRYSTA_SAVE_WORKER_(?:ABORTED|SHUTDOWN|BUSY)/.test(String(error)))throw error;
     console.warn("[Krysta Cloud] Save rule scan unavailable",error);
     return [];
   });
   const preciseFiles = await verify(native,true);
   if (preciseFiles.length) return preciseFiles;
-  const profileFiles = await discoverProfileSaveFolders(game.title, signal).catch(error => { signal?.throwIfAborted(); console.warn("[Krysta Cloud] Profile scan failed", error); return []; });
-  if (profileFiles.length) return verify(profileFiles, true);
   // Only fall back to a manifest result matching the actual game ID or exact
   // title. Never assume that an unrelated single returned entry belongs to it.
   const resolvedTitle = await Ludusavi.findTitle(shop, game.title, id, signal).catch(error => {
@@ -420,13 +426,23 @@ async function discoverLocalFiles(shop: GameShop, id: string, signal?: AbortSign
     const files = await verify(selectLudusaviSaveFiles(data,[identity]),true);
     if (files.length) return files;
   }
-  const efxlve = await discoverEfxlveSaveFiles(shop,id,game.title,context.pathContext.executablePath,signal).catch(error=>{
+  const helperId=game.catalogueGame?.shop==="steam"?game.catalogueGame.objectId:id;
+  const helperShop=game.catalogueGame?.shop==="steam"?"steam":shop;
+  const efxlve = await discoverEfxlveSaveFiles(helperShop,helperId,game.title,context.pathContext.executablePath,signal).catch(error=>{
     signal?.throwIfAborted();
     console.warn("[Krysta Cloud] Efxlve helper unavailable",error);
     return [];
   });
   const efxlveFiles = await verify(efxlve,false);
-  return efxlveFiles;
+  if(efxlveFiles.length)return efxlveFiles;
+  // A bounded profile search is the final fallback, not the first expensive step.
+  const profileFiles=await discoverProfileSaveFolders(game.title,signal).catch(error=>{
+    signal?.throwIfAborted();
+    if(String(error).includes("KRYSTA_SAVE_FOLDER_TOO_BROAD"))throw error;
+    console.warn("[Krysta Cloud] Profile scan failed",error);
+    return [];
+  });
+  return verify(profileFiles,true);
 }
 // A green status means a confirmed save backup/comparison in this session,
  // not merely a connected account or an offline local snapshot.
