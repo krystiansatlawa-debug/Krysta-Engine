@@ -425,17 +425,17 @@ async function discoverLocalFiles(shop: GameShop, id: string, signal?: AbortSign
   const verify = async (paths: string[], precise: boolean) => {
     if (paths.length > 5000) throw Error("Too many detected save files");
     const files = new Map<string,string>();
-    for (const p of new Set(paths)) {
+    const candidates=[...new Set(paths)];
+    for(let offset=0;offset<candidates.length;offset+=8)await Promise.all(candidates.slice(offset,offset+8).map(async p=>{
       signal?.throwIfAborted();
-      if (!path.isAbsolute(p) || !isKrystaSaveCandidate(p, precise)) continue;
+      if (!path.isAbsolute(p) || !isKrystaSaveCandidate(p, precise)) return;
       const info = await fs.lstat(p).catch(() => null);
-      if (!info?.isFile() || info.isSymbolicLink()) continue;
+      if (!info?.isFile() || info.isSymbolicLink()) return;
       const actual = await fs.realpath(p).catch(() => null);
-      if (!actual) continue;
-      // Reject paths redirected through a symlink/junction to another location.
-      if (comparablePath(actual) !== comparablePath(p)) continue;
+      if (!actual) return;
+      if (comparablePath(actual) !== comparablePath(p)) return;
       files.set(comparablePath(actual), actual);
-    }
+    }));
     return [...files.values()].sort();
   };
   if (context.emulatorProvider) {
@@ -445,13 +445,16 @@ async function discoverLocalFiles(shop: GameShop, id: string, signal?: AbortSign
   }
   const helperId=game.catalogueGame?.shop==="steam"?game.catalogueGame.objectId:id;
   const helperShop=game.catalogueGame?.shop==="steam"?"steam":shop;
+  const scanContext=helperShop==="steam"&&/^\d+$/.test(helperId)
+    ? {...context.pathContext,shop:helperShop,objectId:helperId}
+    : context.pathContext;
   const native = await scanSavesInUtilityProcess({
     input: {
       shop, objectId: id, title: game.title, remoteId: helperId!==id?helperId:game.remoteId ?? undefined,
       userDataPath: SystemPath.getPath("userData"),
       recompilationRules: getRecompilationSaveRules(context.pathContext, game.executablePath)
     },
-    context: context.pathContext
+    context: scanContext
   },signal).catch(error=>{
     signal?.throwIfAborted();
     if(/cloud_save_scan_limit_exceeded|KRYSTA_SAVE_WORKER_(?:ABORTED|SHUTDOWN|BUSY)/.test(String(error)))throw error;
@@ -467,11 +470,11 @@ async function discoverLocalFiles(shop: GameShop, id: string, signal?: AbortSign
   if(!getRecompilationSaveRules(context.pathContext,game.executablePath)){
     const official=await scanSavesInUtilityProcess({
       input:{
-        shop,objectId:id,title:game.title,remoteId:helperId!==id?helperId:game.remoteId??undefined,
+        shop,objectId:id,title:game.title,remoteId:helperShop==="steam"&&/^\d+$/.test(helperId)?"steam:"+helperId:game.remoteId??undefined,
         sourceUrl:"https://raw.githubusercontent.com/mtkennerly/ludusavi-manifest/refs/heads/data/data/manifest.yaml",
-        userDataPath:path.join(SystemPath.getPath("userData"),"krysta-official-save-manifest")
+        userDataPath:path.join(SystemPath.getPath("userData"),"krysta-official-save-manifest-v2")
       },
-      context:context.pathContext
+      context:scanContext
     },signal).catch(error=>{
       signal?.throwIfAborted();
       if(/cloud_save_scan_limit_exceeded|KRYSTA_SAVE_WORKER_(?:ABORTED|SHUTDOWN|BUSY)/.test(String(error)))throw error;
@@ -480,6 +483,22 @@ async function discoverLocalFiles(shop: GameShop, id: string, signal?: AbortSign
     });
     const officialFiles=await verify(official,true);
     if(officialFiles.length)return officialFiles;
+  }
+  // Steam userdata belongs to a verified app ID and the selected local account.
+  // Never search other users' userdata or infer an ID from a custom title.
+  if(shop==="steam"&&/^\d+$/.test(id)&&context.pathContext.steamPath){
+    const users=context.pathContext.storeUserContext;
+    const account=users.active??(users.known.length===1?users.known[0]:undefined);
+    if(account?.accountId32&&/^\d{1,10}$/.test(account.accountId32)){
+      const remote=path.join(context.pathContext.steamPath,"userdata",account.accountId32,id,"remote");
+      const steamFiles=await scanCustomSaveFolder(remote,signal).catch(error=>{
+        signal?.throwIfAborted();
+        if(String(error).includes("KRYSTA_SAVE_FOLDER_TOO_BROAD"))throw error;
+        return [];
+      });
+      const verified=await verify(steamFiles.filter(file=>!/(?:^|[\\/])(?:achievements|stats|user_stats|steam_settings)(?:\.|[\\/]|$)/i.test(file)),true);
+      if(verified.length)return verified;
+    }
   }
   const resolvedTitle = await Ludusavi.findTitle(helperShop, game.title, helperId, signal).catch(error => {
     signal?.throwIfAborted();
