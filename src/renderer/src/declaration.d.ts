@@ -1785,7 +1785,7 @@ declare global {
     getScreenshotsPath: () => Promise<string>;
     getScreenshotsFolderPath: () => Promise<string>;
     getLocalScreenshots: () => Promise<LocalScreenshot[]>;
-    getKrystaSouvenirGallery: () => Promise<
+    getKrystaSouvenirGallery: (gameKey?: string) => Promise<
       {
         id: string;
         gameKey: string;
