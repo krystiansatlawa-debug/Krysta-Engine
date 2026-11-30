@@ -12,6 +12,7 @@ import { db, gamesSublevel, levelKeys } from "@main/level";
 import { publishKrystaNotification } from "@main/services/notifications/krysta-notifications";
 import { getCloudSaveGameContext } from "@main/services/cloud-save/cloud-save-game-context";
 import { buildLocalGameSnapshotContext } from "@main/services/cloud-save/build-local-game-snapshot";
+import { canonicalHydraSaveSource, nativePathKey, normalizeNativePath } from "@main/services/cloud-save/krysta-native-path";
 import { buildPrivateNativeEnvelope, readPrivateNativeEnvelope, planPrivateNativePreLaunch } from "@main/services/cloud-save/krysta-native-snapshot-transport";
 import { cloudSaveFileKey } from "@main/services/cloud-save/cloud-save-contract";
 import { buildCloudSaveAggregateHash } from "@main/services/cloud-save/snapshot-aggregate-hash";
@@ -294,19 +295,14 @@ async function discoverLocalFiles(shop: GameShop, id: string, signal?: AbortSign
   if (snapshot.sourceFiles.length > 5000) throw Error("Too many detected save files");
   signal?.throwIfAborted();
   const paths = new Map<string, string>();
+  const canonicalSources: LocalGameSnapshotContext["sourceFiles"] = [];
   for (const source of snapshot.sourceFiles) {
     signal?.throwIfAborted();
-    const p = source.absolutePath;
-    if (!path.isAbsolute(p)) throw Error("Invalid Hydra save source");
-    const info = await fs.lstat(p);
-    if (!info.isFile() || info.isSymbolicLink())
-      throw Error("Unsafe Hydra save source");
-    const actual = await fs.realpath(p);
-    if (comparablePath(actual) !== comparablePath(p))
-      throw Error("Redirected Hydra save source");
+    const actual = await canonicalHydraSaveSource(source.absolutePath, source.localBindings.concretePath);
+    canonicalSources.push({...source, absolutePath:actual});
     paths.set(comparablePath(actual), actual);
   }
-  onSnapshot?.(snapshot);
+  onSnapshot?.({...snapshot, sourceFiles:canonicalSources});
   return [...paths.values()].sort();
 }
 // A green status means a confirmed save backup/comparison in this session,
@@ -1621,10 +1617,7 @@ async function fileHash(file: string) {
   for await (const chunk of createReadStream(file)) h.update(chunk);
   return h.digest("hex");
 }
-const comparablePath = (p: string) =>
-  process.platform === "win32"
-    ? path.normalize(p).toLowerCase()
-    : path.normalize(p);
+const comparablePath = (p: string) => nativePathKey(p);
 // Existing copies retain their old layout. For new native manifests use Hydra's
 // original approved-rule resolver. Do not write to paths supplied by Drive.
 async function resolvePrivateSaveMapping(
@@ -1650,17 +1643,23 @@ async function resolvePrivateSaveMapping(
     const file = byName.get(entry.name);
     const action = file && actions.get(cloudSaveFileKey(file));
     if (!action) return null;
-    const target = comparablePath(action.targetPath);
-    if (targets.has(target) || mapping.has(entry.original)) return null;
     // Missing files are allowed only through Hydra’s approved native target plan.
     const existing = await fs.lstat(action.targetPath).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") return null;
       throw error;
     });
-    if (existing && (!knownPaths.has(target) || !existing.isFile() || existing.isSymbolicLink())) return null;
+    const targetPath = existing
+      ? await canonicalHydraSaveSource(action.targetPath, action.restoreRootPath)
+      : normalizeNativePath(action.targetPath);
+    const target = comparablePath(targetPath);
+    if (targets.has(target) || mapping.has(entry.original)) return null;
+    if (existing && !knownPaths.has(target)) return null;
     targets.add(target);
-    mapping.set(entry.original, knownPaths.get(target) ?? action.targetPath);
-    onAction?.(action);
+    mapping.set(entry.original, knownPaths.get(target) ?? targetPath);
+    const restoreRootPath = existing
+      ? normalizeNativePath(await fs.realpath(action.restoreRootPath))
+      : normalizeNativePath(action.restoreRootPath);
+    onAction?.({...action,targetPath,restoreRootPath});
   }
   return mapping;
 }
