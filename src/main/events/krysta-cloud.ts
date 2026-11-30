@@ -84,7 +84,6 @@ async function selected(c:Config,kind:SyncKind,key?:string) {
 function syncSelectionChanged() {
   backgroundController?.abort();
   metadataDue=0;
-  initialScanScope=undefined;
   scheduleBackgroundSync(1000);
 }
 ipcMain.handle("krysta:cloud-selection",async(_e,shop?:GameShop,id?:string)=>{
@@ -457,7 +456,6 @@ ipcMain.handle("krysta:save-folder-scan",async(_e,shop:GameShop,id:string)=>{
     return await locked(key,async()=>{
       const folder=await customSaveFolders.get(key)??null;
       const files=await discover(shop,id,controller.signal);
-      if(files.length)await enqueueDetectedSaves(key).catch(error=>console.warn("[Krysta Cloud] Cannot queue detected saves",error));
       return {folder,count:files.length,files:files.slice(0,100)};
     });
   } finally { if(savePreviewController===controller)savePreviewController=undefined; }
@@ -482,10 +480,7 @@ ipcMain.handle("krysta:save-folder-change",async(_e,shop:GameShop,id:string,acti
     }
     confirmedSaveSync.delete(key);
     savePreviews.delete(key);
-    initialScanScope=undefined;
-    syncSelectionChanged();
-    // Recheck just this game when the private cloud is enabled.
-    await enqueueExitedGames([key]).catch(()=>{});
+      syncSelectionChanged();
     return {folder:await customSaveFolders.get(key)??null};
   });
 });
@@ -514,7 +509,6 @@ ipcMain.handle("krysta:cloud-provider", async (_e, p: unknown) => {
   if (current.provider === p) return current;
   backgroundController?.abort();
   confirmedSaveSync.clear();
-  initialScanScope = undefined;
   metadataDue = 0;
   return save({ provider: p, autoBackup: false });
 });
@@ -595,7 +589,7 @@ const pendingCloudSaves = db.sublevel<string, PendingCloudSave>("krysta-pending-
 let pendingCloudBusy = false;
 let lastPendingCloudCheck = 0;
 async function flushPendingCloudSaves() {
-  if (pendingCloudBusy || !net.isOnline() || hasTrackedGamesRunning() || isGameBoostBackgroundSyncPaused()) return;
+  if (pendingCloudBusy || launchSyncs.size || !net.isOnline() || hasTrackedGamesRunning() || isGameBoostBackgroundSyncPaused()) return;
   // Both the retry timer and automatic sync use this function. Do not
   // enumerate the same persistent queue twice in a short interval.
   if(Date.now()-lastPendingCloudCheck<60_000)return;
@@ -1367,10 +1361,7 @@ async function clearCloudIssue(scope:string, category:string) {
 
 const autoResults = new Map<string, AutoResult>();
 type DeferredGameBackup = {provider:Provider; folder?:string; identity?:string; generation:string; attempts:number; nextAttemptAt:number};
-const deferredGameBackups = db.sublevel<string,DeferredGameBackup>("krysta-deferred-game-backups-v1",{valueEncoding:"json"});
-const initialSaveChecks = db.sublevel<string,boolean>("krysta-auto-initial-save-checks-v3",{valueEncoding:"json"});
-let initialScanScope: string | undefined;
-let nextLibrarySeedAt = 0;
+const deferredGameBackups = db.sublevel<string,DeferredGameBackup>("krysta-deferred-played-game-backups-v2",{valueEncoding:"json"});
 let previousRunning = new Set(gamesPlaytime.keys());
 let shuttingDown = false;
 let backgroundController: AbortController | undefined;
@@ -1401,20 +1392,6 @@ function wakeBackgroundSync() {
   if(paused())return;
   void runBackgroundSync().catch(()=>{}).finally(()=>scheduleBackgroundSync());
 }
-// A successful preview is also evidence that a first backup can be attempted.
-async function enqueueDetectedSaves(key:string) {
-  const c=await config();
-  if(!c.autoBackup||(c.provider!=="google"&&c.provider!=="synology")||!await selected(c,"backupSaves",key))return;
-  const identity=await directCloudIdentity(c.provider);
-  if(confirmedSaveSync.get(key)?.identity===identity)return;
-  const existing=await deferredGameBackups.get(key);
-  if(existing?.identity===identity&&existing.provider===c.provider){
-    // Respect network/conflict backoff, but recover a previous zero-file result.
-    if(!autoResults.get(key)?.message?.includes("KRYSTA_NO_SAVE_FILES"))return;
-  }
-  await deferredGameBackups.put(key,{provider:c.provider,folder:c.folder,identity,generation:randomUUID(),attempts:0,nextAttemptAt:Date.now()});
-  scheduleBackgroundSync(1000);
-}
 async function enqueueExitedGames(keys:string[]) {
   const c = await config();
   if (!c.autoBackup || c.provider === "hydra" || (c.provider === "local" && !c.folder)) return;
@@ -1426,27 +1403,8 @@ async function enqueueExitedGames(keys:string[]) {
   }
   metadataDue = 0;
 }
-// Seed the existing library once per Google account and game. Do not repeatedly
-// scan every game on the 15-second wake timer. A durable job is written before
-// marking the game as seeded, so an interrupted setup resumes safely.
-async function seedInitialSaveChecks(c:Config, identity:string, signal:AbortSignal) {
-  if ((initialScanScope===identity && Date.now()<nextLibrarySeedAt) || c.provider!=="google") return;
-  for await (const [key,game] of gamesSublevel.iterator()) {
-    if (paused() || signal.aborted) return;
-    if (game.isDeleted || (!game.executablePath && !(game.playTimeInMilliseconds>0))) continue;
-    if (!await selected(c,"backupSaves",key)) continue;
-    const marker=identity+":"+key;
-    if (await initialSaveChecks.get(marker)) continue;
-    const existing=await deferredGameBackups.get(key);
-    if (!existing || existing.provider!==c.provider || existing.identity!==identity) {
-      await deferredGameBackups.put(key,{provider:c.provider,folder:c.folder,identity,generation:randomUUID(),attempts:0,nextAttemptAt:Date.now()});
-    }
-    await initialSaveChecks.put(marker,true);
-  }
-  if (!paused() && !signal.aborted) { initialScanScope=identity; nextLibrarySeedAt=Date.now()+30*60_000; }
-}
 async function runBackgroundSync() {
-  if (backgroundBusy || savePreviewController || paused()) return;
+  if (backgroundBusy || savePreviewController || launchSyncs.size || paused()) return;
   backgroundBusy = true;
   const controller = new AbortController();
   backgroundController = controller;
@@ -1460,7 +1418,6 @@ async function runBackgroundSync() {
     // A failed upload already owns a persistent snapshot ID. Flush it before
     // creating another snapshot so an offline retry cannot fork the history.
     await flushPendingCloudSaves();
-    if (c.provider==="google" && identity) await seedInitialSaveChecks(c,identity,signal);
     let processed=0;
     for await (const [key,job] of deferredGameBackups.iterator()) {
       if (paused() || signal.aborted) return;
@@ -1534,7 +1491,7 @@ ipcMain.handle("krysta:cloud-auto", async (_e, enabled: unknown) => {
     if (answer.response !== 1) return c;
   } else backgroundController?.abort();
   const result = await save({...c,autoBackup:enabled,...(enabled && c.provider === "google" ? {syncBeforeLaunch:c.syncBeforeLaunch ?? true,backupScreenshots:c.backupScreenshots ?? true,backupRecordings:c.backupRecordings ?? true} : {})});
-  if (enabled) { initialScanScope=undefined; metadataDue = 0; wakeBackgroundSync(); }
+  if (enabled) { metadataDue = 0; wakeBackgroundSync(); }
   return result;
 });
 ipcMain.handle("krysta:cloud-auto-status", (_e,shop:GameShop,id:string) => autoResults.get(levelKeys.game(shop,id)) ?? null);
@@ -1890,6 +1847,8 @@ export async function syncKrystaCloudBeforeLaunch(
   const gameKey = levelKeys.game(shop, id);
   if (launchSyncs.has(gameKey)) return false;
   launchSyncs.add(gameKey);
+  backgroundController?.abort();
+  savePreviewController?.abort();
   try {
     const { key, base, root, provider, identity, remoteKey, game } =
       await gameContext(shop, id);
@@ -1900,8 +1859,8 @@ export async function syncKrystaCloudBeforeLaunch(
       const versions = (await Promise.all(histories.map(async ctx => (await listRemoteCloudSnapshots(provider, identity, ctx.remoteKey)).map(remote => ({remote, remoteKey:ctx.remoteKey}))))).flat().sort((a,b)=>Date.parse(b.remote.createdAt)-Date.parse(a.remote.createdAt));
       const latestVersion = versions[0];
       const remote = latestVersion?.remote;
-      if (!remote) return null;
       const current = await discover(shop, id);
+      if (!remote) return null;
       await safeDirectory(root, base);
       const dir = path.join(base, remote.id);
       if (!(await fs.lstat(dir).catch(() => null))) {
@@ -1995,5 +1954,6 @@ export async function syncKrystaCloudBeforeLaunch(
     return answer.response === 1;
   } finally {
     launchSyncs.delete(gameKey);
+    scheduleBackgroundSync(CLOUD_QUEUE_INTERVAL);
   }
 }
