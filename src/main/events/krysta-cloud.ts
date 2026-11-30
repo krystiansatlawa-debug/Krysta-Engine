@@ -1194,13 +1194,22 @@ async function backupSettingsToGoogle(expected: Config, signal: AbortSignal) {
     await achievementBackupState.put(stateKey, hash);
   } finally { settingsBackupBusy = false; }
 }
-type MediaReceipt={size:number;mtimeMs:number;hash:string};
+type MediaReceipt={size:number;mtimeMs:number;hash:string;ctimeMs?:number;verifiedAt?:number};
 const mediaReceipts=db.sublevel<string,MediaReceipt>("krysta-media-receipts-v1",{valueEncoding:"json"});
 const mediaReceiptKey=(identity:string,key:string,category:string,file:string)=>digest(JSON.stringify([identity,key,category,file]));
-async function recordMediaReceipt(identity:string,key:string,category:string,file:string,hash:string,before:{size:number;mtimeMs:number}){
+async function recordMediaReceipt(identity:string,key:string,category:string,file:string,hash:string,before:{size:number;mtimeMs:number;ctimeMs:number}){
   const after=await fs.lstat(file);
-  if(after.isFile()&&!after.isSymbolicLink()&&before.size===after.size&&before.mtimeMs===after.mtimeMs)
-    await mediaReceipts.put(mediaReceiptKey(identity,key,category,file),{size:after.size,mtimeMs:after.mtimeMs,hash});
+  if(after.isFile()&&!after.isSymbolicLink()&&before.size===after.size&&before.mtimeMs===after.mtimeMs&&before.ctimeMs===after.ctimeMs)
+    await mediaReceipts.put(mediaReceiptKey(identity,key,category,file),{size:after.size,mtimeMs:after.mtimeMs,ctimeMs:after.ctimeMs,hash,verifiedAt:Date.now()});
+}
+// Reuse a locally verified media receipt only while file metadata and the
+// existing account-scoped upload marker agree. Rehash at least daily.
+async function alreadyBackedUpMedia(identity:string,key:string,category:string,file:string,stat:{size:number;mtimeMs:number;ctimeMs:number},prefix:string){
+  const receipt=await mediaReceipts.get(mediaReceiptKey(identity,key,category,file)).catch(()=>undefined);
+  if(!receipt||receipt.size!==stat.size||receipt.mtimeMs!==stat.mtimeMs||receipt.ctimeMs!==stat.ctimeMs||
+    !receipt.verifiedAt||Date.now()-receipt.verifiedAt>=24*60*60_000||Date.now()<receipt.verifiedAt||
+    !/^[a-f0-9]{64}$/.test(receipt.hash))return false;
+  return (await achievementBackupState.get(prefix+receipt.hash).catch(()=>undefined))===receipt.hash;
 }
 async function hashMediaFile(file:string,signal:AbortSignal){
   const hash=createHash("sha256");
@@ -1220,8 +1229,12 @@ async function backupMediaToGoogle(c: Config, signal: AbortSignal) {
     };
     const send = async (name: string, file: string, game: {key:string;title:string}, category: "Nagrania" | "Zrzuty ekranu") => {
       const before=await fs.lstat(file);
+      if(!before.isFile()||before.isSymbolicLink())return;
+      const prefix="media-v2:"+identity+":"+game.key+":"+category+":";
+      signal.throwIfAborted();
+      if(await alreadyBackedUpMedia(identity,game.key,category,file,before,prefix))return;
       const hash = await hashMediaFile(file,signal);
-      const key = "media-v2:" + identity + ":" + game.key + ":" + category + ":" + hash;
+      const key = prefix + hash;
       if (!await achievementBackupState.get(key).catch(() => undefined)) {
         await uploadGoogleMedia(identity, name, file, hash, signal,game,category);
         await achievementBackupState.put(key, hash);
@@ -1276,9 +1289,11 @@ async function backupSouvenirsToGoogle(c: Config, signal: AbortSignal) {
     if (!st?.isFile() || st.isSymbolicLink()) continue;
     signal.throwIfAborted();
     if (hasTrackedGamesRunning()) return;
-    const hash = await hashMediaFile(asset.screenshotPath,signal);
     const remoteKey = digest(game.shop + ":" + game.objectId);
-    const stateKey = "souvenir-v1:" + identity + ":" + remoteKey + ":" + hash;
+    const prefix="souvenir-v1:"+identity+":"+remoteKey+":";
+    if(await alreadyBackedUpMedia(identity,remoteKey,"Osiągnięcia",asset.screenshotPath,st,prefix))continue;
+    const hash = await hashMediaFile(asset.screenshotPath,signal);
+    const stateKey = prefix + hash;
     if (await achievementBackupState.get(stateKey).catch(() => undefined) === hash) {
       await recordMediaReceipt(identity,remoteKey,"Osiągnięcia",asset.screenshotPath,hash,st);continue;
     }
