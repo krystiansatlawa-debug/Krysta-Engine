@@ -220,6 +220,7 @@ export const LibraryGameCard = memo(function LibraryGameCard({
             aria-hidden="true"
             className="library-game-card__classics-backdrop"
             loading="lazy"
+            decoding="async"
             onError={handleImageError}
           />
           <img
@@ -227,6 +228,7 @@ export const LibraryGameCard = memo(function LibraryGameCard({
             alt={game.title}
             className="library-game-card__classics-image"
             loading="lazy"
+            decoding="async"
             onError={handleImageError}
           />
         </div>
