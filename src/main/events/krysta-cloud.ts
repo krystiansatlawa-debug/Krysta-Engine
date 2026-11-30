@@ -389,15 +389,6 @@ async function discoverLocalFiles(shop: GameShop, id: string, signal?: AbortSign
     const { discovery } = await discoverEmulatorSaveFiles(game,environment.environmentId);
     return verify(discovery.files.filter(file=>file.confidence==="exact").map(file=>file.absolutePath),true);
   }
-  const efxlve = await discoverEfxlveSaveFiles(shop,id,game.title,context.pathContext.executablePath,signal).catch(error=>{
-    signal?.throwIfAborted();
-    console.warn("[Krysta Cloud] Efxlve helper unavailable",error);
-    return [];
-  });
-  const efxlveFiles = await verify(efxlve,false);
-  // Do not replace an existing cloud backup's established discovery rules
-  // with an unverified subset. Existing native/manifest discovery remains the
-  // authority; the helper is only a fallback after the existing methods miss.
   const native = await (async () => {
     const { rules } = await NativeAddon.getSaveRulesForGame({
       shop, objectId: id, title: game.title, remoteId: game.remoteId ?? undefined,
@@ -425,6 +416,12 @@ async function discoverLocalFiles(shop: GameShop, id: string, signal?: AbortSign
     const files = await verify(selectLudusaviSaveFiles(data,[identity]),true);
     if (files.length) return files;
   }
+  const efxlve = await discoverEfxlveSaveFiles(shop,id,game.title,context.pathContext.executablePath,signal).catch(error=>{
+    signal?.throwIfAborted();
+    console.warn("[Krysta Cloud] Efxlve helper unavailable",error);
+    return [];
+  });
+  const efxlveFiles = await verify(efxlve,false);
   return efxlveFiles;
 }
 // A green status means a confirmed save backup/comparison in this session,
