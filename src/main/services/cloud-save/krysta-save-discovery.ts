@@ -124,3 +124,28 @@ export function compareSaveFormats(source: Uint8Array, target: Uint8Array): "mis
   if (a === "unknown" || b === "unknown") return "unknown";
   return a === b ? "matching-container" : "mismatch";
 }
+
+/** Conservative folder aliases: do not match substrings or confuse sequels. */
+export function profileGameFolderMatches(title: string, folder: string): boolean {
+  const key = (v: string) => v.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  const target = key(title), candidate = key(folder);
+  if (target.length < 5) return false;
+  const aliases: Record<string, readonly string[]> = {
+    roadcraft: ["roadcraftgame"],
+    callofdutyworldatwar: ["codwaw", "codworldatwar"],
+    reddeadredemption2: ["rdr2"],
+  };
+  return candidate === target || (aliases[target] ?? []).includes(candidate);
+}
+
+export function isProfileSaveDirectory(name: string): boolean {
+  return /^(?:save|saves|savedgames|savegames|savedata|savefiles)$/i.test(name.replace(/[ _-]/g, ""));
+}
+
+/** Profile folders can also hold unrelated settings; require positive save evidence. */
+export function isProfileProgressFile(title: string, file: string): boolean {
+  const name = file.replace(/\\/g, "/").split("/").pop() ?? "";
+  if (!isKrystaSaveCandidate(file, true)) return false;
+  if (isKrystaSaveCandidate(file, false)) return true;
+  return title.toLowerCase().replace(/[^a-z0-9]/g, "") === "callofdutyworldatwar" && /\.svg$/i.test(name);
+}
