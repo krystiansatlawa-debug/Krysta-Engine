@@ -139,7 +139,7 @@ pub fn scan_rules(rules: Vec<ResolvedCloudSaveRule>) -> Result<Vec<ScannedCloudS
                         }
                         selected_paths.clear();
                     }
-                    for scanned in &scanned_paths {
+                    for scanned in scanned_paths {
                         let is_shared_scan_root = shared_scan_root
                             .as_ref()
                             .is_some_and(|root| root == &scanned.resolved_path);
@@ -169,7 +169,7 @@ pub fn scan_rules(rules: Vec<ResolvedCloudSaveRule>) -> Result<Vec<ScannedCloudS
                         let coverage_only =
                             store_user_capture_in_leaf && scanned.store_user_id.is_none();
                         if selected_root && !coverage_only {
-                            candidate_selected_paths.push(scanned.clone());
+                            candidate_selected_paths.push(scanned);
                         }
                     }
                     selected_paths.extend(candidate_selected_paths);
