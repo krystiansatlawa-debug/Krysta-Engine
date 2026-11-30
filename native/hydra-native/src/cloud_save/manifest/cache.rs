@@ -146,12 +146,10 @@ async fn load_index(user_data_path: &Path, source_url: &str) -> Result<ManifestI
         .as_ref()
         .is_some_and(|index| index.source_url == source_url);
     let disk_index = disk_index.filter(|index| index.source_url == source_url);
-    let mut fallback = disk_index.clone();
 
-    if let Some(index) = &disk_index {
-        if !is_index_expired(index, current_time) {
-            return Ok(index.clone());
-        }
+    // Move the index instead of cloning every game's rules twice on startup.
+    if disk_index.as_ref().is_some_and(|index| !is_index_expired(index, current_time)) {
+        return Ok(disk_index.expect("fresh index exists"));
     }
 
     let raw_yaml = if disk_index.is_some() {
@@ -159,6 +157,7 @@ async fn load_index(user_data_path: &Path, source_url: &str) -> Result<ManifestI
     } else {
         None
     };
+    let mut fallback = disk_index;
 
     if let Some(raw_yaml) = raw_yaml {
         let fetched_at = raw_manifest_fetched_at(&raw_file)
