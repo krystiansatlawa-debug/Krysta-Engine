@@ -82,7 +82,7 @@ function KrystaCloudPopup({shop,objectId,status,onClose,onAdvanced}:{shop:string
     catch{setError(true);}
     finally{setToggleBusy(false);}
   };
-  const latestCloud=history?.filter(entry=>entry.location==="cloud"||entry.location==="both")
+  const latestCloud=history?.filter(entry=>"location" in entry && (entry.location==="cloud"||entry.location==="both"))
     .sort((a,b)=>Date.parse(b.createdAt)-Date.parse(a.createdAt))[0];
   const synchronize=async()=>{
     if(busy)return;
