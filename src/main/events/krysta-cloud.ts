@@ -12,6 +12,10 @@ import { db, gamesSublevel, levelKeys } from "@main/level";
 import { publishKrystaNotification } from "@main/services/notifications/krysta-notifications";
 import { getCloudSaveGameContext } from "@main/services/cloud-save/cloud-save-game-context";
 import { buildLocalGameSnapshotContext } from "@main/services/cloud-save/build-local-game-snapshot";
+import { buildPrivateNativeEnvelope, readPrivateNativeEnvelope } from "@main/services/cloud-save/krysta-native-snapshot-transport";
+import { cloudSaveFileKey } from "@main/services/cloud-save/cloud-save-contract";
+import { resolveRestoreManifestTargets } from "@main/services/cloud-save/resolve-remote-snapshot-targets";
+import type { LocalGameSnapshotContext } from "@types";
 import { assertEmulatorDiscIdentity } from "@main/services/cloud-save/emulator-disc-identity.js";
 import { isKrystaSaveCandidate, mapRelocatedSaveFiles, compareSaveFormats } from "@main/services/cloud-save/krysta-save-discovery";
 import { waitForGameBoostBackgroundSync, isGameBoostBackgroundSyncPaused } from "@main/services/game-boost-background-sync";
@@ -257,8 +261,8 @@ async function scanCustomSaveFolder(folder:string,signal?:AbortSignal) {
 // Discover nested save folders only under a verified game directory.
 const savePreviews = new Map<string,{count:number;files:string[];at:number}>();
 let savePreviewController:AbortController|undefined;
-async function discover(shop: GameShop, id: string, signal?: AbortSignal) {
-  const files = await discoverLocalFiles(shop,id,signal);
+async function discover(shop: GameShop, id: string, signal?: AbortSignal, onSnapshot?: (snapshot: LocalGameSnapshotContext) => void) {
+  const files = await discoverLocalFiles(shop,id,signal,onSnapshot);
   signal?.throwIfAborted();
   const key = levelKeys.game(shop,id);
   if (savePreviews.size >= 1000 && !savePreviews.has(key)) {
@@ -268,7 +272,7 @@ async function discover(shop: GameShop, id: string, signal?: AbortSignal) {
   savePreviews.set(key,{count:files.length,files:files.slice(0,100),at:Date.now()});
   return files;
 }
-async function discoverLocalFiles(shop: GameShop, id: string, signal?: AbortSignal) {
+async function discoverLocalFiles(shop: GameShop, id: string, signal?: AbortSignal, onSnapshot?: (snapshot: LocalGameSnapshotContext) => void) {
   signal?.throwIfAborted();
   const context = await getCloudSaveGameContext(id, shop);
   if (!context.game || context.game.isDeleted) return [];
@@ -298,6 +302,7 @@ async function discoverLocalFiles(shop: GameShop, id: string, signal?: AbortSign
       throw Error("Redirected Hydra save source");
     paths.set(comparablePath(actual), actual);
   }
+  onSnapshot?.(snapshot);
   return [...paths.values()].sort();
 }
 // A green status means a confirmed save backup/comparison in this session,
@@ -560,7 +565,8 @@ async function backupGame(
       }
     }
     if (automatic && hasTrackedGamesRunning()) throw Error("KRYSTA_CLOUD_PAUSED");
-    const files = await discover(shop, id, signal);
+    let nativeSnapshot: LocalGameSnapshotContext | undefined;
+    const files = await discover(shop, id, signal, snapshot => { nativeSnapshot = snapshot; });
     if (signal?.aborted || (automatic && hasTrackedGamesRunning())) throw Error("KRYSTA_CLOUD_PAUSED");
     if (!files.length) {
       throw Error(
@@ -660,10 +666,14 @@ async function backupGame(
       }
       if (signal?.aborted || isTrackedGameKeyRunning(key) || (automatic && hasTrackedGamesRunning()))
         throw Error("Game started during backup");
+      const native = nativeSnapshot
+        ? buildPrivateNativeEnvelope(nativeSnapshot, shop, id, uuid, entries, comparablePath)
+        : undefined;
       await fs.writeFile(
         path.join(temp, "manifest.json"),
         JSON.stringify({
           id: uuid,
+          ...(native ? { native } : {}),
           createdAt: new Date().toISOString(),
           deviceId: await cloudDeviceId(),
           kind: beforeUpdate
@@ -827,7 +837,7 @@ async function restoreGame(shop: GameShop, id: string, version: unknown) {
     const current = await discover(shop, id);
     const originals = m.files.map((entry: {original?: unknown}) => entry?.original);
     if (!originals.every((value: unknown) => typeof value === "string")) throw Error("Invalid backup entry");
-    const mapping = mapRelocatedSaveFiles(originals as string[], current, process.platform === "win32");
+    const mapping = await resolvePrivateSaveMapping(m, shop, id, current);
     if (!mapping) throw Error("SAVE_CONFLICT: Nie można jednoznacznie dopasować zapisów do nowego wydania.");
     const seen = new Set<string>();
     const files: { src: string; dst: string; size: number }[] = [];
@@ -1494,6 +1504,39 @@ const comparablePath = (p: string) =>
   process.platform === "win32"
     ? path.normalize(p).toLowerCase()
     : path.normalize(p);
+// Existing copies retain their old layout. For new native manifests use Hydra's
+// original approved-rule resolver. Do not write to paths supplied by Drive.
+async function resolvePrivateSaveMapping(
+  backup: { id: string; native?: unknown; files: { name: string; original: string; size: number; sha256?: string }[] },
+  shop: GameShop,
+  id: string,
+  current: string[]
+): Promise<Map<string, string> | null> {
+  if (backup.native === undefined || await customSaveFolders.get(levelKeys.game(shop,id)))
+    return mapRelocatedSaveFiles(backup.files.map(entry => entry.original), current, process.platform === "win32");
+  const { manifest, byName } = readPrivateNativeEnvelope(backup.native, backup.id, shop, id, backup.files);
+  const context = await getCloudSaveGameContext(id, shop);
+  const identity = await assertEmulatorDiscIdentity(context.game);
+  const plan = await resolveRestoreManifestTargets(manifest, context.pathContext, undefined, identity?.savedataTitleIds);
+  if (plan.blocked.length || plan.deferred.length || plan.actions.length !== backup.files.length)
+    return null;
+  const actions = new Map(plan.actions.map(action => [cloudSaveFileKey(action), action]));
+  const knownPaths = new Map(current.map(file => [comparablePath(file), file]));
+  const mapping = new Map<string, string>();
+  const targets = new Set<string>();
+  for (const entry of backup.files) {
+    const file = byName.get(entry.name);
+    const action = file && actions.get(cloudSaveFileKey(file));
+    if (!action) return null;
+    const target = comparablePath(action.targetPath);
+    // Keep existing private-restore safeguards until creation of missing files
+    // and transactional rollback are migrated to the native restore engine.
+    if (!knownPaths.has(target) || targets.has(target) || mapping.has(entry.original)) return null;
+    targets.add(target);
+    mapping.set(entry.original, knownPaths.get(target)!);
+  }
+  return mapping;
+}
 async function compareSaves(
   base: string,
   root: string,
@@ -1713,7 +1756,7 @@ export async function syncKrystaCloudBeforeLaunch(
         }
       }
       if ((await fs.realpath(dir)) !== dir) throw Error("Unsafe snapshot");
-      const mapping = mapRelocatedSaveFiles(remote.files.map(entry => entry.original), current, process.platform === "win32");
+      const mapping = await resolvePrivateSaveMapping(remote, shop, id, current);
       let same = current.length === remote.files.length && !!mapping,
         canRestore = !!mapping;
       for (const entry of remote.files) {
