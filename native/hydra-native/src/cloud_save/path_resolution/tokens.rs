@@ -67,6 +67,8 @@ pub fn uses_windows_profile(path: &str) -> bool {
         "<winAppData>",
         "%APPDATA%",
         "<winLocalAppData>",
+        "<winLocalAppDataLow>",
+        "<winSavedGames>",
         "%LOCALAPPDATA%",
         "<winDocuments>",
         "<winPublic>",
