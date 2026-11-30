@@ -316,6 +316,44 @@ async function discover(shop: GameShop, id: string, signal?: AbortSignal) {
     const { discovery } = await discoverEmulatorSaveFiles(game,environment.environmentId);
     return verify(discovery.files.filter(file=>file.confidence==="exact").map(file=>file.absolutePath),true);
   }
+  // Ubisoft documents game-specific numeric save folders for Black Flag Resynced.
+  // Never confuse the remake with the original Black Flag or merge multiple accounts.
+  const titleKey = game.title.normalize("NFKC").toLowerCase().replace(/[^a-z0-9]/g, "");
+  const isBlackFlagResynced = titleKey === "assassinscreedblackflagresynced" ||
+    titleKey === "assassinscreedivblackflagresynced" ||
+    (shop === "steam" && id === "3751950");
+  if (process.platform === "win32" && isBlackFlagResynced) {
+    const roots = [...new Set([process.env["ProgramFiles(x86)"], process.env.ProgramFiles]
+      .filter((p): p is string => !!p)
+      .map(p => path.join(p, "Ubisoft", "Ubisoft Game Launcher", "savegames")))];
+    const gameFolderId = shop === "steam" ? "66088" : "65043";
+    const candidates = new Map<string, string[]>();
+    const scanKnownFolder = async (folder: string) => {
+      signal?.throwIfAborted();
+      try {
+        return await verify(await scanCustomSaveFolder(folder, signal), true);
+      } catch (error) {
+        signal?.throwIfAborted();
+        console.warn("[Krysta Cloud] Known save folder unavailable", folder, error);
+        return [];
+      }
+    };
+    for (const root of roots) {
+      for (const account of await fs.readdir(root, { withFileTypes: true }).catch(() => [])) {
+        signal?.throwIfAborted();
+        if (!account.isDirectory() || account.isSymbolicLink()) continue;
+        const folder = path.join(root, account.name, gameFolderId);
+        const files = await scanKnownFolder(folder);
+        if (files.length) candidates.set(comparablePath(folder), files);
+      }
+    }
+    if (candidates.size === 1) return [...candidates.values()][0];
+    if (candidates.size > 1) throw Error("Multiple Ubisoft save accounts detected; select the correct save folder");
+    if (process.env.LOCALAPPDATA) {
+      const files = await scanKnownFolder(path.join(process.env.LOCALAPPDATA, "Ubisoft", "Assassin's Creed Black Flag Resynced", "save"));
+      if (files.length) return files;
+    }
+  }
   let manifestKey: string | undefined;
   const native = await (async () => {
     const result = await NativeAddon.getSaveRulesForGame({
