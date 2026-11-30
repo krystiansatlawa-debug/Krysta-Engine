@@ -1489,7 +1489,7 @@ async function enqueueExitedGames(keys:string[]) {
   for (const key of keys) {
     confirmedSaveSync.delete(key);
     if (!await selected(c,"backupSaves",key)) continue;
-    await deferredGameBackups.put(key,{provider:c.provider,folder:c.folder,identity,generation:randomUUID(),attempts:0,nextAttemptAt:Date.now()+15000});
+    await deferredGameBackups.put(key,{provider:c.provider,folder:c.folder,identity,generation:randomUUID(),attempts:0,nextAttemptAt:Date.now()+2000});
   }
   metadataDue = 0;
 }
@@ -1511,7 +1511,8 @@ async function runBackgroundSync() {
     let processed=0;
     for await (const [key,job] of deferredGameBackups.iterator()) {
       if (paused() || signal.aborted) return;
-      if (job.nextAttemptAt > Date.now() || job.provider !== c.provider || job.folder !== c.folder || job.identity !== identity) continue;
+      if (job.provider !== c.provider || job.folder !== c.folder || job.identity !== identity) continue;
+      if(job.nextAttemptAt>Date.now()){scheduleBackgroundSync(Math.max(1000,Math.min(CLOUD_IDLE_INTERVAL,job.nextAttemptAt-Date.now())));continue;}
       // Bound work per pass so a large initial queue cannot starve media sync.
       if (processed++>=3) { scheduleBackgroundSync(CLOUD_QUEUE_INTERVAL); break; }
       const game = await gamesSublevel.get(key);
@@ -1722,10 +1723,10 @@ onTrackedGamesRunningChange(() => {
   const changed=[...new Set([...started,...exited])];
   if (changed.length && !shuttingDown) {
     enqueueChain = enqueueChain.then(()=>enqueueExitedGames(changed)).catch(error=>{ console.warn("[Krysta Cloud] Cannot persist game backup job",error); });
-    if (!hasTrackedGamesRunning()) void enqueueChain.then(()=>scheduleBackgroundSync(CLOUD_QUEUE_INTERVAL));
+    if (!hasTrackedGamesRunning()) void enqueueChain.then(()=>scheduleBackgroundSync(2500));
   }
   // Emulator-only sessions and other tracked sessions may have no PC game key.
-  if(!hasTrackedGamesRunning())scheduleBackgroundSync(CLOUD_QUEUE_INTERVAL);
+  if(!hasTrackedGamesRunning())scheduleBackgroundSync(2500);
 });
 // First idle pass, then schedule on demand and slow idle fallback.
 scheduleBackgroundSync(CLOUD_QUEUE_INTERVAL);
@@ -1978,6 +1979,8 @@ export async function syncKrystaCloudBeforeLaunch(
       const mapping = mapRelocatedSaveFiles(remote.files.map(entry => entry.original), current, process.platform === "win32");
       let same = current.length === remote.files.length && !!mapping,
         canRestore = !!mapping;
+      let localNewer=false, cloudNewer=false;
+      const remoteDate=Date.parse(remote.createdAt);
       for (const entry of remote.files) {
         const target = mapping?.get(entry.original);
         if (!target) {
@@ -1994,11 +1997,17 @@ export async function syncKrystaCloudBeforeLaunch(
           (await fs.realpath(source)) !== source
         )
           throw Error("Incomplete snapshot");
-        if ((await fileHash(target)) !== (await fileHash(source))) same = false;
+        const localHash=await fileHash(target),sourceHash=await fileHash(source);
+        if(entry.sha256 && sourceHash!==entry.sha256)throw Error("KRYSTA_INTEGRITY: Uszkodzona kopia zapisu");
+        if(localHash!==sourceHash){
+          same=false;
+          const modified=(await fs.stat(target)).mtimeMs;
+          if(Number.isFinite(remoteDate)&&modified>remoteDate)localNewer=true;else cloudNewer=true;
+        }
       }
       if (same) { confirmSaveSync(key,identity,remote.id); await clearCloudIssue(identity+":"+key,"Zapisy gry"); }
       else confirmedSaveSync.delete(key);
-      return same ? null : { remote, canRestore, remoteKey:latestVersion!.remoteKey, title: game.title };
+      return same ? null : { remote, canRestore, remoteKey:latestVersion!.remoteKey, title: game.title, localNewer, cloudNewer, complete:current.length===remote.files.length&&!!mapping };
     });
     if (!latest) {
       if(firstBackupFiles?.length){
@@ -2011,51 +2020,23 @@ export async function syncKrystaCloudBeforeLaunch(
       }
       return true;
     }
-    // Automatically prefer a verified newer cloud version only when the local
-    // destinations are exact, no newer local files exist, and no upload is pending.
-    // restoreGame keeps a verified pre-restore safety copy and rolls back failures.
-    if(latest.canRestore && await restoreGame(shop,id,latest.remote.id,{provider,identity,remoteKey:latest.remoteKey}))return true;
-    const options = latest.canRestore
-      ? [
-          "Cancel / Anuluj",
-          "Use local / Użyj lokalnych",
-          "Restore cloud / Przywróć z chmury",
-        ]
-      : ["Cancel / Anuluj", "Use local / Użyj lokalnych"];
-    const answer = await dialog.showMessageBox({
-      type: "warning",
-      buttons: options,
-      defaultId: 0,
-      cancelId: 0,
-      message: "Krysta Cloud — " + latest.title,
-      detail:
-        "Cloud and local saves differ. / Zapisy w chmurze i lokalne różnią się. " +
-        new Date(latest.remote.createdAt).toLocaleString() +
-        (latest.canRestore
-          ? ""
-          : "\nNie wykryto zgodnych lokalnych ścieżek; przywracanie niedostępne."),
-    });
-    if (answer.response === 1) return true;
-    if (answer.response !== 2 || !latest.canRestore) return false;
-    const now = await config();
-    if (
-      !await selected(now,"backupSaves",levelKeys.game(shop,id)) ||
-      !(now.syncBeforeLaunch ?? (now.provider === "google" && now.autoBackup)) ||
-      now.provider !== provider ||
-      (await directCloudIdentity(provider)) !== identity
-    )
-      return false;
-    return await restoreGame(shop, id, latest.remote.id);
-  } catch {
-    const answer = await dialog.showMessageBox({
-      type: "warning",
-      buttons: ["Cancel / Anuluj", "Play offline / Graj bez synchronizacji"],
-      defaultId: 0,
-      cancelId: 0,
-      message:
-        "Krysta Cloud: nie można zweryfikować zapisów / Unable to verify saves",
-    });
-    return answer.response === 1;
+    // Never block a game on a routine sync dialog. Prefer an independently
+    // verified newer cloud version; retain the local version when uncertain.
+    if(latest.canRestore && !latest.localNewer && await restoreGame(shop,id,latest.remote.id,{provider,identity,remoteKey:latest.remoteKey}))return true;
+    if(latest.complete&&latest.localNewer&&!latest.cloudNewer&&latest.remoteKey===remoteKey){
+      // A newer local save remains authoritative on this PC. Exit backup
+      // still verifies that the remote version has not changed in the meantime.
+      await clearCloudIssue(identity+":"+key,"Zapisy gry").catch(()=>{});
+      return true;
+    }
+    await reportCloudIssue(identity+":"+key,"Zapisy gry","SAVE_CONFLICT: Nie można bezpiecznie automatycznie połączyć zapisów. Obie wersje zachowano.",latest.title).catch(()=>{});
+    return true;
+  } catch(error) {
+    // Network/scanner failure must not stop play or overwrite either copy.
+    console.warn("[Krysta Cloud] Pre-launch synchronization deferred",error);
+    const identity=await directCloudIdentity(c.provider as "google"|"synology").catch(()=>undefined);
+    if(identity&&net.isOnline())await reportCloudIssue(identity+":"+gameKey,"Zapisy gry",error,"Krysta Cloud").catch(()=>{});
+    return true;
   } finally {
     launchSyncs.delete(gameKey);
     scheduleBackgroundSync(CLOUD_QUEUE_INTERVAL);
