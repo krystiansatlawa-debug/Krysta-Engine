@@ -1,4 +1,5 @@
 import { runKrystaSettingsRepair } from "./events/krysta-settings-repair";
+import { installKrystaUpdateOnQuit } from "./events/krysta-updates";
 import {
   app,
   BrowserWindow,
@@ -74,8 +75,8 @@ const { autoUpdater } = updater;
 
 autoUpdater.setFeedURL({
   provider: "github",
-  owner: "hydralauncher",
-  repo: "hydra",
+  owner: "krystiansatlawa-debug",
+  repo: "Krysta-Engine",
 });
 
 autoUpdater.logger = logger;
@@ -502,6 +503,9 @@ app.on("before-quit", async (e) => {
       }
     }
     achievementNotificationPresenter.shutdown();
+    await installKrystaUpdateOnQuit().catch((error) => {
+      logger.error("[Krysta Update] Installation on quit failed", error);
+    });
     canAppBeClosed = true;
     app.quit();
   }

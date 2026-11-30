@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ClockIcon } from "@primer/octicons-react";
 import { Button, Modal } from "@renderer/components";
-import "./krysta-cloud-popup.scss";
+import { CloudArrowUpIcon, FolderOpenIcon, FileIcon, MonitorIcon } from "@phosphor-icons/react";
 import { CloudSaveStatusIcon } from "./cloud-save-v2/cloud-save-status-icon";
 import type { CloudSavePresentationIcon, CloudSavePresentationTone } from "./cloud-save-v2/cloud-save-presentation";
 import "./cloud-save-v2/cloud-save-v2.scss";
@@ -20,25 +20,70 @@ function KrystaCloudPopup({shop,objectId,status,onClose,onAdvanced}:{shop:string
   const {i18n}=useTranslation();
   const pl=i18n.language.startsWith("pl");
   const [cfg,setCfg]=useState<Awaited<ReturnType<typeof window.electron.krystaCloudConfig>>|null>(null);
-  const [folder,setFolder]=useState<{folder:string|null}|null>(null);
+  type SavePreview = {count:number;files:string[]};
+  const [folder,setFolder]=useState<{folder:string|null;preview?:SavePreview|null}|null>(null);
+  const [scanning,setScanning]=useState(false);
+  const [scanError,setScanError]=useState(false);
   const [selection,setSelection]=useState<Awaited<ReturnType<typeof window.electron.krystaCloudSelection>>|null>(null);
   const [busy,setBusy]=useState(false);
+  const [toggleBusy,setToggleBusy]=useState(false);
+  const [showFiles,setShowFiles]=useState(false);
+  const [history,setHistory]=useState<Awaited<ReturnType<typeof window.electron.krystaCloudList>>|null>(null);
+  const [historyError,setHistoryError]=useState(false);
+  const [historyRevision,setHistoryRevision]=useState(0);
   const [notice,setNotice]=useState("");
   const [error,setError]=useState(false);
   const [comparison,setComparison]=useState<Awaited<ReturnType<typeof window.electron.krystaCloudCompare>>|null>(null);
   useEffect(()=>{
     let active=true;
-    void Promise.allSettled([window.electron.krystaCloudConfig(),window.electron.krystaSaveFolderStatus(shop,objectId),window.electron.krystaCloudSelection(shop,objectId)]).then(([c,f,sel])=>{
+    let running=false, nextScan=0;
+    void Promise.allSettled([window.electron.krystaCloudConfig(),window.electron.krystaCloudSelection(shop,objectId)]).then(([c,sel])=>{
       if(!active)return;
       if(c.status==="fulfilled")setCfg(c.value);
-      if(f.status==="fulfilled")setFolder(f.value);
       if(sel.status==="fulfilled")setSelection(sel.value);
     });
-    return()=>{active=false;};
+    const refresh=async()=>{
+      if(!active||running||document.hidden)return;
+      running=true;
+      try{
+        const value=await window.electron.krystaSaveFolderStatus(shop,objectId) as {folder:string|null;preview?:SavePreview|null};
+        if(!active)return;
+        setFolder(value);
+        if(value.preview){setScanError(false);return;}
+        if(Date.now()<nextScan)return;
+        nextScan=Date.now()+60_000;
+        setScanning(true);
+        const result=await window.electron.krystaSaveFolderScan(shop,objectId);
+        if(active){setFolder({folder:result.folder,preview:result});setScanError(false);}
+      }catch(e){
+        if(/KRYSTA_CLOUD_BUSY|already running|close the game/i.test(String(e)))nextScan=Date.now()+5000;
+        else if(active)setScanError(true);
+      }finally{running=false;if(active)setScanning(false);}
+    };
+    void refresh();
+    const timer=setInterval(()=>void refresh(),5000);
+    return()=>{active=false;clearInterval(timer);};
   },[shop,objectId]);
+  useEffect(()=>{
+    let active=true;
+    void window.electron.krystaCloudList(shop,objectId).then(value=>{
+      if(active){setHistory(value);setHistoryError(false);}
+    }).catch(()=>{if(active)setHistoryError(true);});
+    return()=>{active=false;};
+  },[shop,objectId,status?.at,historyRevision]);
   const provider=status?.provider??cfg?.provider;
   const providerName=provider==="google"?"Google Drive":provider==="synology"?"Synology Drive":provider==="local"?(pl?"Folder lokalny":"Local folder"):"Krysta Cloud";
   const view=status&&status.state!=="native"?appearances[status.state]:null;
+  const automaticEnabled=!!cfg?.autoBackup && selection?.effective.backupSaves!==false;
+  const toggleAutomatic=async()=>{
+    if(!cfg?.autoBackup||provider!=="google"||!selection||toggleBusy)return;
+    setToggleBusy(true);setError(false);
+    try{setSelection(await window.electron.krystaCloudGameSelection(shop,objectId,"backupSaves",!automaticEnabled));}
+    catch{setError(true);}
+    finally{setToggleBusy(false);}
+  };
+  const latestCloud=history?.filter(entry=>entry.location==="cloud"||entry.location==="both")
+    .sort((a,b)=>Date.parse(b.createdAt)-Date.parse(a.createdAt))[0];
   const synchronize=async()=>{
     if(busy)return;
     setBusy(true);setError(false);setNotice("");setComparison(null);
@@ -51,32 +96,98 @@ function KrystaCloudPopup({shop,objectId,status,onClose,onAdvanced}:{shop:string
       else if(!result.localFiles)setNotice(pl?"Nie wykryto lokalnych zapisów. Sprawdź lokalizację w szczegółach.":"No local saves found. Check their location in details.");
       else if(await window.electron.krystaCloudBackup(shop,objectId)){
         setComparison(null);
+        setHistoryRevision(v=>v+1);
         setNotice(pl?"Utworzono kopię. Ikona chmury potwierdzi przesłanie po weryfikacji.":"Backup created. The cloud icon confirms upload after verification.");
       }
     }catch{setError(true);}
     finally{setBusy(false);}
   };
-  return <Modal visible title={pl?"Synchronizacja zapisów":"Save synchronization"} description={providerName} onClose={onClose} clickOutsideToClose={!busy} className="krysta-cloud-popup">
-    <div className="krysta-cloud-popup__body">
-      <div className="krysta-cloud-popup__status" data-state={status?.state??"loading"} role="status">
-        <CloudSaveStatusIcon icon={busy?"spinner":view?.icon??"spinner"} size={30}/>
-        <div><strong>{busy?(pl?"Sprawdzanie zapisów…":"Checking saves…"):view?(pl?view.pl:view.en):(pl?"Sprawdzanie chmury…":"Checking cloud…")}</strong>
-        {status?.at&&<small>{pl?"Ostatnie potwierdzenie: ":"Last verified: "}{new Date(status.at).toLocaleString(i18n.language)}</small>}</div>
+  const syncing=busy||status?.state==="syncing";
+  const label=view?(pl?view.pl:view.en):(pl?"Sprawdzanie…":"Checking…");
+  const files=folder?.preview?.files??[];
+  const saveCount=folder?.preview?.count;
+  const toggleTitle=pl?(automaticEnabled?"Automatyczna synchronizacja włączona":"Automatyczna synchronizacja wyłączona"):(automaticEnabled?"Automatic synchronization enabled":"Automatic synchronization disabled");
+  return <>
+    <Modal visible={!showFiles} title={pl?"Zapisy w chmurze":"Cloud saves"} description={providerName} onClose={onClose} className="cloud-save-v2__dialog">
+      <div className="cloud-save-v2__dialog-content">
+        <div className="cloud-save-v2__modal">
+          <div className="cloud-save-v2__toggle-row">
+            <div className="cloud-save-v2__toggle-copy">
+              <strong>{toggleTitle}</strong>
+              <span>{pl?"Synchronizuj zapisy gry automatycznie.":"Automatically synchronize game saves."}</span>
+            </div>
+            <button type="button" role="switch" aria-checked={automaticEnabled} aria-label={toggleTitle}
+              disabled={!cfg?.autoBackup||provider!=="google"||!selection||toggleBusy||syncing}
+              title={!cfg?.autoBackup?(pl?"Włącz automatyczną synchronizację w ustawieniach globalnych.":"Enable automatic synchronization in global settings."):undefined}
+              className={`cloud-save-v2__switch ${automaticEnabled?"cloud-save-v2__switch--enabled":""}`}
+              onClick={()=>void toggleAutomatic()}>
+              <span className="cloud-save-v2__switch-thumb"/>
+            </button>
+          </div>
+          {error&&<p className="cloud-save-v2__error" role="alert">{pl?"Nie udało się wykonać operacji.":"Operation failed."}</p>}
+          <section className="cloud-save-v2__active-snapshot">
+            <article className="cloud-save-v2__snapshot cloud-save-v2__snapshot--active">
+              <div className="cloud-save-v2__snapshot-header">
+                <strong>{latestCloud?(pl?"Aktywna kopia":"Active snapshot"):(pl?"Zapisy w chmurze":"Cloud saves")}</strong>
+                <span className={`cloud-save-v2__status-pill cloud-save-v2__status-pill--${view?.tone??"neutral"}`}>{label}</span>
+              </div>
+              <div className="cloud-save-v2__snapshot-metadata">
+                <span>{latestCloud?new Date(latestCloud.createdAt).toLocaleString(i18n.language):historyError?(pl?"Nie można odczytać kopii":"Unable to load backups"):history===null?(pl?"Sprawdzanie kopii…":"Checking backups…"):(pl?"Brak kopii w chmurze":"No cloud backups")}</span>
+                {latestCloud&&<span>{latestCloud.files} {pl?"plików":"files"}</span>}
+              </div>
+              <div className="cloud-save-v2__snapshot-metadata">
+                <span>{scanning?(pl?"Wyszukiwanie zapisów…":"Finding saves…"):scanError?(pl?"Błąd wykrywania":"Scan failed"):saveCount===undefined?(pl?"Sprawdzanie lokalizacji…":"Checking locations…"):`${saveCount} ${pl?"plików lokalnych":"local files"}`}</span>
+                <button type="button" className="cloud-save-v2__snapshot-stats cloud-save-v2__snapshot-stats--interactive" onClick={()=>setShowFiles(true)}>
+                  {pl?"Lokalizacje zapisów":"Save locations"}
+                </button>
+              </div>
+              {comparison&&<div className="cloud-save-v2__snapshot-metadata">
+                <span>{pl?"Lokalnie":"Local"}: {comparison.localFiles}</span>
+                <span>{pl?"W chmurze":"Cloud"}: {comparison.cloudFiles}</span>
+              </div>}
+              <div className="cloud-save-v2__action-area cloud-save-v2__action-area--with-snapshot">
+                <Button className="cloud-save-v2__sync-button" disabled={syncing||!cfg} onClick={()=>void synchronize()}>
+                  {syncing?<CloudSaveStatusIcon icon="spinner"/>:<CloudArrowUpIcon size={20}/>}
+                  <span>{syncing?(pl?"Synchronizowanie…":"Synchronizing…"):(pl?"Synchronizuj teraz":"Sync now")}</span>
+                </Button>
+                {notice&&<p className="cloud-save-v2__partial-warning" role="status">{notice}</p>}
+                <button type="button" className="cloud-save-v2__required-setup-link" disabled={syncing} onClick={onAdvanced}>
+                  {pl?"Historia kopii i ustawienia":"Backup history and settings"}
+                </button>
+              </div>
+            </article>
+          </section>
+        </div>
       </div>
-      <dl className="krysta-cloud-popup__details">
-        <div><dt>{pl?"Automatyczna synchronizacja":"Automatic synchronization"}</dt><dd>{cfg?(cfg.autoBackup&&selection?.effective.backupSaves!==false?(pl?"Włączona":"On"):(pl?"Wyłączona":"Off")):"—"}</dd></div>
-        <div><dt>{pl?"Lokalizacja zapisów":"Save location"}</dt><dd>{folder?(folder.folder?(pl?"Ręczna":"Custom"):(pl?"Automatyczna":"Automatic")):"—"}</dd></div>
-      </dl>
-      {folder?.folder&&<small className="krysta-cloud-popup__path">{folder.folder}</small>}
-      {comparison&&<div className="krysta-cloud-popup__comparison"><span>{pl?"Lokalnie":"Local"}: <strong>{comparison.localFiles}</strong></span><span>{pl?"W chmurze":"Cloud"}: <strong>{comparison.cloudFiles}</strong></span></div>}
-      {notice&&<p className="krysta-cloud-popup__message" role="status">{notice}</p>}
-      {error&&<p className="krysta-cloud-popup__message krysta-cloud-popup__message--error" role="alert">{pl?"Nie udało się zsynchronizować zapisów. Otwórz szczegóły, aby sprawdzić przyczynę.":"Save synchronization failed. Open details to investigate."}</p>}
-      <div className="krysta-cloud-popup__actions">
-        <Button theme="primary" disabled={busy||!cfg||status?.state==="syncing"} onClick={()=>void synchronize()}>{pl?"Synchronizuj teraz":"Sync now"}</Button>
-        <Button theme="outline" disabled={busy} onClick={onAdvanced}>{pl?"Szczegóły i historia":"Details and history"}</Button>
+    </Modal>
+    {showFiles&&<Modal visible title={pl?"Lokalizacje zapisów":"Save locations"} description={providerName}
+      onClose={()=>setShowFiles(false)} className="cloud-save-v2__file-browser-modal">
+      <div className="cloud-save-v2__file-browser">
+        <div className="cloud-save-v2__browser-toolbar">
+          <div className="cloud-save-v2__browser-source-summary">
+            <span><MonitorIcon size={18}/><strong>{pl?"Lokalne zapisy":"Local saves"}</strong></span>
+            <span>{saveCount??"—"} {pl?"plików":"files"}</span>
+          </div>
+          <div className="cloud-save-v2__browser-toolbar-actions">
+            <Button theme="outline" onClick={onAdvanced}><FolderOpenIcon size={18}/>{pl?"Zarządzaj lokalizacjami":"Manage locations"}</Button>
+          </div>
+        </div>
+        {folder?.folder&&<p style={{overflowWrap:"anywhere",userSelect:"text"}}>{folder.folder}</p>}
+        {files.length>0?<div className="cloud-save-v2__browser-local-tree">
+          {files.map(file=><div key={file} className="cloud-save-v2__browser-local-row">
+            <FileIcon size={18} className="cloud-save-v2__browser-tree-icon"/>
+            <div className="cloud-save-v2__browser-file-copy">
+              <strong title={file}>{file.split(/[\\\\/]/).pop()}</strong>
+              <span style={{overflowWrap:"anywhere",userSelect:"text"}}>{file}</span>
+            </div>
+          </div>)}
+        </div>:<div className={`cloud-save-v2__browser-state ${scanError?"cloud-save-v2__browser-state--error":""}`}>
+          {scanError?(pl?"Nie udało się sprawdzić zapisów.":"Unable to scan saves."):saveCount===0?(pl?"Nie znaleziono zapisów.":"No saves found."):(pl?"Wyszukiwanie zapisów…":"Finding saves…")}
+        </div>}
+        {saveCount!==undefined&&saveCount>files.length&&<small>{pl?"Wyświetlono pierwsze 100 plików.":"Showing the first 100 files."}</small>}
       </div>
-    </div>
-  </Modal>;
+    </Modal>}
+  </>;
 }
 
 export function KrystaCloudIndicator({shop,objectId,onOpen,native}:{shop:string;objectId:string;onOpen:()=>void;native:ReactNode}) {
