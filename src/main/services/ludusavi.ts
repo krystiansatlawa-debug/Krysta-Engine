@@ -35,6 +35,16 @@ export class Ludusavi {
       config.manifest.secondary.push({ url: alternateUrl, enable: true });
       changed = true;
     }
+    // Explicit current upstream manifest URL, including existing installations.
+    const officialUrl = "https://raw.githubusercontent.com/mtkennerly/ludusavi-manifest/refs/heads/data/data/manifest.yaml";
+    const official = config.manifest.secondary.find(entry => entry.url === officialUrl);
+    if (!official) {
+      config.manifest.secondary.push({ url: officialUrl, enable: true });
+      changed = true;
+    } else if (!official.enable) {
+      official.enable = true;
+      changed = true;
+    }
     if (changed) fs.writeFileSync(file, YAML.stringify(config));
     return config;
   }
