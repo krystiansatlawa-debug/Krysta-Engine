@@ -1,5 +1,6 @@
 name: Krysta Efxlve Integration Test
 # Experimental branch; do not publish a release.
+# Retry 1.0.51 after fixing the renderer Electron interface declaration.
 # Build original GPL Efxlve modules in a separate executable.
 on:
   workflow_dispatch:
