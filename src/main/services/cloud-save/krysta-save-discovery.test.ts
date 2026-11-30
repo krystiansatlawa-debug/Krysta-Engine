@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { LudusaviBackup, LudusaviScanChange } from "@types";
-import { isKrystaSaveCandidate, selectLudusaviSaveFiles, selectAlternateGameSaveFiles, identifySaveFormat, compareSaveFormats } from "./krysta-save-discovery.js";
+import { isKrystaSaveCandidate, profileGameFolderMatches, isProfileSaveDirectory, isProfileProgressFile, selectLudusaviSaveFiles, selectAlternateGameSaveFiles, identifySaveFormat, compareSaveFormats } from "./krysta-save-discovery.js";
 
 const processed: LudusaviScanChange = { decision: "Processed", change: "New", bytes: 100 };
 const fixture = (games: LudusaviBackup["games"]): LudusaviBackup => ({
@@ -66,4 +66,22 @@ test("save format recognition distinguishes known containers", () => {
   assert.equal(compareSaveFormats(Buffer.from("GVAS"), Buffer.from('{"progress":42}')), "mismatch");
   assert.equal(compareSaveFormats(Buffer.from('{"progress":42}'), Buffer.from('{"progress":1}')), "matching-container");
   assert.equal(compareSaveFormats(Buffer.from("GVAS"), Uint8Array.from([1,2,3])), "unknown");
+});
+
+test("Windows profile aliases match only the intended game", () => {
+  assert.equal(profileGameFolderMatches("RoadCraft", "RoadCraftGame"), true);
+  assert.equal(profileGameFolderMatches("Call of Duty: World at War", "CoDWaW"), true);
+  assert.equal(profileGameFolderMatches("Red Dead Redemption 2", "Red Dead Redemption 2"), true);
+  assert.equal(profileGameFolderMatches("Red Dead Redemption 2", "Red Dead Redemption"), false);
+  assert.equal(profileGameFolderMatches("Assassin’s Creed Black Flag Resynced", "Assassin's Creed Black Flag Resynced"), true);
+  assert.equal(profileGameFolderMatches("RoadCraft", "RoadCraftGame2"), false);
+});
+
+test("profile discovery recognizes progress without accepting graphics settings", () => {
+  assert.equal(isProfileSaveDirectory("save"), true);
+  assert.equal(isProfileSaveDirectory("Saved Games"), true);
+  assert.equal(isProfileSaveDirectory("config"), false);
+  assert.equal(isProfileProgressFile("Red Dead Redemption 2", "C:/Documents/Rockstar Games/Red Dead Redemption 2/Profiles/ABC/SRDR30000"), true);
+  assert.equal(isProfileProgressFile("Call of Duty: World at War", "C:/AppData/Local/Activision/CoDWaW/players/profiles/player/savegame.svg"), true);
+  assert.equal(isProfileProgressFile("Red Dead Redemption 2", "C:/Documents/Rockstar Games/Red Dead Redemption 2/Profiles/ABC/settings.json"), false);
 });
