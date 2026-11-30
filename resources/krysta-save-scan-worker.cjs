@@ -1,7 +1,10 @@
 "use strict";
 // One request per utility process. Native caches and allocator arenas are
 // released with the process, rather than retained in the launcher.
+const os = require("node:os");
 const { parentPort } = process;
+// Background discovery should yield CPU to the desktop and games.
+try { os.setPriority(0, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch { /* OS policy may prohibit priority changes. */ }
 const addonPath = process.argv[2];
 const LIMIT = 5000;
 parentPort.once("message", async ({ data }) => {
