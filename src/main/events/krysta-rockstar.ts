@@ -215,7 +215,7 @@ function localFolder(v: unknown) {
   return path.win32.parse(normalized).root.toLowerCase() === normalized.toLowerCase()
     ? null : normalized;
 }
-export async function scanRockstar() {
+async function scanRockstarUncached() {
   if (process.platform !== "win32")
     return {
       supported: false,
@@ -307,6 +307,13 @@ export async function scanRockstar() {
     if (matches.size === 1) games.push([...matches.values()][0]);
   }
   return { supported: true, installed: !!launcher, launcher, games };
+}
+// Coalesce simultaneous requests from settings and library integrations.
+type RockstarScan=Awaited<ReturnType<typeof scanRockstarUncached>>;
+let pendingScan:Promise<RockstarScan>|undefined;
+export function scanRockstar():Promise<RockstarScan>{
+  pendingScan??=scanRockstarUncached().finally(()=>{pendingScan=undefined;});
+  return pendingScan;
 }
 // Read-only detection of Social Club achievement metadata.  The local
 // achievements.dat unlock state is encrypted/account-bound and is intentionally
