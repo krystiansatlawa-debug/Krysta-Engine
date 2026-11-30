@@ -706,7 +706,7 @@ async function backupGame(
       throw Error("Save files overlap cloud folder");
     const comparison = beforeUpdate
       ? { state: "no-backup", version: undefined }
-      : await compareSaves(base, root, files);
+      : await compareSaves(base, root, files,signal);
     // A smaller detected save set can indicate accidental deletion or a failed scan.
     // Never promote it automatically; keep all previous snapshots untouched.
     if (automatic && "cloudFiles" in comparison && typeof comparison.cloudFiles === "number" && comparison.cloudFiles > files.length)
@@ -777,19 +777,14 @@ async function backupGame(
         const name = String(i);
         const dest = path.join(temp, name);
         await copyVerified(p, dest);
-        if (beforeUpdate) {
-          const copied = await fs.stat(dest);
-          if (
-            copied.size !== st.size ||
-            (await fileHash(p)) !== (await fileHash(dest))
-          )
-            throw Error("Local save backup verification failed");
-          const after = await fs.stat(p);
-          if (after.size !== st.size || after.mtimeMs !== st.mtimeMs)
-            throw Error("Save changed during backup");
-        }
-        const sha256 = await fileHash(dest);
-        if (sha256 !== await fileHash(p)) throw Error("KRYSTA_INTEGRITY: Save changed during backup");
+        const copied = await fs.lstat(dest);
+        if(!copied.isFile()||copied.isSymbolicLink()||copied.size!==st.size)
+          throw Error("KRYSTA_INTEGRITY: Save backup verification failed");
+        const sha256 = await fileHash(dest,signal);
+        if (sha256 !== await fileHash(p,signal)) throw Error("KRYSTA_INTEGRITY: Save changed during backup");
+        const after=await fs.lstat(p);
+        if(!after.isFile()||after.isSymbolicLink()||after.size!==st.size||after.mtimeMs!==st.mtimeMs||after.ctimeMs!==st.ctimeMs)
+          throw Error("Save changed during backup");
         entries.push({ name, original: p, size: st.size, sha256 });
       }
       if (signal?.aborted || isTrackedGameKeyRunning(key) || (automatic && hasTrackedGamesRunning()))
@@ -1653,9 +1648,10 @@ type Comparison = {
   localFiles: number;
   cloudFiles: number;
 };
-async function fileHash(file: string) {
+async function fileHash(file: string, signal?:AbortSignal) {
+  signal?.throwIfAborted();
   const h = createHash("sha256");
-  for await (const chunk of createReadStream(file)) h.update(chunk);
+  for await (const chunk of createReadStream(file,{signal})) { signal?.throwIfAborted(); h.update(chunk); }
   return h.digest("hex");
 }
 const comparablePath = (p: string) =>
@@ -1665,17 +1661,15 @@ const comparablePath = (p: string) =>
 async function compareSaves(
   base: string,
   root: string,
-  files: string[]
+  files: string[],
+  signal?:AbortSignal
 ): Promise<Comparison> {
   await safeDirectory(root, base);
-  const versions: {
-    id: string;
-    createdAt: string;
-    dir: string;
-    files: unknown[];
-  }[] = [];
+  // Only the newest eligible snapshot is needed; do not retain all manifests.
+  let latest: {id:string;createdAt:string;dir:string;files:unknown[]}|undefined;
   let incomplete = false;
   for (const id of await fs.readdir(base)) {
+    signal?.throwIfAborted();
     if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id)) continue;
     try {
       const dir = path.join(base, id);
@@ -1694,17 +1688,14 @@ async function compareSaves(
         !Number.isFinite(Date.parse(m.createdAt))
       )
         throw Error("Invalid version");
-      if (m.kind !== "before-restore")
-        versions.push({ id, createdAt: m.createdAt, dir, files: m.files });
+      if (m.kind !== "before-restore" && (!latest ||
+          Date.parse(m.createdAt)>Date.parse(latest.createdAt) ||
+          (Date.parse(m.createdAt)===Date.parse(latest.createdAt)&&id.localeCompare(latest.id)>0)))
+        latest={id,createdAt:m.createdAt,dir,files:m.files};
     } catch {
       incomplete = true;
     }
   }
-  const latest = versions.sort(
-    (a, b) =>
-      Date.parse(b.createdAt) - Date.parse(a.createdAt) ||
-      b.id.localeCompare(a.id)
-  )[0];
   const result: Comparison = {
     state: "unavailable",
     version: latest?.id,
@@ -1721,6 +1712,7 @@ async function compareSaves(
   const seen = new Set<string>();
   try {
     for (const entry of latest.files) {
+      signal?.throwIfAborted();
       const e = entry as { original?: unknown; name?: unknown; size?: unknown };
       if (
         !e ||
@@ -1760,7 +1752,7 @@ async function compareSaves(
         throw Error("Unsafe local file");
       if (
         before.size !== st.size ||
-        (await fileHash(local)) !== (await fileHash(src))
+        (await fileHash(local,signal)) !== (await fileHash(src,signal))
       )
         same = false;
       const after = await fs.stat(local),
@@ -1774,6 +1766,7 @@ async function compareSaves(
         throw Error("Files changed while comparing");
     }
   } catch {
+    signal?.throwIfAborted();
     return result;
   }
   return { ...result, state: same ? "same" : "different" };
