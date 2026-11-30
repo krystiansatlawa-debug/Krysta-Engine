@@ -43,16 +43,17 @@ export function KrystaGameCloud({
     let active=true,running=false;
     setCloudStatus(null);setHistoryExpanded(false);
     const refresh=async()=>{
-      if(!active||running||document.hidden)return;
+      if(!active||running||document.hidden||!document.hasFocus())return;
       running=true;
-      try{const value=await window.electron.krystaCloudIndicator(shop,objectId);if(active)setCloudStatus(value);}
+      try{const value=await window.electron.krystaCloudIndicator(shop,objectId);if(active)setCloudStatus(previous=>previous?.provider===value.provider&&previous.state===value.state&&previous.at===value.at&&previous.reason===value.reason?previous:value);}
       catch{if(active)setCloudStatus(null);}
       finally{running=false;}
     };
     void refresh();
-    const timer=setInterval(()=>void refresh(),5000);
+    const timer=setInterval(()=>void refresh(),15000);
+    window.addEventListener("focus",refresh);
     document.addEventListener("visibilitychange",refresh);
-    return()=>{active=false;clearInterval(timer);document.removeEventListener("visibilitychange",refresh);};
+    return()=>{active=false;clearInterval(timer);window.removeEventListener("focus",refresh);document.removeEventListener("visibilitychange",refresh);};
   },[shop,objectId]);
   const [selection,setSelection]=useState<Awaited<ReturnType<typeof window.electron.krystaCloudSelection>> | null>(null);
   const [selectionBusy,setSelectionBusy]=useState(false);
@@ -79,20 +80,21 @@ export function KrystaGameCloud({
     let active=true, running=false, nextScan=0;
     setSaveFolder(null);setSavePreview(null);setSaveFolderError("");
     const refresh=async()=>{
-      if(!active||running||manualSaveFolderAction.current||document.hidden)return;
+      if(!active||running||manualSaveFolderAction.current||document.hidden||!document.hasFocus())return;
       running=true;
       try {
         const value=await window.electron.krystaSaveFolderStatus(shop,objectId) as {folder:string|null;preview?:{count:number;files:string[];at:number}|null};
         if(!active||manualSaveFolderAction.current)return;
-        setSaveFolder({folder:value.folder});
+        setSaveFolder(previous=>previous?.folder===value.folder?previous:{folder:value.folder});
         if(value.preview) {
-          setSavePreview({folder:value.folder,count:value.preview.count,files:value.preview.files});
+          const preview=value.preview;
+          setSavePreview(previous=>previous?.folder===value.folder&&previous.count===preview.count&&previous.files.length===preview.files.length&&previous.files.every((file,i)=>file===preview.files[i])?previous:{folder:value.folder,count:preview.count,files:preview.files});
           setSaveFolderError("");
         }
         // Background backups populate the same cache. Only perform a local
         // preview if there is no recent result; never scan during gameplay.
         if((!value.preview||Date.now()-value.preview.at>5*60_000)&&Date.now()>=nextScan){
-          nextScan=Date.now()+60_000;
+          nextScan=Date.now()+5*60_000;
           setSaveFolderBusy(true);
           try {
             const result=await window.electron.krystaSaveFolderScan(shop,objectId);
@@ -105,9 +107,10 @@ export function KrystaGameCloud({
       finally{running=false;}
     };
     void refresh();
-    const timer=setInterval(()=>void refresh(),5000);
+    const timer=setInterval(()=>void refresh(),15000);
+    window.addEventListener("focus",refresh);
     document.addEventListener("visibilitychange",refresh);
-    return()=>{active=false;clearInterval(timer);document.removeEventListener("visibilitychange",refresh);};
+    return()=>{active=false;clearInterval(timer);window.removeEventListener("focus",refresh);document.removeEventListener("visibilitychange",refresh);};
   },[shop,objectId]);
   const manageSaveFolder=async(action:"choose"|"reset"|"scan")=>{
     manualSaveFolderAction.current=true;
