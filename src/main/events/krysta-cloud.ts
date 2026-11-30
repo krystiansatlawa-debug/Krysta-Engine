@@ -305,8 +305,12 @@ async function discoverProfileSaveFolders(title: string, signal?: AbortSignal): 
     }
     if(gameFiles.size)found.set(gameKey,[...gameFiles]);
   };
+  // One shared search budget, not 15 seconds per Windows profile root.
+  const profileDeadline=Date.now()+15000;
   for (const root of roots) {
-    const deadline = Date.now() + 15000;
+    signal?.throwIfAborted();
+    if(Date.now()>profileDeadline)break;
+    const deadline = profileDeadline;
     const queue = [{ dir: root, depth: 0 }];
     for (let i = 0; i < queue.length && i < 8000 && Date.now() <= deadline; i++) {
       signal?.throwIfAborted();
@@ -324,6 +328,8 @@ async function discoverProfileSaveFolders(title: string, signal?: AbortSignal): 
       }
     }
   }
+  // A truncated search cannot prove uniqueness. Do not upload a partial guess.
+  if(Date.now()>profileDeadline)throw Error("KRYSTA_SAVE_PROFILE_TIMEOUT");
   if (found.size !== 1) {
     console.warn("[Krysta Cloud] Profile save folders", title, found.size);
     return [];
@@ -530,7 +536,7 @@ async function discoverLocalFiles(shop: GameShop, id: string, signal?: AbortSign
   // A bounded profile search is the final fallback, not the first expensive step.
   const profileFiles=await discoverProfileSaveFolders(game.title,signal).catch(error=>{
     signal?.throwIfAborted();
-    if(String(error).includes("KRYSTA_SAVE_FOLDER_TOO_BROAD"))throw error;
+    if(/KRYSTA_SAVE_FOLDER_TOO_BROAD|KRYSTA_SAVE_PROFILE_TIMEOUT/.test(String(error)))throw error;
     console.warn("[Krysta Cloud] Profile scan failed",error);
     return [];
   });
