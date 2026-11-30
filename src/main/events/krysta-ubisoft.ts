@@ -6,7 +6,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { win32 } from "node:path";
 
 const exec = promisify(execFile);
-export async function scanUbisoft() {
+async function scanUbisoftUncached() {
   if (process.platform !== "win32")
     return { supported: false, installed: false, games: [] };
   const query = async (key: string, args: string[] = []) => {
@@ -29,12 +29,10 @@ export async function scanUbisoft() {
     }))
   );
   const games = new Map<string, { id: string; title: string; path: string }>();
-  await Promise.all(
-    roots.flatMap(({ raw }) =>
-      raw
-        .split(/\r?\n/)
-        .filter((line) => /\\Installs\\\d+\s*$/.test(line))
-        .map(async (line) => {
+  const keys=[...new Set(roots.flatMap(({raw})=>raw.split(/\r?\n/).filter(line=>/\\Installs\\\d+\s*$/.test(line)).map(line=>line.trim())))];
+  // Avoid launching dozens of reg.exe processes simultaneously.
+  for(let offset=0;offset<keys.length;offset+=4){
+    await Promise.all(keys.slice(offset,offset+4).map(async (line) => {
           const key = line.trim();
           const id = key.split("\\").pop()!;
           const rawPath = await query(key, ["/v", "InstallDir"]);
@@ -51,9 +49,8 @@ export async function scanUbisoft() {
             name.match(/DisplayName\s+REG_\w+\s+(.+)/i)?.[1]?.trim() ||
             win32.basename(path);
           games.set(id, { id, title, path });
-        })
-    )
-  );
+        }));
+  }
   const installed = Boolean(
     (await query("HKCR\\uplay\\shell\\open\\command")).trim()
   );
@@ -63,7 +60,19 @@ export async function scanUbisoft() {
     games: [...games.values()].sort((a, b) => a.title.localeCompare(b.title)),
   };
 }
-ipcMain.handle("krysta:ubisoft-scan", scanUbisoft);
+type UbisoftScan=Awaited<ReturnType<typeof scanUbisoftUncached>>;
+let cachedScan:{value:UbisoftScan;expires:number}|undefined;
+let scanPending:Promise<UbisoftScan>|undefined;
+export function scanUbisoft(force=false):Promise<UbisoftScan>{
+  if(scanPending)return scanPending;
+  if(!force&&cachedScan&&Date.now()<cachedScan.expires)return Promise.resolve(cachedScan.value);
+  scanPending=scanUbisoftUncached().then(value=>{
+    cachedScan={value,expires:Date.now()+30_000};
+    return value;
+  }).finally(()=>{scanPending=undefined;});
+  return scanPending;
+}
+ipcMain.handle("krysta:ubisoft-scan", ()=>scanUbisoft(true));
 export async function launchUbisoft(id: unknown) {
   if (
     process.platform !== "win32" ||
@@ -71,7 +80,7 @@ export async function launchUbisoft(id: unknown) {
     !/^\d{1,12}$/.test(id)
   )
     throw new Error("Invalid Ubisoft game");
-  const result = await scanUbisoft();
+  const result = await scanUbisoft(true);
   if (!result.installed || !result.games.some((game) => game.id === id))
     throw new Error("Ubisoft game not installed");
   await shell.openExternal("uplay://launch/" + id + "/0");
@@ -81,7 +90,7 @@ ipcMain.handle("krysta:ubisoft-launch", (_event, id: unknown) =>
 );
 
 ipcMain.handle("krysta:ubisoft-import", async () => {
-  const result = await scanUbisoft();
+  const result = await scanUbisoft(true);
   let imported = 0;
   for (const item of result.games) {
     const objectId = "ubisoft-" + item.id;
