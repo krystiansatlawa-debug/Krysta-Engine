@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
 import fs from "node:fs/promises";
 import { createRequire } from "node:module";
 import os from "node:os";
@@ -24,8 +25,18 @@ async function fixture(t: TestContext, blockFirstDownload = false) {
   let running = false;
   const listeners = new Set<() => void>();
   const requests: AbortSignal[] = [];
+  const installs: string[] = [];
+  let quitRequested = false;
+  const exports: { installKrystaUpdateOnQuit?: () => Promise<void> } = {};
   const handlers = new Map<string, (...args: unknown[]) => unknown>();
   const dependencies: Record<string, unknown> = {
+    "@main/services/logger": { logger: { info: () => {} } },
+    "node:child_process": { spawn: (file: string) => {
+      installs.push(file);
+      const child = Object.assign(new EventEmitter(), { unref: () => {} });
+      queueMicrotask(() => child.emit("spawn"));
+      return child;
+    } },
     "@main/services/krysta-settings-recovery": {
       readKrystaSettings: async () => ({
         automatic: true,
@@ -43,6 +54,7 @@ async function fixture(t: TestContext, blockFirstDownload = false) {
         getVersion: () => "1.0.2",
         whenReady: async () => {},
         once: () => {},
+        quit: () => { quitRequested = true; },
       },
       ipcMain: {
         handle: (event: string, fn: (...args: unknown[]) => unknown) =>
@@ -98,7 +110,7 @@ async function fixture(t: TestContext, blockFirstDownload = false) {
     "setInterval",
     outputText
   )(
-    {},
+    exports,
     (key: string) => dependencies[key] ?? requireModule(key),
     fetchMock,
     { platform: "win32", arch: "x64", env: {} },
@@ -109,6 +121,10 @@ async function fixture(t: TestContext, blockFirstDownload = false) {
   const call = (key: string) => handlers.get("krysta:updates-" + key)!();
   return {
     requests,
+    installs,
+    quitRequested: () => quitRequested,
+    installOnQuit: () => exports.installKrystaUpdateOnQuit!(),
+    install: () => call("install"),
     cache: path.join(root, "krysta-update-cache"),
     check: () => call("check"),
     status: () => (call("status") as { phase: string }).phase,
@@ -153,4 +169,20 @@ test("aborts the pending installer on game start and retries after exit", async 
   await until(() => f.status() === "ready");
   assert.equal(f.requests.length, 2);
   assert.deepEqual(await fs.readdir(f.cache), [name]);
+});
+
+test("installs a verified update only once on normal quit and never while a game runs", async (t) => {
+  const f = await fixture(t);
+  await f.check();
+  await until(() => f.status() === "ready");
+  f.gameRunning(true);
+  await f.installOnQuit();
+  assert.equal(f.installs.length, 0);
+  f.gameRunning(false);
+  await f.install();
+  assert.equal(f.quitRequested(), true);
+  assert.equal(f.installs.length, 0);
+  await f.installOnQuit();
+  await f.installOnQuit();
+  assert.deepEqual(f.installs, [path.join(f.cache, name)]);
 });
