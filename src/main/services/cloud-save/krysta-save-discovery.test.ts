@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { LudusaviBackup, LudusaviScanChange } from "@types";
-import { isKrystaSaveCandidate, profileGameFolderMatches, isProfileSaveDirectory, isProfileProgressFile, selectLudusaviSaveFiles, selectAlternateGameSaveFiles, identifySaveFormat, compareSaveFormats } from "./krysta-save-discovery.js";
+import { isKrystaSaveCandidate, stripWindowsSavePathPrefix, mapRelocatedSaveFiles, profileGameFolderMatches, isProfileSaveDirectory, isProfileProgressFile, selectLudusaviSaveFiles, selectAlternateGameSaveFiles, identifySaveFormat, compareSaveFormats } from "./krysta-save-discovery.js";
 
 const processed: LudusaviScanChange = { decision: "Processed", change: "New", bytes: 100 };
 const fixture = (games: LudusaviBackup["games"]): LudusaviBackup => ({
@@ -93,4 +93,12 @@ test("recognizes portable game save names without treating arbitrary data as pro
   for(const name of ["Game Saves","GameSaveData","SaveGame"])assert.equal(isProfileSaveDirectory(name),true,name);
   assert.equal(isKrystaSaveCandidate("/game/data.bin",false),false);
   assert.equal(isKrystaSaveCandidate("/game/saves/.steam-cloud-state.json",true),false);
+});
+
+test("Windows canonical native paths match ordinary drive and UNC paths",()=>{
+  assert.equal(stripWindowsSavePathPrefix("//?/C:/Users/Test/Saves/slot.sav"),"C:/Users/Test/Saves/slot.sav");
+  assert.equal(stripWindowsSavePathPrefix("\\\\?\\UNC\\server\\share\\slot.sav"),"//server/share/slot.sav");
+  const original="//?/C:/Users/Test/Saves/slot.sav";
+  const local="C:\\Users\\Test\\Saves\\slot.sav";
+  assert.equal(mapRelocatedSaveFiles([original],[local],true)?.get(original),local);
 });
