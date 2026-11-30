@@ -1,6 +1,6 @@
 name: Krysta Efxlve Integration Test
 # Experimental branch; do not publish a release.
-# Retry 1.0.51 after fixing the renderer Electron interface declaration.
+# Consolidated optimization test: memory, UI, isolated save scans, scheduling, Drive and gameplay.
 # Build original GPL Efxlve modules in a separate executable.
 on:
   workflow_dispatch:
@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: krysta-release-1-0-51
+  group: krysta-release-1-0-52
   cancel-in-progress: true
 
 jobs:
@@ -33,7 +33,7 @@ jobs:
         run: ./scripts/build-efxlve-save-helper.ps1
       - name: Install dependencies
         run: yarn --frozen-lockfile
-      - name: Type-check Krysta 1.0.51 Windows release
+      - name: Type-check Krysta 1.0.52 Windows release
         run: yarn typecheck
       - name: Run Windows release regressions
         run: >
@@ -107,8 +107,8 @@ jobs:
           $base = (Get-Content package.json -Raw | ConvertFrom-Json).version
           if ($base -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid Hydra base package version' }
           "MAIN_VITE_KRYSTA_HYDRA_BASE=$base" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      - name: Set Krysta 1.0.51 version
-        run: npm version 1.0.51 --no-git-tag-version --ignore-scripts
+      - name: Set Krysta 1.0.52 version
+        run: npm version 1.0.52 --no-git-tag-version --ignore-scripts
       - name: Check optional desktop Google OAuth configuration
         shell: pwsh
         env:
@@ -131,7 +131,7 @@ jobs:
       - name: Upload test installers
         uses: actions/upload-artifact@v4
         with:
-          name: Krysta-1.0.51-efxlve-test
+          name: Krysta-1.0.52-efxlve-test
           path: dist/*.exe
           if-no-files-found: error
           retention-days: 7
