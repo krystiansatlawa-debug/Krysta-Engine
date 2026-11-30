@@ -230,7 +230,7 @@ type HydraNativeModule = {
   ) => ResolvedNativeSaveRule[];
   scanResolvedSaveRules?: (
     rules: ResolvedNativeSaveRule[]
-  ) => Promise<{ scannedPaths: { files: { absolutePath: string }[] }[] }[]>;
+  ) => Promise<{ scannedPaths: { files: { absolutePath: string }[] }[]; coverage: { warningCodes: string[] }[] }[]>;
   buildSnapshotAggregateHash: (
     input: BuildSnapshotAggregateHashInput
   ) => string;
