@@ -1517,9 +1517,19 @@ ipcMain.handle("krysta:game-media-status",async(_e,shop:GameShop,id:string)=>{
   if(!game||game.isDeleted)return {screenshots:empty,recordings:empty,clips:[]};
   const cfg=await config(),selection=await effectiveSelection(cfg,key),remoteKey=digest(shop+":"+id);
   const ownerId=HydraApi.getAuthContext()?.userId??null;
-  const [shots,privateAssets,recordings,library]=await Promise.all([getLocalScreenshots(),PrivateAchievementCaptureStore.list(),recordingState(),gamesSublevel.values().all()]);
+  const [shots,privateAssets,recordings]=await Promise.all([getLocalScreenshots(),PrivateAchievementCaptureStore.list(),recordingState()]);
   const otherAssets=ownerId?[...await LocalSouvenirAssetStore.list(),...await PendingGroupedSouvenirStore.list()].filter(x=>x.ownerId===ownerId):[];
-  const uniqueTitle=library.filter(g=>!g.isDeleted&&g.title.slice(0,300)===game.title.slice(0,300)).length===1;
+  // Modern clips carry the exact game key. Only legacy clips need a title
+  // collision check; stream the library instead of allocating every row.
+  let uniqueTitle=false;
+  const title=game.title.slice(0,300);
+  if(recordings.clips.some(clip=>!clip.gameKey&&clip.game===title)){
+    let matches=0;
+    for await(const entry of gamesSublevel.values()){
+      if(!entry.isDeleted&&entry.title.slice(0,300)===title&&++matches>1)break;
+    }
+    uniqueTitle=matches===1;
+  }
   const clips=recordings.clips.filter(clip=>clip.gameKey?clip.gameKey===key:uniqueTitle&&clip.game===game.title.slice(0,300));
   const photos=new Map<string,{file:string;category:string;enabled:boolean}>();
   for(const shot of shots)if(shot.shop===shop&&shot.objectId===id)photos.set(shot.path,{file:shot.path,category:"Zrzuty ekranu",enabled:selection.backupScreenshots});
