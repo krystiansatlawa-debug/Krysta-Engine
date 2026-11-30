@@ -1,6 +1,8 @@
 manifest:
   enable: true
   secondary:
+    - url: https://raw.githubusercontent.com/mtkennerly/ludusavi-manifest/refs/heads/data/data/manifest.yaml
+      enable: true
     - url: https://cdn.losbroxas.org/manifest.yaml
       enable: true
     - url: https://raw.githubusercontent.com/DogancanYr/ludusavi-piracy-manifest/main/Piracy-manifest.yaml
