@@ -848,7 +848,7 @@ async function restoreGame(shop: GameShop, id: string, version: unknown) {
     });
     if (!mapping) throw Error("SAVE_CONFLICT: Nie można jednoznacznie dopasować zapisów do nowego wydania.");
     const seen = new Set<string>();
-    const files: { src: string; dst: string; size: number }[] = [];
+    const files: { src: string; dst: string; size: number; hash: string }[] = [];
     let total = 0;
     let relocatedUnknown = false;
     for (const entry of m.files) {
@@ -877,16 +877,29 @@ async function restoreGame(shop: GameShop, id: string, version: unknown) {
       if (entry.sha256 !== undefined && (typeof entry.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(entry.sha256) || await fileHash(src) !== entry.sha256)) throw Error("KRYSTA_INTEGRITY: Uszkodzona kopia zapisu");
       total += st.size;
       if (total > 5 * 1024 ** 3) throw Error("Backup exceeds 5 GB");
-      if (comparablePath(entry.original) !== comparablePath(dst)) {
+      const destination = await fs.lstat(dst).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return null;
+        throw error;
+      });
+      if (!destination && !nativeActions.has(comparablePath(dst))) throw Error("Missing legacy save destination");
+      if (destination && comparablePath(entry.original) !== comparablePath(dst)) {
         const format = compareSaveFormats(await readSaveHeader(src), await readSaveHeader(dst));
         if (format === "mismatch") throw Error("SAVE_CONFLICT: Niezgodne formaty zapisów między wydaniami. Kopie pozostają bez zmian.");
         if (format === "unknown") relocatedUnknown = true;
       }
-      files.push({ src, dst, size: st.size });
+      files.push({ src, dst, size: st.size, hash: await fileHash(src) });
     }
-    const restoreBaseline = new Map<string, {size:number; mtimeMs:number; hash:string}>();
+    const restoreBaseline = new Map<string, {size:number; mtimeMs:number; hash:string} | null>();
     for (const f of files) {
-      const st = await fs.lstat(f.dst);
+      const st = await fs.lstat(f.dst).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return null;
+        throw error;
+      });
+      if (!st) {
+        if (!nativeActions.has(comparablePath(f.dst))) throw Error("Missing legacy save destination");
+        restoreBaseline.set(f.dst, null);
+        continue;
+      }
       if (!st.isFile() || st.isSymbolicLink()) throw Error("Unsafe save destination");
       const hash = await fileHash(f.dst);
       const after = await fs.lstat(f.dst);
@@ -894,7 +907,7 @@ async function restoreGame(shop: GameShop, id: string, version: unknown) {
       restoreBaseline.set(f.dst,{size:st.size,mtimeMs:st.mtimeMs,hash});
     }
     const backupDate = typeof m.createdAt === "string" ? Date.parse(m.createdAt) : NaN;
-    const possiblyNewer = !Number.isFinite(backupDate) || [...restoreBaseline.values()].some(st => st.mtimeMs > backupDate);
+    const possiblyNewer = !Number.isFinite(backupDate) || [...restoreBaseline.values()].some(st => st !== null && st.mtimeMs > backupDate);
     const answer = await dialog.showMessageBox({
       type: "warning",
       buttons: ["Cancel / Anuluj", "Restore / Przywróć"],
@@ -914,6 +927,9 @@ async function restoreGame(shop: GameShop, id: string, version: unknown) {
     try {
       const entries: { name: string; original: string; size: number; sha256: string }[] = [];
       for (const [i, f] of files.entries()) {
+        const baseline = restoreBaseline.get(f.dst);
+        if (baseline === null) continue;
+        if (!baseline) throw Error("Missing restore baseline");
         const st = await fs.lstat(f.dst);
         if (
           !st.isFile() ||
@@ -923,7 +939,6 @@ async function restoreGame(shop: GameShop, id: string, version: unknown) {
           throw Error("Save destination changed");
         const name = String(i);
         await copyVerified(f.dst, path.join(pending, name));
-        const baseline = restoreBaseline.get(f.dst)!;
         if (st.size !== baseline.size || st.mtimeMs !== baseline.mtimeMs || await fileHash(path.join(pending,name)) !== baseline.hash)
           throw Error("SAVE_CONFLICT: Lokalny zapis zmienił się po potwierdzeniu.");
         entries.push({ name, original: f.dst, size: st.size, sha256: baseline.hash });
@@ -937,7 +952,8 @@ async function restoreGame(shop: GameShop, id: string, version: unknown) {
           files: entries,
         })
       );
-      await fs.rename(pending, path.join(base, safetyId));
+      if (entries.length) await fs.rename(pending, path.join(base, safetyId));
+      else await fs.rm(pending, { recursive: true, force: true });
     } catch (e) {
       await fs.rm(pending, { recursive: true, force: true });
       throw e;
@@ -963,9 +979,12 @@ async function restoreGame(shop: GameShop, id: string, version: unknown) {
       for (const [i, f] of files.entries()) {
         if (isTrackedGameKeyRunning(key))
           throw Error("Game started during restore");
-        const baseline = restoreBaseline.get(f.dst)!;
-        const st = await fs.lstat(f.dst);
-        if (st.size !== baseline.size || st.mtimeMs !== baseline.mtimeMs || await fileHash(f.dst) !== baseline.hash) throw Error("SAVE_CONFLICT: Lokalny zapis zmienił się przed przywróceniem.");
+        const baseline = restoreBaseline.get(f.dst);
+        const st = await fs.lstat(f.dst).catch((error: NodeJS.ErrnoException) => {
+          if (error.code === "ENOENT") return null;
+          throw error;
+        });
+        if (baseline === undefined || (baseline === null ? st !== null : !st || !st.isFile() || st.isSymbolicLink() || st.size !== baseline.size || st.mtimeMs !== baseline.mtimeMs || await fileHash(f.dst) !== baseline.hash)) throw Error("SAVE_CONFLICT: Lokalny zapis zmienił się przed przywróceniem.");
         const nativeAction = nativeActions.get(comparablePath(f.dst));
         if (nativeAction) {
           // Reuse Hydra's native, root-scoped restore primitive. The verified
@@ -1007,7 +1026,13 @@ async function restoreGame(shop: GameShop, id: string, version: unknown) {
       const failures: number[] = [];
       for (const i of changed.reverse()) {
         try {
-          await replace(path.join(safety, String(i)), files[i].dst);
+          const file = files[i];
+          if (restoreBaseline.get(file.dst) === null) {
+            // Remove only the exact file created by this restore, never a new game save.
+            const st = await fs.lstat(file.dst);
+            if (!st.isFile() || st.isSymbolicLink() || comparablePath(await fs.realpath(file.dst)) !== comparablePath(file.dst) || await fileHash(file.dst) !== file.hash) throw Error("New restore target changed");
+            await fs.unlink(file.dst);
+          } else await replace(path.join(safety, String(i)), file.dst);
         } catch {
           failures.push(i);
         }
@@ -1571,11 +1596,15 @@ async function resolvePrivateSaveMapping(
     const action = file && actions.get(cloudSaveFileKey(file));
     if (!action) return null;
     const target = comparablePath(action.targetPath);
-    // Keep existing private-restore safeguards until creation of missing files
-    // and transactional rollback are migrated to the native restore engine.
-    if (!knownPaths.has(target) || targets.has(target) || mapping.has(entry.original)) return null;
+    if (targets.has(target) || mapping.has(entry.original)) return null;
+    // Missing files are allowed only through Hydra’s approved native target plan.
+    const existing = await fs.lstat(action.targetPath).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (existing && (!knownPaths.has(target) || !existing.isFile() || existing.isSymbolicLink())) return null;
     targets.add(target);
-    mapping.set(entry.original, knownPaths.get(target)!);
+    mapping.set(entry.original, knownPaths.get(target) ?? action.targetPath);
     onAction?.(action);
   }
   return mapping;
@@ -1818,7 +1847,11 @@ export async function syncKrystaCloudBeforeLaunch(
           (await fs.realpath(source)) !== source
         )
           throw Error("Incomplete snapshot");
-        if ((await fileHash(target)) !== (await fileHash(source))) same = false;
+        const targetInfo = await fs.lstat(target).catch((error: NodeJS.ErrnoException) => {
+          if (error.code === "ENOENT") return null;
+          throw error;
+        });
+        if (!targetInfo || !targetInfo.isFile() || targetInfo.isSymbolicLink() || (await fileHash(target)) !== (await fileHash(source))) same = false;
       }
       if (same) { confirmSaveSync(key,identity,remote.id); await clearCloudIssue(identity+":"+key,"Zapisy gry"); }
       else confirmedSaveSync.delete(key);
