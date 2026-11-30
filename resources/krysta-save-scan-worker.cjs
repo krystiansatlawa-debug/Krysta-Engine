@@ -17,6 +17,27 @@ parentPort.once("message", async ({ data }) => {
     // Cache only small game-specific rules in the main process. Re-resolve
     // and enumerate actual files on every request, including new save slots.
     const rules = data.cachedRules ?? (await addon.getSaveRulesForGame(data.input)).rules.filter(rule => rule.tags.includes("save"));
+    // Prefer Hydra's original Cloud Saves V2 snapshot pipeline. Keep its
+    // account/variant identity, coverage and duplicate resolution intact.
+    if (addon.buildLocalGameSnapshotPipeline) {
+      const snapshot=await addon.buildLocalGameSnapshotPipeline({
+        ...data.context,...data.input,
+        shop:data.context.shop,objectId:data.context.objectId,
+        environmentId:"krysta-local-"+data.context.shop+":"+data.context.objectId,
+        hashCache:data.hashCache??[],
+        // Pass only the verified save rules as recompilation-shaped rules to
+        // avoid parsing the entire manifest twice in this short-lived worker.
+        recompilationRules:rules.filter(rule=>rule.tags.includes("save")).map(rule=>({
+          rawPath:rule.rawPath,kind:rule.kind,tags:rule.tags,when:rule.when,preferredPath:rule.preferredPath
+        })),
+      });
+      if(snapshot.coverage.some(item=>item.warningCodes.includes("cloud_save_scan_limit_exceeded")))throw Error("cloud_save_scan_limit_exceeded");
+      const files=[...new Set(snapshot.sourceFiles.map(file=>file.absolutePath))];
+      if(files.length>LIMIT)throw Error("cloud_save_scan_limit_exceeded");
+      reply={ok:true,files,rules:data.cachedRules?undefined:rules,hashCache:snapshot.hashCache};
+      parentPort.postMessage({...reply,elapsedMs:Date.now()-started,rssMiB:Math.round(process.memoryUsage.rss()/1048576),peakRssKiB:process.resourceUsage().maxRSS});
+      return;
+    }
     const resolved = addon.resolveSaveRules({
       ...data.context,
       rules: rules.filter(rule => rule.tags.includes("save")),
