@@ -88,19 +88,20 @@ export function KrystaCloudIndicator({shop,objectId,onOpen,native}:{shop:string;
   useEffect(()=>{
     let active=true,busy=false;
     const refresh=async()=>{
-      if (!active || busy || document.hidden) return;
+      if (!active || busy || document.hidden || !document.hasFocus()) return;
       busy=true;
       try {
         const status=await window.electron.krystaCloudIndicator(shop,objectId);
-        if(active) setResult({key,status});
+        if(active) setResult(previous=>previous?.key===key && previous.status.provider===status.provider && previous.status.state===status.state && previous.status.at===status.at && previous.status.reason===status.reason ? previous : {key,status});
       } catch {
         if(active) setResult(previous=>previous?.key===key && previous.status.provider!=="hydra" ? {key,status:{provider:previous.status.provider,state:"unavailable"}} : null);
       } finally {busy=false;}
     };
     void refresh();
-    const timer=setInterval(()=>void refresh(),5000);
+    const timer=setInterval(()=>void refresh(),15000);
+    window.addEventListener("focus",refresh);
     document.addEventListener("visibilitychange",refresh);
-    return ()=>{active=false;clearInterval(timer);document.removeEventListener("visibilitychange",refresh);};
+    return ()=>{active=false;clearInterval(timer);window.removeEventListener("focus",refresh);document.removeEventListener("visibilitychange",refresh);};
   },[shop,objectId,key]);
   const status=result?.key===key?result.status:null;
   if(status?.state==="native") return <>{native}</>;
