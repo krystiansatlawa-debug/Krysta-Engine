@@ -13,7 +13,7 @@ const source = readFileSync(
   "utf8"
 ).match(/<script>([\s\S]*?)<\/script>/)[1];
 
-function fixture({ nvidia = "disabled", audio = false, hardwareOnly = false, codec = "auto" } = {}) {
+function fixture({ nvidia = "disabled", audio = false, silentAudio = false, hardwareOnly = false, codec = "auto" } = {}) {
   let clock = 0;
   let activeEncoders = 0;
   let previewCount = 0;
@@ -130,7 +130,7 @@ function fixture({ nvidia = "disabled", audio = false, hardwareOnly = false, cod
           activeEncoders++;
           if (nvidia === "unavailable") throw Error("NVENC driver unavailable");
           this.video.config.onEncodedPacket({ byteLength: 100 });
-          this.audio?.config.onEncodedPacket({ byteLength: 10 });
+          if (!silentAudio) this.audio?.config.onEncodedPacket({ byteLength: 10 });
         }
         async cancel() {
           activeEncoders--;
@@ -279,6 +279,16 @@ test("NVIDIA uses hardware H.264 and keeps loopback audio in the MP4", async () 
   assert.equal(result.format, "mp4");
   assert.equal(result.audio, true);
   assert.equal(f.activeEncoders(), 0);
+});
+
+test("hardware recording starts even when the audio track has not emitted packets", async () => {
+  const f=fixture({nvidia:"available",audio:true,silentAudio:true,hardwareOnly:true});
+  await f.start(0);
+  await f.manualStart();
+  assert.equal(f.activeEncoders(),1);
+  f.advanceClock(4000);
+  assert.equal((await f.manualFinish()).format,"mp4");
+  assert.equal(f.activeEncoders(),0);
 });
 
 test("failed NVIDIA startup releases the encoder and the same hotkey records WebM", async () => {
