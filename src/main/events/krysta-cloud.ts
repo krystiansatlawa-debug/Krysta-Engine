@@ -599,7 +599,9 @@ ipcMain.handle("krysta:cloud-provider", async (_e, p: unknown) => {
   backgroundController?.abort();
   confirmedSaveSync.clear();
   metadataDue = 0;
-  return save({ provider: p, autoBackup: false });
+  const next=await save({...current,provider:p,folder:undefined,autoBackup:current.autoBackup??false});
+  if(next.autoBackup)scheduleBackgroundSync(1000);
+  return next;
 });
 ipcMain.handle("krysta:cloud-folder", async () => {
   const c = await config();
@@ -815,6 +817,10 @@ async function backupGame(
         await clearCloudIssue(identity!+":"+key,"Zapisy gry");
         return false;
       }
+      // A pre-launch conflict was left unresolved to avoid interrupting play.
+      // Do not make the conflicting local version the new cloud head on exit.
+      const unresolved=await cloudIssues.get(identity!+":"+key+":Zapisy gry").catch(()=>undefined);
+      if(unresolved?.reason==="conflict")throw Error("SAVE_CONFLICT: Obie wersje zapisów zachowano. Wymagają rozstrzygnięcia w oknie chmury.");
       // A remote version unknown to this PC must not become superseded
       // by an automatic upload from an older local installation.
       if (remote.length && remote[0]?.id !== comparison.version)
@@ -1006,7 +1012,7 @@ async function restoreGame(shop: GameShop, id: string, version: unknown, automat
       if(hasTrackedGamesRunning()||!provider||!identity)return false;
       const cfg=await config();
       if(cfg.provider!==provider||!await selected(cfg,"backupSaves",key)||
-          !(cfg.syncBeforeLaunch??(cfg.provider==="google"&&cfg.autoBackup))||
+          !(cfg.syncBeforeLaunch??cfg.autoBackup)||
           await directCloudIdentity(provider)!==identity)return false;
       for await(const pending of pendingCloudSaves.values()){
         if(pending.shop===shop&&pending.id===id&&pending.provider===provider&&pending.identity===identity)return false;
@@ -1930,7 +1936,7 @@ export async function syncKrystaCloudBeforeLaunch(
   const c = await config();
   if (
     !await selected(c,"backupSaves",levelKeys.game(shop,id)) ||
-    !(c.syncBeforeLaunch ?? (c.provider === "google" && c.autoBackup)) ||
+    !(c.syncBeforeLaunch ?? c.autoBackup) ||
     (c.provider !== "google" && c.provider !== "synology") ||
     shop === "launchbox"
   )
