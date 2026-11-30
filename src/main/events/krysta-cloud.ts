@@ -322,6 +322,7 @@ async function discoverProfileSaveFolders(title: string, signal?: AbortSignal): 
   return [...found.values()][0];
 }
 const savePreviews = new Map<string,{count:number;files:string[];at:number}>();
+let savePreviewController:AbortController|undefined;
 async function discover(shop: GameShop, id: string, signal?: AbortSignal) {
   const files = await discoverLocalFiles(shop,id,signal);
   signal?.throwIfAborted();
@@ -412,12 +413,16 @@ ipcMain.handle("krysta:save-folder-status",async(_e,shop:GameShop,id:string)=>{
 ipcMain.handle("krysta:save-folder-scan",async(_e,shop:GameShop,id:string)=>{
   const key=await saveFolderGameKey(shop,id);
   if(hasTrackedGamesRunning())throw Error("Close the game before scanning saves");
-  if(backgroundBusy || isGameBoostBackgroundSyncPaused())throw Error("KRYSTA_CLOUD_BUSY");
-  return locked(key,async()=>{
-    const folder=await customSaveFolders.get(key)??null;
-    const files=await discover(shop,id);
-    return {folder,count:files.length,files:files.slice(0,100)};
-  });
+  if(backgroundBusy || savePreviewController || isGameBoostBackgroundSyncPaused())throw Error("KRYSTA_CLOUD_BUSY");
+  const controller=new AbortController();
+  savePreviewController=controller;
+  try {
+    return await locked(key,async()=>{
+      const folder=await customSaveFolders.get(key)??null;
+      const files=await discover(shop,id,controller.signal);
+      return {folder,count:files.length,files:files.slice(0,100)};
+    });
+  } finally { if(savePreviewController===controller)savePreviewController=undefined; }
 });
 ipcMain.handle("krysta:save-folder-change",async(_e,shop:GameShop,id:string,action:unknown)=>{
   if(action!=="choose"&&action!=="reset")throw Error("Invalid save folder action");
@@ -1338,7 +1343,7 @@ async function seedInitialSaveChecks(c:Config, identity:string, signal:AbortSign
   if (!paused() && !signal.aborted) { initialScanScope=identity; nextLibrarySeedAt=Date.now()+5*60_000; }
 }
 async function runBackgroundSync() {
-  if (backgroundBusy || paused()) return;
+  if (backgroundBusy || savePreviewController || paused()) return;
   backgroundBusy = true;
   const controller = new AbortController();
   backgroundController = controller;
@@ -1543,7 +1548,7 @@ ipcMain.handle("krysta:cloud-warning-status", async (_e,shop:GameShop,id:string)
 });
 onTrackedGamesRunningChange(() => {
   const now = new Set(gamesPlaytime.keys());
-  if (hasTrackedGamesRunning()) backgroundController?.abort();
+  if (hasTrackedGamesRunning()) { backgroundController?.abort(); savePreviewController?.abort(); }
   for (const key of now) { confirmedSaveSync.delete(key); savePreviews.delete(key); }
   const exited = [...previousRunning].filter(key=>!now.has(key));
   const started = [...now].filter(key=>!previousRunning.has(key));
@@ -1561,6 +1566,7 @@ automaticCloudTimer.unref();
 app.once("before-quit",()=> {
   shuttingDown = true;
   backgroundController?.abort();
+  savePreviewController?.abort();
   clearInterval(automaticCloudTimer);
 });
 
