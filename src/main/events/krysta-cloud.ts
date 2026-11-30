@@ -13,7 +13,7 @@ import { publishKrystaNotification } from "@main/services/notifications/krysta-n
 import { Ludusavi } from "@main/services/ludusavi";
 import { getCloudSavePathContext, getCloudSaveGameContext } from "@main/services/cloud-save/cloud-save-game-context";
 import { discoverEmulatorSaveFiles } from "@main/services/cloud-save/emulator-save-provider";
-import { isKrystaSaveCandidate, selectLudusaviSaveFiles, mapRelocatedSaveFiles, compareSaveFormats } from "@main/services/cloud-save/krysta-save-discovery";
+import { isKrystaSaveCandidate, selectLudusaviSaveFiles, profileGameFolderMatches, isProfileSaveDirectory, isProfileProgressFile, mapRelocatedSaveFiles, compareSaveFormats } from "@main/services/cloud-save/krysta-save-discovery";
 import { NativeAddon } from "@main/services/native-addon";
 import { SystemPath } from "@main/services/system-path";
 import { getRecompilationSaveRules } from "@main/services/cloud-save/recompilation-cloud-save";
@@ -258,53 +258,69 @@ async function scanCustomSaveFolder(folder:string,signal?:AbortSignal) {
   await walk(root,0);
   return files.sort();
 }
-// Search only explicit save subdirectories of an exactly matching game title.
+// Discover nested save folders only under a verified game directory.
 async function discoverProfileSaveFolders(title: string, signal?: AbortSignal): Promise<string[]> {
   if (process.platform !== "win32") return [];
-  const key = (v: string) => v.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
-  const target = key(title);
-  if (target.length < 5) return [];
   const home = app.getPath("home");
-  const roots = [...new Set([process.env.LOCALAPPDATA, app.getPath("appData"), path.join(home, "AppData", "LocalLow"), app.getPath("documents"), path.join(home, "Saved Games")].filter((v): v is string => !!v))];
-  const found = new Set<string>();
-  let deadline = Date.now() + 15000;
-  let visited = 0;
-  // Breadth-first traversal prioritizes shallow game folders over large unrelated caches.
+  const roots = [...new Set([process.env.LOCALAPPDATA, app.getPath("appData"), path.join(home, "AppData", "LocalLow"), app.getPath("documents"), path.join(home, "Saved Games"), process.env.PUBLIC ? path.join(process.env.PUBLIC, "Documents") : undefined].filter((v): v is string => !!v))];
+  const found = new Map<string, string[]>();
+  const safeDir = async (dir: string) => comparablePath(await fs.realpath(dir).catch(() => "")) === comparablePath(dir);
+  const read = async (dir: string) => fs.readdir(dir, { withFileTypes: true }).catch(() => []);
+  const scanGame = async (gameDir: string) => {
+    const queue = [{ dir: gameDir, depth: 0, profile: false }];
+    const deadline = Date.now() + 10000;
+    for (let i = 0; i < queue.length && i < 2500 && Date.now() <= deadline; i++) {
+      signal?.throwIfAborted();
+      const { dir, depth, profile } = queue[i];
+      if (!await safeDir(dir)) continue;
+      if (isProfileSaveDirectory(path.basename(dir))) {
+        const files = await scanCustomSaveFolder(dir, signal).catch(error => {
+          signal?.throwIfAborted();
+          console.warn("[Krysta Cloud] Save folder scan failed", dir, error);
+          return [];
+        });
+        if (files.length) found.set(comparablePath(dir), files);
+        continue;
+      }
+      const inProfile = profile || /^(?:profiles?|players)$/i.test(path.basename(dir));
+      const progress: string[] = [];
+      for (const entry of await read(dir)) {
+        signal?.throwIfAborted();
+        if (entry.isSymbolicLink()) continue;
+        const child = path.join(dir, entry.name);
+        if (entry.isDirectory() && depth < 8 && queue.length < 2500 && isKrystaSaveCandidate(path.join(child, "slot.sav"), true)) {
+          queue.push({ dir: child, depth: depth + 1, profile: inProfile });
+        } else if (entry.isFile() && inProfile && isProfileProgressFile(title, child)) {
+          progress.push(child);
+        }
+      }
+      if (progress.length) found.set(comparablePath(dir), progress);
+    }
+  };
   for (const root of roots) {
-    visited = 0;
-    deadline = Date.now() + 15000;
+    const deadline = Date.now() + 15000;
     const queue = [{ dir: root, depth: 0 }];
-    for (let i = 0; i < queue.length && visited < 8000 && Date.now() <= deadline; i++) {
+    for (let i = 0; i < queue.length && i < 8000 && Date.now() <= deadline; i++) {
       signal?.throwIfAborted();
       const { dir, depth } = queue[i];
-      if (comparablePath(await fs.realpath(dir).catch(() => "")) !== comparablePath(dir)) continue;
-      const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
-      for (const entry of entries) {
+      if (!await safeDir(dir)) continue;
+      for (const entry of await read(dir)) {
         signal?.throwIfAborted();
         if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
         const child = path.join(dir, entry.name);
-        if (key(entry.name) === target) {
-          if (comparablePath(await fs.realpath(child).catch(() => "")) !== comparablePath(child)) continue;
-          for (const sub of await fs.readdir(child, { withFileTypes: true }).catch(() => [])) {
-            if (sub.isDirectory() && !sub.isSymbolicLink() && /^(?:save|saves|savedgames|savegames|savedata|savefiles)$/i.test(key(sub.name))) {
-              const folder = path.join(child, sub.name);
-              if (comparablePath(await fs.realpath(folder).catch(() => "")) === comparablePath(folder)) found.add(folder);
-            }
-          }
+        if (profileGameFolderMatches(title, entry.name)) {
+          await scanGame(child);
         } else if (depth < 3 && queue.length < 8000 && isKrystaSaveCandidate(path.join(child, "slot.sav"), true)) {
           queue.push({ dir: child, depth: depth + 1 });
         }
       }
-      visited++;
     }
   }
   if (found.size !== 1) {
     console.warn("[Krysta Cloud] Profile save folders", title, found.size);
     return [];
   }
-  const folder = [...found][0];
-  console.info("[Krysta Cloud] Matched profile save folder", folder);
-  return scanCustomSaveFolder(folder, signal);
+  return [...found.values()][0];
 }
 async function discover(shop: GameShop, id: string, signal?: AbortSignal) {
   signal?.throwIfAborted();
