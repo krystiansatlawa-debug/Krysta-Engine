@@ -14,7 +14,9 @@ parentPort.once("message", async ({ data }) => {
     const addon = require(addonPath);
     if (!addon.getSaveRulesForGame || !addon.resolveSaveRules || !addon.scanResolvedSaveRules)
       throw new Error("Native save scanner unavailable");
-    const { rules } = await addon.getSaveRulesForGame(data.input);
+    // Cache only small game-specific rules in the main process. Re-resolve
+    // and enumerate actual files on every request, including new save slots.
+    const rules = data.cachedRules ?? (await addon.getSaveRulesForGame(data.input)).rules.filter(rule => rule.tags.includes("save"));
     const resolved = addon.resolveSaveRules({
       ...data.context,
       rules: rules.filter(rule => rule.tags.includes("save")),
@@ -35,7 +37,7 @@ parentPort.once("message", async ({ data }) => {
         }
       }
     }
-    reply = { ok: true, files: [...files] };
+    reply = { ok: true, files: [...files], rules: data.cachedRules ? undefined : rules };
   } catch (error) {
     reply = { ok: false, error: error instanceof Error ? error.message : String(error) };
   }
