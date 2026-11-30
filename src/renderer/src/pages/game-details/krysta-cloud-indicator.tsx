@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import { getSharedCloudStatus, equalCloudStatus } from "./krysta-cloud-status-request";
 import { ClockIcon } from "@primer/octicons-react";
 import { Button, Modal } from "@renderer/components";
 import "./krysta-cloud-popup.scss";
@@ -91,8 +92,8 @@ export function KrystaCloudIndicator({shop,objectId,onOpen,native}:{shop:string;
       if (!active || busy || document.hidden || !document.hasFocus()) return;
       busy=true;
       try {
-        const status=await window.electron.krystaCloudIndicator(shop,objectId);
-        if(active) setResult(previous=>previous?.key===key && previous.status.provider===status.provider && previous.status.state===status.state && previous.status.at===status.at && previous.status.reason===status.reason ? previous : {key,status});
+        const status=await getSharedCloudStatus(shop,objectId);
+        if(active) setResult(previous=>previous?.key===key && equalCloudStatus(previous.status,status) ? previous : {key,status});
       } catch {
         if(active) setResult(previous=>previous?.key===key && previous.status.provider!=="hydra" ? {key,status:{provider:previous.status.provider,state:"unavailable"}} : null);
       } finally {busy=false;}
