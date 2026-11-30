@@ -863,11 +863,22 @@ export class NativeAddon {
     const paths = addon.resolveSaveRules({ ...context, rules });
     const scan = addon.scanResolvedSaveRules;
     const scanned = await this.measureSaveMemory("filesystem-scan", () => scan(paths));
-    return scanned.flatMap((rule) =>
-      rule.scannedPaths.flatMap(({ files }) =>
-        files.map(({ absolutePath }) => absolutePath)
-      )
-    );
+    // Never regard an incomplete oversized native scan as a successful backup.
+    if (scanned.some(rule => rule.coverage.some(item =>
+      item.warningCodes.includes("cloud_save_scan_limit_exceeded")
+    ))) {
+      throw new Error("cloud_save_scan_limit_exceeded");
+    }
+    const files = new Set<string>();
+    for (const rule of scanned) {
+      for (const group of rule.scannedPaths) {
+        for (const file of group.files) {
+          files.add(file.absolutePath);
+          if (files.size > 5000) throw new Error("cloud_save_scan_limit_exceeded");
+        }
+      }
+    }
+    return [...files];
   }
 
   public static checkCloudSaveCustomPathOverlap(
