@@ -12,6 +12,7 @@ import { db, gamesSublevel, levelKeys } from "@main/level";
 import { publishKrystaNotification } from "@main/services/notifications/krysta-notifications";
 import { getCloudSaveGameContext } from "@main/services/cloud-save/cloud-save-game-context";
 import { buildLocalGameSnapshotContext } from "@main/services/cloud-save/build-local-game-snapshot";
+import { assertEmulatorDiscIdentity } from "@main/services/cloud-save/emulator-disc-identity.js";
 import { isKrystaSaveCandidate, mapRelocatedSaveFiles, compareSaveFormats } from "@main/services/cloud-save/krysta-save-discovery";
 import { waitForGameBoostBackgroundSync, isGameBoostBackgroundSyncPaused } from "@main/services/game-boost-background-sync";
 import {
@@ -278,7 +279,11 @@ async function discoverLocalFiles(shop: GameShop, id: string, signal?: AbortSign
   // The same native pipeline as Hydra Cloud, including resolved environments,
   // emulator providers, custom bindings, coverage and persistent hash cache.
   // No second manifest scanner or broad profile-directory crawl.
-  const snapshot = await buildLocalGameSnapshotContext(id, shop, context);
+  const identity = await assertEmulatorDiscIdentity(context.game);
+  const snapshot = await buildLocalGameSnapshotContext(id, shop, context, {
+    savedataTitleIds: identity?.savedataTitleIds,
+  });
+  if (snapshot.sourceFiles.length > 5000) throw Error("Too many detected save files");
   signal?.throwIfAborted();
   const paths = new Map<string, string>();
   for (const source of snapshot.sourceFiles) {
