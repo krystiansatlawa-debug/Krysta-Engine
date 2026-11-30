@@ -46,18 +46,18 @@ const scheduleRefresh = (
   );
 };
 
-const reconcileImportedSteamGames = async () => {
+let reconcilePending:Promise<void>|undefined;
+const reconcileImportedSteamGames = () => {
+  reconcilePending??=reconcileImportedSteamGamesInternal().finally(()=>{reconcilePending=undefined;});
+  return reconcilePending;
+};
+const reconcileImportedSteamGamesInternal = async () => {
   const installedAppIds = new Set(
     (await getInstalledSteamApps()).map((app) => app.appId)
   );
-  const importedGames = (await gamesSublevel.values().all()).filter(
-    (game) =>
-      game.shop === "steam" &&
-      game.hasActiveSteamImport === true &&
-      game.isDeleted !== true
-  );
-
-  for (const game of importedGames) {
+  // Stream the library instead of materializing it in memory.
+  for await (const game of gamesSublevel.values()) {
+    if(game.shop!=="steam"||game.hasActiveSteamImport!==true||game.isDeleted===true)continue;
     if (!game.executablePath && !installedAppIds.has(game.objectId)) continue;
 
     await refreshInstalledState(game.objectId);
