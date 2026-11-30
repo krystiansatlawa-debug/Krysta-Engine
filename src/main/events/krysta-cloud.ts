@@ -14,6 +14,7 @@ import { getCloudSaveGameContext } from "@main/services/cloud-save/cloud-save-ga
 import { buildLocalGameSnapshotContext } from "@main/services/cloud-save/build-local-game-snapshot";
 import { buildPrivateNativeEnvelope, readPrivateNativeEnvelope, planPrivateNativePreLaunch } from "@main/services/cloud-save/krysta-native-snapshot-transport";
 import { cloudSaveFileKey } from "@main/services/cloud-save/cloud-save-contract";
+import { buildCloudSaveAggregateHash } from "@main/services/cloud-save/snapshot-aggregate-hash";
 import { resolveRestoreManifestTargets } from "@main/services/cloud-save/resolve-remote-snapshot-targets";
 import { replaceRestoreTargets } from "@main/services/cloud-save/replace-restore-targets";
 import type { LocalGameSnapshotContext, CloudSaveSyncAnchor } from "@types";
@@ -496,7 +497,7 @@ async function flushPendingCloudSaves() {
         await locked(ctx.remoteKey,async () => {
           if (hasTrackedGamesRunning()) return;
           const remote = await listRemoteCloudSnapshots(item.provider,item.identity,ctx.remoteKey);
-          if (remote.some(m=>m.id===item.version)) { await pendingCloudSaves.del(queueKey); if (remote[0]?.id===item.version) confirmSaveSync(ctx.key,item.identity,item.version); await clearCloudIssue(item.identity+":"+ctx.key,"Zapisy gry"); return; }
+          if (remote.some(m=>m.id===item.version)) { await pendingCloudSaves.del(queueKey); if (remote[0]?.id===item.version) { await rememberPrivateSyncHead(ctx.key,item.identity,item.version).catch(error=>console.warn("[Krysta Cloud] Cannot store sync head",error)); confirmSaveSync(ctx.key,item.identity,item.version); } await clearCloudIssue(item.identity+":"+ctx.key,"Zapisy gry"); return; }
           if ((remote[0]?.id ?? null) !== item.expectedRemote) {
             await reportCloudIssue(item.identity+":"+ctx.key,"Zapisy gry","SAVE_CONFLICT",ctx.game.title);
             await pendingCloudSaves.put(queueKey,{...item,nextAttemptAt:Date.now()+15*60_000});
@@ -528,6 +529,7 @@ async function flushPendingCloudSaves() {
           if (hasTrackedGamesRunning() || latest.provider!==item.provider || (item.automatic && (!latest.autoBackup || !await selected(latest,"backupSaves",ctx.key)))) return;
           await uploadCloudSnapshot(item.provider,item.identity,ctx.remoteKey,item.version,dir,names, () => hasTrackedGamesRunning() || isGameBoostBackgroundSyncPaused(),ctx.game.title);
           await pendingCloudSaves.del(queueKey);
+          await rememberPrivateSyncHead(ctx.key,item.identity,item.version).catch(error=>console.warn("[Krysta Cloud] Cannot store sync head",error));
           confirmSaveSync(ctx.key,item.identity,item.version);
           await clearCloudIssue(item.identity+":"+ctx.key,"Zapisy gry");
         });
@@ -606,6 +608,7 @@ async function backupGame(
       if (remote[0] && remote[0].files.length > files.length)
         throw Error("SAVE_CONFLICT: Brakuje lokalnych plików zapisów. Poprzednia kopia w chmurze została zachowana.");
       if (comparison.state === "same" && remote[0] && remote[0].id === comparison.version) {
+        await rememberPrivateSyncHead(key,identity!,remote[0].id).catch(error=>console.warn("[Krysta Cloud] Cannot store sync head",error));
         confirmSaveSync(key,identity!,remote[0].id);
         await clearCloudIssue(identity!+":"+key,"Zapisy gry");
         return false;
@@ -711,6 +714,7 @@ async function backupGame(
           try {
             await uploadCloudSnapshot(provider,identity!,remoteKey,uuid,destination,entries.map(e=>e.name), () => !!signal?.aborted || (automatic && (hasTrackedGamesRunning() || isGameBoostBackgroundSyncPaused())),game.title);
             await pendingCloudSaves.del(queueKey);
+            await rememberPrivateSyncHead(key,identity!,uuid).catch(error=>console.warn("[Krysta Cloud] Cannot store sync head",error));
             confirmSaveSync(key,identity!,uuid);
             await clearCloudIssue(identity!+":"+key,"Zapisy gry");
             return true;
@@ -846,7 +850,18 @@ async function restoreGame(shop: GameShop, id: string, version: unknown, automat
       throw Error("Invalid backup manifest");
     let nativeLocal: LocalGameSnapshotContext | undefined;
     const current = await discover(shop, id, undefined, snapshot => { nativeLocal = snapshot; });
-    if (automatic && (!nativeLocal || (nativeLocal as LocalGameSnapshotContext).aggregateHash !== automatic.localHash || !provider || identity !== automatic.identity || await directCloudIdentity(provider) !== identity || (await config()).provider !== provider)) throw Error("SAVE_CONFLICT: Local saves or account changed before restore");
+    if (automatic) {
+      const currentConfig = await config();
+      if (!nativeLocal || (nativeLocal as LocalGameSnapshotContext).aggregateHash !== automatic.localHash ||
+          !provider || identity !== automatic.identity || await directCloudIdentity(provider) !== identity ||
+          currentConfig.provider !== provider || !await selected(currentConfig,"backupSaves",key) ||
+          !(currentConfig.syncBeforeLaunch ?? (provider === "google" && currentConfig.autoBackup)))
+        throw Error("SAVE_CONFLICT: Local saves or account changed before restore");
+      const histories = await relatedSaveContexts(shop,id);
+      const heads = (await Promise.all(histories.map(ctx => listRemoteCloudSnapshots(provider, identity, ctx.remoteKey)))).flat()
+        .sort((a,b)=>Date.parse(b.createdAt)-Date.parse(a.createdAt));
+      if (heads[0]?.id !== version) throw Error("SAVE_CONFLICT: Remote head changed before restore");
+    }
     const originals = m.files.map((entry: {original?: unknown}) => entry?.original);
     if (!originals.every((value: unknown) => typeof value === "string")) throw Error("Invalid backup entry");
     const nativeActions = new Map<string, Awaited<ReturnType<typeof resolveRestoreManifestTargets>>["actions"][number]>();
@@ -1029,7 +1044,7 @@ async function restoreGame(shop: GameShop, id: string, version: unknown, automat
         }
       }
       if (provider && identity && m.native && automatic) {
-        await rememberPrivateSyncHead(key,identity,version);
+        await rememberPrivateSyncHead(key,identity,version).catch(error=>console.warn("[Krysta Cloud] Cannot store sync head",error));
         confirmSaveSync(key,identity,version);
       }
       return true;
@@ -1767,7 +1782,7 @@ ipcMain.handle(
             const after = await fs.lstat(target);
             if (before.size !== after.size || before.mtimeMs !== after.mtimeMs) return result;
           }
-          if (same) { confirmSaveSync(key,identity,remote.id); await clearCloudIssue(identity+":"+key,"Zapisy gry"); }
+          if (same) { await rememberPrivateSyncHead(key,identity,remote.id).catch(error=>console.warn("[Krysta Cloud] Cannot store sync head",error)); confirmSaveSync(key,identity,remote.id); await clearCloudIssue(identity+":"+key,"Zapisy gry"); }
           else { confirmedSaveSync.delete(key); await reportCloudIssue(identity+":"+key,"Zapisy gry","SAVE_CONFLICT","Krysta Cloud"); }
           return {...result,state:same ? "same" : "different"};
         } finally { await fs.rm(temp,{recursive:true,force:true}); }
@@ -1831,7 +1846,7 @@ export async function syncKrystaCloudBeforeLaunch(
           const baseManifest = readPrivateNativeEnvelope(baseRemote.native,baseRemote.id,shop,id,baseRemote.files).manifest;
           anchor = {
             schemaVersion: 4, environmentId: local.environmentId, baseSnapshotId: baseRemote.id,
-            baseVersion: 1, baseAggregateHash: local.aggregateHash,
+            baseVersion: 1, baseAggregateHash: buildCloudSaveAggregateHash({variants:baseManifest.variants, files:baseManifest.files}),
             entries: baseManifest.files.map(file => ({variantId:file.variantId,rawPath:file.rawPath,relativePath:file.relativePath,hash:file.hash,sizeBytes:file.sizeBytes,...(file.stateMetadata ? {stateMetadata:file.stateMetadata} : {})})),
             unresolvedRemoteEntryIds: [], updatedAt: baseRemote.createdAt,
           };
