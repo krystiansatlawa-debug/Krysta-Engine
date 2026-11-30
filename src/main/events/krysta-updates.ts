@@ -9,6 +9,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import path from "node:path";
+import { spawn } from "node:child_process";
+import { logger } from "@main/services/logger";
 import {
   hasTrackedGamesRunning,
   onTrackedGamesRunningChange,
@@ -421,32 +423,53 @@ function startDownload(release: Release) {
       resumeDeferredDownload();
     });
 }
-async function install() {
-  if (
-    !ready ||
-    downloading ||
-    !canDownload() ||
-    newer(ready.tag, app.getVersion()) !== true
-  )
+let installRequested = false;
+let installStarted = false;
+
+async function verifiedReadyUpdate() {
+  const selected = ready;
+  if (!selected || downloading || !canDownload() ||
+      newer(selected.tag, app.getVersion()) !== true)
     throw Error("No verified update ready");
   if (hasTrackedGamesRunning())
     throw Error("Close running games first / Zamknij uruchomione gry");
-  const selected = ready;
   if (!(await verified(selected.file, selected.asset))) {
     ready = null;
-    status = {
-      phase: "error",
-      version: selected.tag,
-      received: 0,
-      total: 0,
-      error: "Installer checksum mismatch",
-    };
+    status = {phase:"error",version:selected.tag,received:0,total:0,error:"Installer checksum mismatch"};
     throw Error("Installer checksum mismatch");
   }
   if (ready !== selected || hasTrackedGamesRunning())
     throw Error("Update state changed");
-  const error = await shell.openPath(selected.file);
-  if (error) throw Error("Could not open installer");
+  return selected;
+}
+
+// Called only at the end of the launcher's normal shutdown, after services
+// have saved their state. Never restart or terminate a running game.
+export async function installKrystaUpdateOnQuit() {
+  if (installStarted || !ready || downloading || !canDownload() || hasTrackedGamesRunning()) return;
+  if (!installRequested && !(await prefs()).automatic) return;
+  const selected = await verifiedReadyUpdate();
+  if (hasTrackedGamesRunning()) return;
+  installStarted = true;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const installer = spawn(selected.file, ["/S", "--updated"], {
+        detached: true, stdio: "ignore", windowsHide: true,
+      });
+      installer.once("error", reject);
+      installer.once("spawn", () => {installer.unref();resolve();});
+    });
+    logger.info("[Krysta Update] Verified installer launched on normal quit", selected.tag);
+  } catch (error) {
+    installStarted = false;
+    throw error;
+  }
+}
+
+async function install() {
+  await verifiedReadyUpdate();
+  installRequested = true;
+  app.quit();
 }
 async function check() {
   if (current) return current;
