@@ -8,7 +8,9 @@ type NativeEnvelope = {
 };
 
 export function buildPrivateNativeEnvelope(
-  snapshot: LocalGameSnapshotContext,
+  snapshot: Pick<LocalGameSnapshotContext, "files" | "variants" | "customPathRawPaths"> & {
+    sourceFiles: Pick<LocalGameSnapshotContext["sourceFiles"][number], "absolutePath" | "variantId" | "rawPath" | "relativePath">[];
+  },
   shop: GameShop,
   objectId: string,
   id: string,
