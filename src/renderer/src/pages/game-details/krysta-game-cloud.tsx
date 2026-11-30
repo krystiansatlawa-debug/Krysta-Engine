@@ -1,4 +1,4 @@
-import { useContext, useEffect, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { gameDetailsContext } from "@renderer/context";
 import { useTranslation } from "react-i18next";
 import { Button } from "@renderer/components";
@@ -55,8 +55,6 @@ export function KrystaGameCloud({
     return()=>{active=false;clearInterval(timer);document.removeEventListener("visibilitychange",refresh);};
   },[shop,objectId]);
   const [selection,setSelection]=useState<Awaited<ReturnType<typeof window.electron.krystaCloudSelection>> | null>(null);
-  const [artworkStatus,setArtworkStatus]=useState<Awaited<ReturnType<typeof window.electron.krystaArtworkStatus>>>("waiting");
-  useEffect(()=>{let active=true;const refresh=()=>{void window.electron.krystaArtworkStatus(shop,objectId).then(v=>{if(active)setArtworkStatus(v);}).catch(()=>{if(active)setArtworkStatus("unavailable");});};refresh();const timer=setInterval(refresh,30000);return()=>{active=false;clearInterval(timer);};},[shop,objectId,selection]);
   const [selectionBusy,setSelectionBusy]=useState(false);
   const [selectionError,setSelectionError]=useState(false);
   useEffect(()=>{
@@ -76,13 +74,43 @@ export function KrystaGameCloud({
   const [saveFolderBusy,setSaveFolderBusy]=useState(false);
   const [saveFolderError,setSaveFolderError]=useState("");
   const [savePreview,setSavePreview]=useState<{folder:string|null;count:number;files:string[]}|null>(null);
+  const manualSaveFolderAction = useRef(false);
   useEffect(()=>{
-    let active=true;
+    let active=true, running=false, nextScan=0;
     setSaveFolder(null);setSavePreview(null);setSaveFolderError("");
-    void window.electron.krystaSaveFolderStatus(shop,objectId).then(value=>{if(active)setSaveFolder(value);}).catch(error=>{if(active)setSaveFolderError(String(error));});
-    return()=>{active=false;};
+    const refresh=async()=>{
+      if(!active||running||manualSaveFolderAction.current||document.hidden)return;
+      running=true;
+      try {
+        const value=await window.electron.krystaSaveFolderStatus(shop,objectId) as {folder:string|null;preview?:{count:number;files:string[];at:number}|null};
+        if(!active||manualSaveFolderAction.current)return;
+        setSaveFolder({folder:value.folder});
+        if(value.preview) {
+          setSavePreview({folder:value.folder,count:value.preview.count,files:value.preview.files});
+          setSaveFolderError("");
+        }
+        // Background backups populate the same cache. Only perform a local
+        // preview if there is no recent result; never scan during gameplay.
+        if((!value.preview||Date.now()-value.preview.at>5*60_000)&&Date.now()>=nextScan){
+          nextScan=Date.now()+60_000;
+          setSaveFolderBusy(true);
+          try {
+            const result=await window.electron.krystaSaveFolderScan(shop,objectId);
+            if(active){setSaveFolder({folder:result.folder});setSavePreview(result);setSaveFolderError("");}
+          } catch(error) {
+            if(active&&!/KRYSTA_CLOUD_BUSY|close the game|already running/i.test(String(error)))setSaveFolderError(String(error));
+          } finally {if(active)setSaveFolderBusy(false);}
+        }
+      } catch(error){if(active)setSaveFolderError(String(error));}
+      finally{running=false;}
+    };
+    void refresh();
+    const timer=setInterval(()=>void refresh(),5000);
+    document.addEventListener("visibilitychange",refresh);
+    return()=>{active=false;clearInterval(timer);document.removeEventListener("visibilitychange",refresh);};
   },[shop,objectId]);
   const manageSaveFolder=async(action:"choose"|"reset"|"scan")=>{
+    manualSaveFolderAction.current=true;
     setSaveFolderBusy(true);setSaveFolderError("");setSavePreview(null);
     try{
       if(action==="scan"){
@@ -93,7 +121,7 @@ export function KrystaGameCloud({
         setComparison(null);
       }
     }catch(error){setSaveFolderError(String(error));}
-    finally{setSaveFolderBusy(false);}
+    finally{manualSaveFolderAction.current=false;setSaveFolderBusy(false);}
   };
   const [entries, setEntries] = useState<Entry[]>([]);
   const [busy, setBusy] = useState(false);
@@ -150,7 +178,7 @@ export function KrystaGameCloud({
     return () => {
       active = false;
     };
-  }, [shop, objectId]);
+  }, [shop, objectId, cloudStatus?.at]);
   const backup = async () => {
     setPhase("backup");
     setBusy(true);
@@ -377,7 +405,7 @@ export function KrystaGameCloud({
               
               {steamCloud && <p>{pl?"Gra deklaruje Steam Cloud. Możesz wyłączyć automatyczne kopie zapisów Krysty, zachowując pozostałe dane.":"Steam Cloud is listed for this game. You can disable Krysta save backups independently."}</p>}
               {selection && ([
-                ["backupSaves","Zapisy gry","Game saves"],["backupAchievements","Osiągnięcia","Achievements"],["backupScreenshots","Zrzuty ekranu","Screenshots"],["backupRecordings","Nagrania","Recordings"],["backupSouvenirs","Pamiątki","Souvenirs"],["backupArtwork","Grafiki i miniatury","Artwork"]
+                ["backupSaves","Zapisy gry","Game saves"],["backupAchievements","Osiągnięcia","Achievements"],["backupScreenshots","Zrzuty ekranu","Screenshots"],["backupRecordings","Nagrania","Recordings"],["backupSouvenirs","Pamiątki","Souvenirs"]
               ] as const).map(([kind,label,en])=><label key={kind} className="krysta-cloud-panel__setting">
                 <span>{pl?label:en}<small data-enabled={selection.effective[kind]}>{selection.effective[kind]?(pl?"Włączone":"On"):(pl?"Wyłączone":"Off")}</small></span>
                 <select disabled={selectionBusy||controlsDisabled} value={selection.overrides[kind]===undefined?"inherit":selection.overrides[kind]?"on":"off"} onChange={e=>void changeSelection(kind,e.target.value==="inherit"?null:e.target.value==="on")}>
@@ -386,7 +414,6 @@ export function KrystaGameCloud({
                   <option value="off">{pl?"Wyłącz":"Disable"}</option>
                 </select>
               </label>)}
-              <small>{pl?"Grafiki: ":"Artwork: "}{({synced:pl?"Zsynchronizowano":"Synced",restored:pl?"Przywrócono":"Restored",empty:pl?"Brak własnych grafik":"No custom artwork",conflict:pl?"Różne wersje – zachowano lokalne":"Different versions – local preserved",error:pl?"Błąd":"Error",disabled:pl?"Wyłączono":"Off",waiting:pl?"Oczekuje":"Waiting",unavailable:pl?"Niedostępne":"Unavailable"})[artworkStatus]}</small>
               {selectionError && <p role="alert">{pl?"Nie udało się odczytać lub zapisać ustawień.":"Could not read or save preferences."}</p>}
               <small>{pl?"Zmiana ustawień nie usuwa istniejących kopii. Ręczne kopie i przywracanie nadal są dostępne.":"Changes do not delete existing backups. Manual backup and restore remain available."}</small>
               </div>
