@@ -344,7 +344,7 @@ async function discover(shop: GameShop, id: string, signal?: AbortSignal) {
   // Use the canonical manifest title first: the launcher title or ID may not
   // be the key understood by the standalone Ludusavi database.
   const identities = [...new Set([manifestKey, game.title, game.remoteId, id].filter((value): value is string => typeof value === "string" && value.length > 0))];
-  const deadline = AbortSignal.timeout(30000);
+  const deadline = AbortSignal.timeout(90000);
   const previewSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
   const resolvedTitle = await Ludusavi.findTitle(shop, game.title, id, previewSignal).catch(error => {
     signal?.throwIfAborted();
@@ -363,7 +363,7 @@ async function discover(shop: GameShop, id: string, signal?: AbortSignal) {
   // Shared emulator manifests must never be backed up wholesale under a game.
   // Only trust a Steam app ID from a Steam library record.
   if (process.platform === "win32" && shop === "steam" && /^\d+$/.test(id)) {
-    const alternateSignal = AbortSignal.timeout(20000);
+    const alternateSignal = AbortSignal.timeout(90000);
     const scanSignal = signal ? AbortSignal.any([signal, alternateSignal]) : alternateSignal;
     const alternate = await Ludusavi.getAlternateSavePreview(shop, [...alternateSaveManifestTitles], scanSignal).catch(error => {
       signal?.throwIfAborted();
