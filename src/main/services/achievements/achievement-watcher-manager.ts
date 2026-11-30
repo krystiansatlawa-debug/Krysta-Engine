@@ -1,4 +1,4 @@
-import { isTrackedGameKeyRunning } from "../game-running-state";
+import { gamesPlaytime, hasTrackedGamesRunning, isTrackedGameKeyRunning } from "../game-running-state";
 import { isGameBoostBackgroundSyncPaused } from "../game-boost-background-sync";
 import { achievementSyncWorker } from "./achievement-sync-worker";
 import { parseAchievementFile } from "./parse-achievement-file";
@@ -104,6 +104,40 @@ const getWatchedGames = async (onlyWithWinePrefix = false) => {
   return games.filter(
     (game) => !!Wine.getEffectivePrefixPath(game.winePrefixPath, game.objectId)
   );
+};
+
+// During play only inspect the active PC game's known achievement files.
+// Cache discovery, not unlock contents: changes are still checked every tick.
+const activeAchievementFiles = new Map<string,{files:AchievementFile[];expiresAt:number}>();
+let activeNestedFiles: Awaited<ReturnType<typeof findNestedAchievementFiles>> | undefined;
+let activeNestedExpiresAt=0;
+
+const watchActiveAchievements = async () => {
+  const keys = new Set(gamesPlaytime.keys());
+  for(const key of activeAchievementFiles.keys()) {
+    if(!keys.has(key))activeAchievementFiles.delete(key);
+  }
+  if(!keys.size)return;
+  const includeSteamCache=await getEnableSteamAchievements();
+  if(process.platform==="win32" && (!activeNestedFiles||Date.now()>=activeNestedExpiresAt)){
+    activeNestedFiles=await findNestedAchievementFiles();
+    activeNestedExpiresAt=Date.now()+30_000;
+  }
+  for(const key of keys){
+    if(!isTrackedGameKeyRunning(key))continue;
+    const game=await gamesSublevel.get(key);
+    if(!game||game.isDeleted||game.shop!=="steam")continue;
+    let cached=activeAchievementFiles.get(key);
+    if(!cached||Date.now()>=cached.expiresAt){
+      const files=await collectGameAchievementFiles(game,{
+        includeSteamCache,
+        nestedFilesByObjectId:process.platform==="win32"?activeNestedFiles:undefined,
+      });
+      cached={files,expiresAt:Date.now()+15_000};
+      activeAchievementFiles.set(key,cached);
+    }
+    if(isTrackedGameKeyRunning(key))await processChangedAchievementFiles(game,cached.files);
+  }
 };
 
 const watchAchievementsWindows = async () => {
@@ -302,6 +336,9 @@ export class AchievementWatcherManager {
     lastRecoveryScan.clear();
     previouslyRunningGames.clear();
     pendingExitRecovery.clear();
+    activeAchievementFiles.clear();
+    activeNestedFiles=undefined;
+    activeNestedExpiresAt=0;
     AchievementMemoryStore.clear();
     UnlockedAchievementsCache.clear();
     CombinedAchievementsRequests.clear();
@@ -515,8 +552,12 @@ export class AchievementWatcherManager {
   }
 
   public static watchAchievements() {
-    void achievementSyncWorker.trigger();
+    if (!isGameBoostBackgroundSyncPaused()) void achievementSyncWorker.trigger();
     if (!this.hasFinishedPreSearch || this.batchDepth > 0) return;
+    if (hasTrackedGamesRunning()) return watchActiveAchievements();
+    activeAchievementFiles.clear();
+    activeNestedFiles=undefined;
+    activeNestedExpiresAt=0;
 
     if (process.platform === "win32") {
       return watchAchievementsWindows();
