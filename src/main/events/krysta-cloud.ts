@@ -10,13 +10,9 @@ import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { db, gamesSublevel, levelKeys } from "@main/level";
 import { publishKrystaNotification } from "@main/services/notifications/krysta-notifications";
-import { Ludusavi } from "@main/services/ludusavi";
-import { getCloudSavePathContext, getCloudSaveGameContext } from "@main/services/cloud-save/cloud-save-game-context";
-import { discoverEmulatorSaveFiles } from "@main/services/cloud-save/emulator-save-provider";
-import { isKrystaSaveCandidate, selectLudusaviSaveFiles, profileGameFolderMatches, isProfileSaveDirectory, isProfileProgressFile, mapRelocatedSaveFiles, compareSaveFormats } from "@main/services/cloud-save/krysta-save-discovery";
-import { NativeAddon } from "@main/services/native-addon";
-import { SystemPath } from "@main/services/system-path";
-import { getRecompilationSaveRules } from "@main/services/cloud-save/recompilation-cloud-save";
+import { getCloudSaveGameContext } from "@main/services/cloud-save/cloud-save-game-context";
+import { buildLocalGameSnapshotContext } from "@main/services/cloud-save/build-local-game-snapshot";
+import { isKrystaSaveCandidate, mapRelocatedSaveFiles, compareSaveFormats } from "@main/services/cloud-save/krysta-save-discovery";
 import { waitForGameBoostBackgroundSync, isGameBoostBackgroundSyncPaused } from "@main/services/game-boost-background-sync";
 import {
   gamesPlaytime,
@@ -258,69 +254,6 @@ async function scanCustomSaveFolder(folder:string,signal?:AbortSignal) {
   return files.sort();
 }
 // Discover nested save folders only under a verified game directory.
-async function discoverProfileSaveFolders(title: string, signal?: AbortSignal): Promise<string[]> {
-  if (process.platform !== "win32") return [];
-  const home = app.getPath("home");
-  const roots = [...new Set([process.env.LOCALAPPDATA, app.getPath("appData"), path.join(home, "AppData", "LocalLow"), app.getPath("documents"), path.join(home, "Saved Games"), process.env.PUBLIC ? path.join(process.env.PUBLIC, "Documents") : undefined].filter((v): v is string => !!v))];
-  const found = new Map<string, string[]>();
-  const safeDir = async (dir: string) => comparablePath(await fs.realpath(dir).catch(() => "")) === comparablePath(dir);
-  const read = async (dir: string) => fs.readdir(dir, { withFileTypes: true }).catch(() => []);
-  const scanGame = async (gameDir: string) => {
-    const queue = [{ dir: gameDir, depth: 0, profile: false }];
-    const deadline = Date.now() + 10000;
-    for (let i = 0; i < queue.length && i < 2500 && Date.now() <= deadline; i++) {
-      signal?.throwIfAborted();
-      const { dir, depth, profile } = queue[i];
-      if (!await safeDir(dir)) continue;
-      if (isProfileSaveDirectory(path.basename(dir))) {
-        const files = await scanCustomSaveFolder(dir, signal).catch(error => {
-          signal?.throwIfAborted();
-          console.warn("[Krysta Cloud] Save folder scan failed", dir, error);
-          return [];
-        });
-        if (files.length) found.set(comparablePath(dir), files);
-        continue;
-      }
-      const inProfile = profile || /^(?:profiles?|players)$/i.test(path.basename(dir));
-      const progress: string[] = [];
-      for (const entry of await read(dir)) {
-        signal?.throwIfAborted();
-        if (entry.isSymbolicLink()) continue;
-        const child = path.join(dir, entry.name);
-        if (entry.isDirectory() && depth < 8 && queue.length < 2500 && isKrystaSaveCandidate(path.join(child, "slot.sav"), true)) {
-          queue.push({ dir: child, depth: depth + 1, profile: inProfile });
-        } else if (entry.isFile() && inProfile && isProfileProgressFile(title, child)) {
-          progress.push(child);
-        }
-      }
-      if (progress.length) found.set(comparablePath(dir), progress);
-    }
-  };
-  for (const root of roots) {
-    const deadline = Date.now() + 15000;
-    const queue = [{ dir: root, depth: 0 }];
-    for (let i = 0; i < queue.length && i < 8000 && Date.now() <= deadline; i++) {
-      signal?.throwIfAborted();
-      const { dir, depth } = queue[i];
-      if (!await safeDir(dir)) continue;
-      for (const entry of await read(dir)) {
-        signal?.throwIfAborted();
-        if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
-        const child = path.join(dir, entry.name);
-        if (profileGameFolderMatches(title, entry.name)) {
-          await scanGame(child);
-        } else if (depth < 3 && queue.length < 8000 && isKrystaSaveCandidate(path.join(child, "slot.sav"), true)) {
-          queue.push({ dir: child, depth: depth + 1 });
-        }
-      }
-    }
-  }
-  if (found.size !== 1) {
-    console.warn("[Krysta Cloud] Profile save folders", title, found.size);
-    return [];
-  }
-  return [...found.values()][0];
-}
 const savePreviews = new Map<string,{count:number;files:string[];at:number}>();
 let savePreviewController:AbortController|undefined;
 async function discover(shop: GameShop, id: string, signal?: AbortSignal) {
@@ -336,75 +269,31 @@ async function discover(shop: GameShop, id: string, signal?: AbortSignal) {
 }
 async function discoverLocalFiles(shop: GameShop, id: string, signal?: AbortSignal) {
   signal?.throwIfAborted();
-  const context = await getCloudSavePathContext(id, shop);
-  const game = context.game;
-  if (!game || game.isDeleted) return [];
-  const custom=await customSaveFolders.get(levelKeys.game(shop,id));
-  // An explicit location is authoritative; never silently fall back to another folder.
-  if(custom)return scanCustomSaveFolder(custom,signal);
-  const verify = async (paths: string[], precise: boolean) => {
-    if (paths.length > 5000) throw Error("Too many detected save files");
-    const files = new Map<string,string>();
-    for (const p of new Set(paths)) {
-      signal?.throwIfAborted();
-      if (!path.isAbsolute(p) || !isKrystaSaveCandidate(p, precise)) continue;
-      const info = await fs.lstat(p).catch(() => null);
-      if (!info?.isFile() || info.isSymbolicLink()) continue;
-      const actual = await fs.realpath(p).catch(() => null);
-      if (!actual) continue;
-      // Reject paths redirected through a symlink/junction to another location.
-      if (comparablePath(actual) !== comparablePath(p)) continue;
-      files.set(comparablePath(actual), actual);
-    }
-    return [...files.values()].sort();
-  };
-  if (context.emulatorProvider) {
-    const environment = await getCloudSaveGameContext(id,shop);
-    const { discovery } = await discoverEmulatorSaveFiles(game,environment.environmentId);
-    return verify(discovery.files.filter(file=>file.confidence==="exact").map(file=>file.absolutePath),true);
+  const context = await getCloudSaveGameContext(id, shop);
+  if (!context.game || context.game.isDeleted) return [];
+  const custom = await customSaveFolders.get(levelKeys.game(shop, id));
+  // Keep the existing explicit Krysta location authoritative for old backups.
+  if (custom) return scanCustomSaveFolder(custom, signal);
+
+  // The same native pipeline as Hydra Cloud, including resolved environments,
+  // emulator providers, custom bindings, coverage and persistent hash cache.
+  // No second manifest scanner or broad profile-directory crawl.
+  const snapshot = await buildLocalGameSnapshotContext(id, shop, context);
+  signal?.throwIfAborted();
+  const paths = new Map<string, string>();
+  for (const source of snapshot.sourceFiles) {
+    signal?.throwIfAborted();
+    const p = source.absolutePath;
+    if (!path.isAbsolute(p)) throw Error("Invalid Hydra save source");
+    const info = await fs.lstat(p);
+    if (!info.isFile() || info.isSymbolicLink())
+      throw Error("Unsafe Hydra save source");
+    const actual = await fs.realpath(p);
+    if (comparablePath(actual) !== comparablePath(p))
+      throw Error("Redirected Hydra save source");
+    paths.set(comparablePath(actual), actual);
   }
-  const native = await (async () => {
-    const { rules } = await NativeAddon.getSaveRulesForGame({
-      shop, objectId: id, title: game.title, remoteId: game.remoteId ?? undefined,
-      userDataPath: SystemPath.getPath("userData"),
-      recompilationRules: getRecompilationSaveRules(context.pathContext, game.executablePath)
-    });
-    signal?.throwIfAborted();
-    const saveRules = rules.filter(({ tags }) => tags.includes("save"));
-    const additionalRules = rules.filter(({ tags }) => !tags.includes("save") && !tags.includes("config"));
-    const exact = await NativeAddon.scanLocalSaveRuleFiles(context.pathContext, saveRules);
-    signal?.throwIfAborted();
-    const verified = await verify(exact, true);
-    if (verified.length) return verified;
-    // Some upstream manifest paths have no save tag. Use only game-specific
-    // rules and require positive save evidence for these less precise paths.
-    const additional = await NativeAddon.scanLocalSaveRuleFiles(context.pathContext, additionalRules);
-    return verify(additional, false);
-  })().catch(error=>{signal?.throwIfAborted();console.warn("[Krysta Cloud] Save rule scan unavailable",error);return [];});
-  if (native.length) return native;
-  // Only fall back to a manifest result matching the actual game ID or exact
-  // title. Never assume that an unrelated single returned entry belongs to it.
-  const resolvedTitle = await Ludusavi.findTitle(shop, game.title, id, signal).catch(error => {
-    signal?.throwIfAborted();
-    console.warn("[Krysta Cloud] Title resolution failed", error);
-    return null;
-  });
-  for (const identity of new Set([id, game.title, resolvedTitle].filter((v): v is string => !!v))) {
-    signal?.throwIfAborted();
-    const data = await Ludusavi.getBackupPreview(shop,identity,context.pathContext.winePrefixPath,signal)
-      .catch(error=>{signal?.throwIfAborted();console.warn("[Krysta Cloud] Ludusavi preview failed", identity, error);return null;});
-    const files = await verify(selectLudusaviSaveFiles(data,[identity]),true);
-    if (files.length) return files;
-  }
-  // Only crawl profile directories after the targeted native and Ludusavi
-  // manifest paths have failed. A false-positive profile result must not
-  // prevent an exact manifest lookup.
-  const profileFiles = await discoverProfileSaveFolders(game.title, signal).catch(error => {
-    signal?.throwIfAborted();
-    console.warn("[Krysta Cloud] Profile scan failed", error);
-    return [];
-  });
-  return verify(profileFiles, true);
+  return [...paths.values()].sort();
 }
 // A green status means a confirmed save backup/comparison in this session,
  // not merely a connected account or an offline local snapshot.
@@ -670,7 +559,7 @@ async function backupGame(
     if (signal?.aborted || (automatic && hasTrackedGamesRunning())) throw Error("KRYSTA_CLOUD_PAUSED");
     if (!files.length) {
       throw Error(
-        "KRYSTA_NO_SAVE_FILES: Hydra i Ludusavi nie wykryły plików zapisów / No save files detected"
+        "KRYSTA_NO_SAVE_FILES: Hydra Cloud nie wykryła plików zapisów / No save files detected"
       );
     }
     if (files.length > 5000) throw Error("Too many save files");
