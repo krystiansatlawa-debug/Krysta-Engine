@@ -71,7 +71,9 @@ export const startMainLoop = async () => {
   );
   wrapInLoop(
     () => AchievementWatcherManager.watchAchievements(),
-    INTERVALS.achievementWatcher,
+    // Keep rapid checks for running games when background sync is allowed.
+    // On the desktop there is no need to scan every game every two seconds.
+    () => gamesPlaytime.size > 0 ? INTERVALS.achievementWatcher : 30_000,
     true
   );
   wrapInLoop(
