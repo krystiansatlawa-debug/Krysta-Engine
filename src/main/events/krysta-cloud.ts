@@ -687,7 +687,8 @@ async function backupGame(
   automatic = false,
   expected?: Config,
   beforeUpdate = false,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  detectedFiles?: readonly string[]
 ) {
   const { key, game, base, root, provider, identity, remoteKey } =
     await gameContext(shop, id, beforeUpdate);
@@ -711,7 +712,7 @@ async function backupGame(
       }
     }
     if (automatic && hasTrackedGamesRunning()) throw Error("KRYSTA_CLOUD_PAUSED");
-    const files = await discover(shop, id, signal);
+    const files = detectedFiles ? [...detectedFiles] : await discover(shop, id, signal);
     if (signal?.aborted || (automatic && hasTrackedGamesRunning())) throw Error("KRYSTA_CLOUD_PAUSED");
     if (!files.length) {
       throw Error(
@@ -1876,13 +1877,17 @@ export async function syncKrystaCloudBeforeLaunch(
       await gameContext(shop, id);
     if (!provider || !identity) return true;
     if (isTrackedGameKeyRunning(key)) return false;
+    let firstBackupFiles:string[]|undefined;
     const latest = await locked(remoteKey, async () => {
       const histories = await relatedSaveContexts(shop, id);
       const versions = (await Promise.all(histories.map(async ctx => (await listRemoteCloudSnapshots(provider, identity, ctx.remoteKey)).map(remote => ({remote, remoteKey:ctx.remoteKey}))))).flat().sort((a,b)=>Date.parse(b.remote.createdAt)-Date.parse(a.remote.createdAt));
       const latestVersion = versions[0];
       const remote = latestVersion?.remote;
       const current = await discover(shop, id);
-      if (!remote) return null;
+      if (!remote) {
+        if(c.autoBackup&&current.length&&net.isOnline()&&!hasTrackedGamesRunning())firstBackupFiles=current;
+        return null;
+      }
       await safeDirectory(root, base);
       const dir = path.join(base, remote.id);
       if (!(await fs.lstat(dir).catch(() => null))) {
@@ -1928,7 +1933,17 @@ export async function syncKrystaCloudBeforeLaunch(
       else confirmedSaveSync.delete(key);
       return same ? null : { remote, canRestore, remoteKey:latestVersion!.remoteKey, title: game.title };
     });
-    if (!latest) return true;
+    if (!latest) {
+      if(firstBackupFiles?.length){
+        // Existing staged uploads retain their normal retry path; never fork them.
+        let pending=false;
+        for await(const item of pendingCloudSaves.values()){
+          if(item.shop===shop&&item.id===id&&item.identity===identity&&item.provider===provider){pending=true;break;}
+        }
+        if(!pending)await backupGame(shop,id,true,c,false,undefined,firstBackupFiles);
+      }
+      return true;
+    }
     // Automatically prefer a verified newer cloud version only when the local
     // destinations are exact, no newer local files exist, and no upload is pending.
     // restoreGame keeps a verified pre-restore safety copy and rolls back failures.
