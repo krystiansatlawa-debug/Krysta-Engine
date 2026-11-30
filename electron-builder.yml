@@ -26,6 +26,8 @@ extraResources:
   - from: "src/big-picture/src/assets/audio/Favorite Sound.wav"
     to: chat-message.wav
 files:
+  - "!third_party/efxlve-save-helper/**"
+  - "!efxlve-save-helper/**"
   - "!.cache/**"
   - "!resources/presentmon/**"
   - "!legendary/**"
@@ -51,6 +53,8 @@ win:
   icon: build/pobrane.ico
   executableName: Krysta
   extraResources:
+    - from: efxlve-save-helper
+      to: efxlve-save-helper
     - from: krysta-translate
       to: krysta-translate
     - from: legendary/win32/${arch}
