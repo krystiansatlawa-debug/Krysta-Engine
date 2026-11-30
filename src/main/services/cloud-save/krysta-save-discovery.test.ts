@@ -85,3 +85,12 @@ test("profile discovery recognizes progress without accepting graphics settings"
   assert.equal(isProfileProgressFile("Call of Duty: World at War", "C:/AppData/Local/Activision/CoDWaW/players/profiles/player/savegame.svg"), true);
   assert.equal(isProfileProgressFile("Red Dead Redemption 2", "C:/Documents/Rockstar Games/Red Dead Redemption 2/Profiles/ABC/settings.json"), false);
 });
+
+test("recognizes portable game save names without treating arbitrary data as progress", () => {
+  for (const name of ["autosave.dat","quicksave.bin","ManualSave_2.json","slot 1.dat"]) {
+    assert.equal(isKrystaSaveCandidate("/game/"+name,false),true,name);
+  }
+  for(const name of ["Game Saves","GameSaveData","SaveGame"])assert.equal(isProfileSaveDirectory(name),true,name);
+  assert.equal(isKrystaSaveCandidate("/game/data.bin",false),false);
+  assert.equal(isKrystaSaveCandidate("/game/saves/.steam-cloud-state.json",true),false);
+});
