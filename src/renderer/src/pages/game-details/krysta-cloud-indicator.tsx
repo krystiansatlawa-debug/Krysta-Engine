@@ -24,7 +24,8 @@ function KrystaCloudPopup({shop,objectId,status,onClose,onAdvanced}:{shop:string
   type SavePreview = {count:number;files:string[]};
   const [folder,setFolder]=useState<{folder:string|null;preview?:SavePreview|null}|null>(null);
   const [scanning,setScanning]=useState(false);
-  const [scanError,setScanError]=useState(false);
+  const [scanError,setScanError]=useState("");
+  const [scanRevision,setScanRevision]=useState(0);
   const [selection,setSelection]=useState<Awaited<ReturnType<typeof window.electron.krystaCloudSelection>>|null>(null);
   const [busy,setBusy]=useState(false);
   const [toggleBusy,setToggleBusy]=useState(false);
@@ -37,7 +38,7 @@ function KrystaCloudPopup({shop,objectId,status,onClose,onAdvanced}:{shop:string
   const [comparison,setComparison]=useState<Awaited<ReturnType<typeof window.electron.krystaCloudCompare>>|null>(null);
   useEffect(()=>{
     let active=true;
-    let running=false, nextScan=0;
+    let running=false, nextScan=0, forceScan=scanRevision>0;
     void Promise.allSettled([window.electron.krystaCloudConfig(),window.electron.krystaCloudSelection(shop,objectId)]).then(([c,sel])=>{
       if(!active)return;
       if(c.status==="fulfilled")setCfg(c.value);
@@ -50,21 +51,21 @@ function KrystaCloudPopup({shop,objectId,status,onClose,onAdvanced}:{shop:string
         const value=await window.electron.krystaSaveFolderStatus(shop,objectId) as {folder:string|null;preview?:SavePreview|null};
         if(!active)return;
         setFolder(value);
-        if(value.preview){setScanError(false);return;}
+        if(value.preview && !forceScan){setScanError("");return;}
         if(Date.now()<nextScan)return;
         nextScan=Date.now()+60_000;
         setScanning(true);
         const result=await window.electron.krystaSaveFolderScan(shop,objectId);
-        if(active){setFolder({folder:result.folder,preview:result});setScanError(false);}
+        if(active){forceScan=false;setFolder({folder:result.folder,preview:result});setScanError("");}
       }catch(e){
         if(/KRYSTA_CLOUD_BUSY|already running|close the game/i.test(String(e)))nextScan=Date.now()+5000;
-        else if(active)setScanError(true);
+        else if(active)setScanError(String(e).replace(/^Error: Error invoking remote method '[^']+': Error: /,""));
       }finally{running=false;if(active)setScanning(false);}
     };
     void refresh();
     const timer=setInterval(()=>void refresh(),5000);
     return()=>{active=false;clearInterval(timer);};
-  },[shop,objectId]);
+  },[shop,objectId,scanRevision]);
   useEffect(()=>{
     let active=true;
     void window.electron.krystaCloudList(shop,objectId).then(value=>{
@@ -176,7 +177,7 @@ function KrystaCloudPopup({shop,objectId,status,onClose,onAdvanced}:{shop:string
             </div>
           </div>)}
         </div>:<div className={`cloud-save-v2__browser-state ${scanError?"cloud-save-v2__browser-state--error":""}`}>
-          {scanError?(pl?"Nie udało się sprawdzić zapisów.":"Unable to scan saves."):saveCount===0?(pl?"Nie znaleziono zapisów.":"No saves found."):(pl?"Wyszukiwanie zapisów…":"Finding saves…")}
+          {scanError?<div style={{display:"grid",gap:12,maxWidth:"100%",overflowWrap:"anywhere"}}><span>{pl?"Nie udało się sprawdzić zapisów.":"Unable to scan saves."}</span><small style={{userSelect:"text"}}>{scanError}</small><Button theme="outline" disabled={scanning} onClick={()=>{setScanError("");setScanRevision(v=>v+1);}}>{pl?"Ponów wykrywanie":"Retry scan"}</Button></div>:saveCount===0?(pl?"Nie znaleziono zapisów.":"No saves found."):(pl?"Wyszukiwanie zapisów…":"Finding saves…")}
         </div>}
         {saveCount!==undefined&&saveCount>files.length&&<small>{pl?"Wyświetlono pierwsze 100 plików.":"Showing the first 100 files."}</small>}
       </div>
