@@ -25,7 +25,8 @@ type GalleryRow = {
   achievementNames: string[];
 };
 /** Read-only gallery index. Only media owned by the currently authenticated user is exposed. */
-ipcMain.handle("krysta:souvenir-gallery", async (): Promise<GalleryRow[]> => {
+ipcMain.handle("krysta:souvenir-gallery", async (_event, gameKey?: string): Promise<GalleryRow[]> => {
+  if (gameKey !== undefined && (typeof gameKey !== "string" || !gameKey || gameKey.length > 300)) return [];
   const context = HydraApi.getAuthContext();
   const ownerId = context?.userId ?? null;
   const [assets, pending, privateCaptures] = await Promise.all([
@@ -58,6 +59,7 @@ ipcMain.handle("krysta:souvenir-gallery", async (): Promise<GalleryRow[]> => {
   const gameNames = new Map<string, Promise<string>>();
   const rows: GalleryRow[] = [];
   for (const entry of entries) {
+    if (gameKey !== undefined && entry.gameKey !== gameKey) continue;
     if (!path.isAbsolute(entry.path) || !/[.](?:jpe?g|png|webp)$/i.test(entry.path))
       continue;
     const key =
