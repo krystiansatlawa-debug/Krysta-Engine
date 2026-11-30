@@ -1,12 +1,24 @@
 import { app, utilityProcess } from "electron";
 import path from "node:path";
-import type { CloudSavePathContext, GetSaveRulesForGameInput } from "@types";
+import type { CloudSavePathContext, CloudSaveRule, GetSaveRulesForGameInput } from "@types";
 import { logger } from "./logger";
 
 type Request = { input: GetSaveRulesForGameInput; context: CloudSavePathContext };
-type Reply = { ok: true; files: string[]; elapsedMs: number; rssMiB: number; peakRssKiB: number } |
+type Reply = { ok: true; files: string[]; rules?: CloudSaveRule[]; elapsedMs: number; rssMiB: number; peakRssKiB: number } |
   { ok: false; error: string; elapsedMs: number; rssMiB: number; peakRssKiB: number };
 
+// Cache rule definitions, never file listings or the full native manifest.
+const ruleCache=new Map<string,{rules:CloudSaveRule[];expires:number}>();
+const RULE_CACHE_LIMIT=128;
+function cacheRules(key:string,rules:CloudSaveRule[]){
+  if(rules.length>256||JSON.stringify(rules).length>128*1024)return;
+  ruleCache.delete(key);
+  if(ruleCache.size>=RULE_CACHE_LIMIT){
+    const oldest=ruleCache.keys().next().value;
+    if(oldest!==undefined)ruleCache.delete(oldest);
+  }
+  ruleCache.set(key,{rules,expires:Date.now()+(rules.length?30*60_000:60_000)});
+}
 let tail: Promise<unknown> = Promise.resolve();
 let queued = 0;
 let closing = false;
@@ -16,6 +28,9 @@ app.once("before-quit",()=>{closing=true;stopCurrent?.();});
 function run(request: Request, signal?: AbortSignal): Promise<string[]> {
   signal?.throwIfAborted();
   if (closing) return Promise.reject(Error("KRYSTA_SAVE_WORKER_SHUTDOWN"));
+  const cacheKey=JSON.stringify(request.input);
+  const cached=ruleCache.get(cacheKey);
+  const cachedRules=cached&&cached.expires>Date.now()?cached.rules:undefined;
   return new Promise((resolve,reject)=>{
     const base=app.isPackaged?process.resourcesPath:app.getAppPath();
     const workerPath=app.isPackaged?path.join(base,"krysta-save-scan-worker.cjs"):path.join(base,"resources","krysta-save-scan-worker.cjs");
@@ -31,7 +46,10 @@ function run(request: Request, signal?: AbortSignal): Promise<string[]> {
       signal?.removeEventListener("abort",abort);
       stopCurrent=undefined;
       if(failure)reject(failure);
-      else if(reply?.ok)resolve(reply.files);
+      else if(reply?.ok){
+        if(reply.rules)cacheRules(cacheKey,reply.rules);
+        resolve(reply.files);
+      }
       else reject(Error(reply?.error??"KRYSTA_SAVE_WORKER_EXIT"));
     };
     const stop=(error?:unknown)=>{
@@ -47,7 +65,7 @@ function run(request: Request, signal?: AbortSignal): Promise<string[]> {
     child.once("exit",()=>finish());
     child.once("spawn",()=>{
       if(signal?.aborted||closing){abort();return;}
-      try {child.postMessage(request);} catch(error){stop(error);}
+      try {child.postMessage({...request,cachedRules});} catch(error){stop(error);}
     });
     child.on("message",(value:Reply)=>{
       if(done||failure||reply)return;
