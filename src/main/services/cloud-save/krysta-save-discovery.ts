@@ -1,5 +1,14 @@
 import type { LudusaviBackup } from "@types";
 
+/** Rust canonicalize on Windows returns \\?\C:\... (or //?/C:/...).
+ * Normalize only ordinary drive/UNC namespaces, not device paths. */
+export function stripWindowsSavePathPrefix(value:string):string {
+  const slash=value.replace(/\\/g,"/");
+  if(/^\/\/\?\/[a-z]:\//i.test(slash))return slash.slice(4);
+  if(/^\/\/\?\/UNC\//i.test(slash))return "//"+slash.slice(8);
+  return slash;
+}
+
 const normalizeTitle = (value: string) =>
   value.normalize("NFKC").trim().toLocaleLowerCase("en-US");
 
@@ -90,7 +99,7 @@ export function selectAlternateGameSaveFiles(data: LudusaviBackup | null, steamI
  */
 export function mapRelocatedSaveFiles(originals: readonly string[], locals: readonly string[], windows: boolean): Map<string,string> | null {
   const normalize = (value: string) => {
-    const slash = value.replace(/\\/g, "/");
+    const slash = windows ? stripWindowsSavePathPrefix(value) : value.replace(/\\/g, "/");
     return windows ? slash.toLowerCase() : slash;
   };
   const basename = (value: string) => normalize(value).split("/").pop() ?? "";
