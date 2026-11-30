@@ -427,7 +427,8 @@ for (const shop of ["steam", "epic"] as const) {
       assert.equal(f.state.game.unsyncedDeltaPlayTimeInMilliseconds, 60_000);
       assert.equal(f.state.acceptedPlayTimeInSeconds, 0);
       assert.equal(running.gamesPlaytime.has(gameKey), false);
-      assert.deepEqual(f.state.storyScans, [gameKey]);
+      // Story progress was retired; closing a game must not schedule its scan.
+      assert.deepEqual(f.state.storyScans, []);
 
       f.state.putFail = false;
       await watcher.onOpenGame({ ...f.state.game }, "game.exe");
