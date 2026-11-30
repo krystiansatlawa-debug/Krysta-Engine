@@ -1211,11 +1211,6 @@ async function alreadyBackedUpMedia(identity:string,key:string,category:string,f
     !/^[a-f0-9]{64}$/.test(receipt.hash))return false;
   return (await achievementBackupState.get(prefix+receipt.hash).catch(()=>undefined))===receipt.hash;
 }
-async function hashMediaFile(file:string,signal:AbortSignal){
-  const hash=createHash("sha256");
-  for await(const chunk of createReadStream(file,{signal,highWaterMark:1024*1024})){signal.throwIfAborted();hash.update(chunk);}
-  return hash.digest("hex");
-}
 let mediaBusy = false;
 async function backupMediaToGoogle(c: Config, signal: AbortSignal) {
   if (mediaBusy || c.provider !== "google" || !c.autoBackup) return;
@@ -1233,7 +1228,7 @@ async function backupMediaToGoogle(c: Config, signal: AbortSignal) {
       const prefix="media-v2:"+identity+":"+game.key+":"+category+":";
       signal.throwIfAborted();
       if(await alreadyBackedUpMedia(identity,game.key,category,file,before,prefix))return;
-      const hash = await hashMediaFile(file,signal);
+      const hash = await fileHash(file,signal,1024*1024);
       const key = prefix + hash;
       if (!await achievementBackupState.get(key).catch(() => undefined)) {
         await uploadGoogleMedia(identity, name, file, hash, signal,game,category);
@@ -1292,7 +1287,7 @@ async function backupSouvenirsToGoogle(c: Config, signal: AbortSignal) {
     const remoteKey = digest(game.shop + ":" + game.objectId);
     const prefix="souvenir-v1:"+identity+":"+remoteKey+":";
     if(await alreadyBackedUpMedia(identity,remoteKey,"Osiągnięcia",asset.screenshotPath,st,prefix))continue;
-    const hash = await hashMediaFile(asset.screenshotPath,signal);
+    const hash = await fileHash(asset.screenshotPath,signal,1024*1024);
     const stateKey = prefix + hash;
     if (await achievementBackupState.get(stateKey).catch(() => undefined) === hash) {
       await recordMediaReceipt(identity,remoteKey,"Osiągnięcia",asset.screenshotPath,hash,st);continue;
@@ -1663,10 +1658,10 @@ type Comparison = {
   localFiles: number;
   cloudFiles: number;
 };
-async function fileHash(file: string, signal?:AbortSignal) {
+async function fileHash(file: string, signal?:AbortSignal, highWaterMark=64*1024) {
   signal?.throwIfAborted();
   const h = createHash("sha256");
-  for await (const chunk of createReadStream(file,{signal})) { signal?.throwIfAborted(); h.update(chunk); }
+  for await (const chunk of createReadStream(file,{signal,highWaterMark})) { signal?.throwIfAborted(); h.update(chunk); }
   return h.digest("hex");
 }
 const comparablePath = (p: string) =>
