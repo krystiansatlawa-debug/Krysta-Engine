@@ -6,7 +6,6 @@ import { Button } from "@renderer/components";
 import { CloudSaveStatusIcon } from "./cloud-save-v2/cloud-save-status-icon";
 import "./krysta-game-cloud.scss";
 
-type Entry = { id: string; createdAt: string; files: number; kind?: string; deviceId?: string; location?: "local" | "cloud" | "both" };
 function cloudDiagnostic(error:string):string {
   const rules: [RegExp,string][] = [
     [/KRYSTA_INTEGRITY|incomplete cloud save|backup file missing/i,"Kopia jest niekompletna lub uszkodzona. Wybierz wcześniejszą wersję w historii."],
@@ -39,10 +38,9 @@ export function KrystaGameCloud({
     null
   );
   const [cloudStatus,setCloudStatus]=useState<Awaited<ReturnType<typeof window.electron.krystaCloudIndicator>>|null>(null);
-  const [historyExpanded,setHistoryExpanded]=useState(false);
   useEffect(()=>{
     let active=true,running=false;
-    setCloudStatus(null);setHistoryExpanded(false);
+    setCloudStatus(null);
     const refresh=async()=>{
       if(!active||running||document.hidden||!document.hasFocus())return;
       running=true;
@@ -78,7 +76,7 @@ export function KrystaGameCloud({
   const [savePreview,setSavePreview]=useState<{folder:string|null;count:number;files:string[]}|null>(null);
   const manualSaveFolderAction = useRef(false);
   useEffect(()=>{
-    let active=true, running=false, nextScan=0;
+    let active=true, running=false;
     setSaveFolder(null);setSavePreview(null);setSaveFolderError("");
     const refresh=async()=>{
       if(!active||running||manualSaveFolderAction.current||document.hidden||!document.hasFocus())return;
@@ -91,18 +89,6 @@ export function KrystaGameCloud({
           const preview=value.preview;
           setSavePreview(previous=>previous?.folder===value.folder&&previous.count===preview.count&&previous.files.length===preview.files.length&&previous.files.every((file,i)=>file===preview.files[i])?previous:{folder:value.folder,count:preview.count,files:preview.files});
           setSaveFolderError("");
-        }
-        // Background backups populate the same cache. Only perform a local
-        // preview if there is no recent result; never scan during gameplay.
-        if((!value.preview||Date.now()-value.preview.at>5*60_000)&&Date.now()>=nextScan){
-          nextScan=Date.now()+5*60_000;
-          setSaveFolderBusy(true);
-          try {
-            const result=await window.electron.krystaSaveFolderScan(shop,objectId);
-            if(active){setSaveFolder({folder:result.folder});setSavePreview(result);setSaveFolderError("");}
-          } catch(error) {
-            if(active&&!/KRYSTA_CLOUD_BUSY|close the game|already running/i.test(String(error)))setSaveFolderError(String(error));
-          } finally {if(active)setSaveFolderBusy(false);}
         }
       } catch(error){if(active)setSaveFolderError(String(error));}
       finally{running=false;}
@@ -127,15 +113,8 @@ export function KrystaGameCloud({
     }catch(error){setSaveFolderError(String(error));}
     finally{manualSaveFolderAction.current=false;setSaveFolderBusy(false);}
   };
-  const [entries, setEntries] = useState<Entry[]>([]);
   const [busy, setBusy] = useState(false);
   const [phase,setPhase] = useState<"compare"|"backup"|"restore"|"reload"|null>(null);
-  const [operations,setOperations] = useState<{at:string;kind:string;result:string}[]>([]);
-  const recordOperation = (kind:string,result:string) => {
-    setOperations(previous=>[{at:new Date().toISOString(),kind,result},...previous].slice(0,30));
-  };
-  useEffect(()=>{setOperations([]);},[shop,objectId]);
-
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [comparison, setComparison] = useState<Awaited<
@@ -148,9 +127,9 @@ export function KrystaGameCloud({
     try {
       const result = await window.electron.krystaCloudCompare(shop, objectId);
       setComparison(result);
-      recordOperation("compare",result.state);
+
     } catch (e) {
-      recordOperation("error","error");
+
       setError(String(e));
     } finally {
       setBusy(false); setPhase(null);
@@ -158,8 +137,6 @@ export function KrystaGameCloud({
   };
   const reload = async () => {
     const c = await window.electron.krystaCloudConfig();
-    if (c.provider !== "hydra" && (c.provider !== "local" || c.folder))
-      setEntries(await window.electron.krystaCloudList(shop, objectId));
     setCfg(c);
   };
   useEffect(() => {
@@ -167,13 +144,8 @@ export function KrystaGameCloud({
     void (async () => {
       try {
         const c = await window.electron.krystaCloudConfig();
-        const list =
-          c.provider !== "hydra" && (c.provider !== "local" || c.folder)
-            ? await window.electron.krystaCloudList(shop, objectId)
-            : [];
         if (active) {
           setCfg(c);
-          setEntries(list);
         }
       } catch (e) {
         if (active) setError(String(e));
@@ -190,18 +162,18 @@ export function KrystaGameCloud({
     setNotice("");
     try {
       if (await window.electron.krystaCloudBackup(shop, objectId)) {
-        recordOperation("backup","created");
+
         setPhase("reload");
         await reload();
         setComparison(null);
         setNotice(
           pl
-            ? "Kopia utworzona. Sprawdź historię, aby potwierdzić dostępność w chmurze."
-            : "Backup created. Check history to confirm cloud availability."
+            ? "Kopia utworzona. Status chmury potwierdzi przesłanie."
+            : "Backup created. The cloud status confirms upload."
         );
       }
     } catch (e) {
-      recordOperation("error","error");
+
       setError(String(e));
     } finally {
       setBusy(false); setPhase(null);
@@ -217,7 +189,7 @@ export function KrystaGameCloud({
     try {
       const result = await window.electron.krystaCloudCompare(shop,objectId);
       setComparison(result);
-      recordOperation("sync",result.state);
+
       if (result.state === "same") {
         setNotice(pl ? "Zapisy są już zsynchronizowane." : "Saves are already synchronized.");
         return;
@@ -229,13 +201,13 @@ export function KrystaGameCloud({
       }
       setPhase("backup");
       if (await window.electron.krystaCloudBackup(shop,objectId)) {
-        recordOperation("backup","created");
+
         setPhase("reload");
         await reload();
         setComparison(null);
-        setNotice(pl ? "Kopia utworzona. Sprawdź historię, aby potwierdzić dostępność w chmurze." : "Backup created. Check history to confirm cloud availability.");
+        setNotice(pl ? "Kopia utworzona. Status chmury potwierdzi przesłanie." : "Backup created. The cloud status confirms upload.");
       }
-    } catch(e) { recordOperation("sync","error"); setError(String(e)); }
+    } catch(e) { setError(String(e)); }
     finally { setBusy(false); setPhase(null); }
   };
   const restore = async (version: string) => {
@@ -245,7 +217,7 @@ export function KrystaGameCloud({
     setNotice("");
     try {
       if (await window.electron.krystaCloudRestore(shop, objectId, version)) {
-        recordOperation("restore","restored");
+
         setPhase("reload");
         await reload();
         setNotice(
@@ -255,7 +227,7 @@ export function KrystaGameCloud({
         );
       }
     } catch (e) {
-      recordOperation("error","error");
+
       setError(String(e));
     } finally {
       setBusy(false); setPhase(null);
@@ -263,14 +235,12 @@ export function KrystaGameCloud({
   };
   const providerName=cfg?.provider==="google"?"Google Drive":cfg?.provider==="synology"?"Synology Drive":cfg?.provider==="local"?(pl?"Folder lokalny":"Local folder"):"Hydra Cloud";
   const statusText=cloudStatus?.state==="synced"?(pl?"Zsynchronizowano":"Synced"):cloudStatus?.state==="error"?(pl?"Błąd synchronizacji":"Sync error"):cloudStatus?.state==="syncing"?(pl?"Synchronizowanie…":"Syncing…"):cloudStatus?.state==="waiting"?(pl?"Oczekuje na synchronizację":"Waiting for sync"):cloudStatus?.state==="disabled"?(pl?"Synchronizacja wyłączona":"Sync disabled"):cloudStatus?.state==="unavailable"?(pl?"Chmura niedostępna":"Cloud unavailable"):cloudStatus?.state==="native"?(pl?"Kopie lokalne":"Local backups"):(pl?"Sprawdzanie stanu…":"Checking status…");
-  const orderedEntries=[...entries].sort((a,b)=>Date.parse(b.createdAt)-Date.parse(a.createdAt));
   const controlsDisabled=busy||saveFolderBusy||cloudStatus?.state==="syncing";
   return (
     <section className="krysta-game-extra krysta-cloud-panel">
-      <h2>Krysta Cloud</h2>
       {busy && phase && (
         <div role="status" aria-live="polite" className="krysta-cloud-panel__message">
-          <span>{pl ? ({compare:"Sprawdzanie zapisów…",backup:"Tworzenie kopii i synchronizacja…",restore:"Przywracanie zapisów…",reload:"Odświeżanie historii…"})[phase] : ({compare:"Checking saves…",backup:"Creating backup and syncing…",restore:"Restoring saves…",reload:"Refreshing history…"})[phase]}</span>
+          <span>{pl ? ({compare:"Sprawdzanie zapisów…",backup:"Tworzenie kopii i synchronizacja…",restore:"Przywracanie zapisów…",reload:"Odświeżanie statusu…"})[phase] : ({compare:"Checking saves…",backup:"Creating backup and syncing…",restore:"Restoring saves…",reload:"Refreshing status…"})[phase]}</span>
           <progress aria-label={pl ? "Operacja chmury w toku" : "Cloud operation in progress"} style={{width:"100%"}} />
           <small>{pl ? "Poczekaj na zakończenie operacji." : "Wait for the operation to finish."}</small>
         </div>
@@ -308,7 +278,7 @@ export function KrystaGameCloud({
             <div className="krysta-cloud-panel__metrics">
               <div><small>{pl?"Automatyczna synchronizacja":"Automatic sync"}</small><strong>{cfg.autoBackup&&(selection?.effective.backupSaves!==false)?(pl?"Włączona":"On"):(pl?"Wyłączona":"Off")}</strong></div>
               <div><small>{pl?"Wykrywanie zapisów":"Save detection"}</small><strong>{saveFolder?(saveFolder.folder?(pl?"Ręczne":"Custom"):(pl?"Automatyczne":"Automatic")):"—"}</strong></div>
-              <div><small>{pl?"Kopie zapisów":"Save backups"}</small><strong>{entries.length}</strong></div>
+              <div><small>{pl?"Wykryte pliki":"Detected files"}</small><strong>{savePreview?.count??"—"}</strong></div>
             </div>
             <div className="krysta-cloud-panel__actions">
               <Button theme="primary" disabled={controlsDisabled} onClick={()=>void synchronize()}>{pl?"Synchronizuj teraz":"Sync now"}</Button>
@@ -423,45 +393,6 @@ export function KrystaGameCloud({
               </div>
             </details>
           )}
-          <div className="krysta-cloud-panel__history"><h3>{pl?"Historia kopii":"Backup history"} <small>({entries.length})</small></h3>
-          {!entries.length ? (
-            <p>{pl ? "Brak kopii." : "No backups."}</p>
-          ) : (
-            (historyExpanded?orderedEntries:orderedEntries.slice(0,3)).map((e) => (
-              <div
-                key={e.id}
-                className="krysta-cloud-panel__history-row"
-              >
-                <div><strong>{new Date(e.createdAt).toLocaleString(i18n.language)}</strong> ·{" "}
-                {e.files} {pl ? "plików" : "files"}{" "}
-                <p>
-                  {e.kind === "automatic" ? (pl ? "Automatyczna" : "Automatic") :
-                    e.kind === "manual" ? (pl ? "Ręczna" : "Manual") :
-                    e.kind === "pre-update" ? (pl ? "Przed aktualizacją" : "Before update") :
-                    e.kind === "before-restore" ? (pl ? "Przed przywróceniem" : "Before restore") :
-                    (pl ? "Starsza kopia" : "Legacy backup")}
-                  {" · "}
-                  {e.location === "both" ? (pl ? "Lokalnie i w chmurze" : "Local and cloud") :
-                    e.location === "cloud" ? (pl ? "Chmura" : "Cloud") :
-                    e.location === "local" ? (pl ? "Lokalnie" : "Local") : (pl ? "Nieznane źródło" : "Unknown source")}
-                  {e.deviceId && (" · " + (pl ? "Urządzenie " : "Device ") + e.deviceId.slice(0,8))}
-                </p></div>
-                <Button
-                  theme="outline"
-                  disabled={controlsDisabled} size="small"
-                  onClick={() => void restore(e.id)}
-                >
-                  {pl ? "Przywróć" : "Restore"}
-                </Button>
-              </div>
-            ))
-          )}
-<div className="krysta-cloud-panel__actions">{entries.length>3&&<Button theme="outline" size="small" onClick={()=>setHistoryExpanded(v=>!v)}>{historyExpanded?(pl?"Pokaż mniej":"Show less"):(pl?"Pokaż wszystkie kopie":"Show all backups")}</Button>}</div></div>
-          <details className="krysta-cloud-panel__section"><summary>{pl?"Operacje w tej sesji":"Session activity"} · {operations.length}</summary><div className="krysta-cloud-panel__section-content">
-          {operations.length === 0 ? <p>{pl ? "Brak operacji." : "No operations."}</p> : operations.map((op,index)=>(
-            <p key={op.at+index}>{new Date(op.at).toLocaleString(i18n.language)} · {pl ? ({compare:"Porównanie",sync:"Synchronizacja",backup:"Kopia",restore:"Przywracanie",error:"Operacja"} as Record<string,string>)[op.kind] : op.kind} · {pl ? ({same:"Zgodne",different:"Konflikt",unavailable:"Niedostępne","no-backup":"Brak kopii",created:"Utworzona (sprawdź lokalizację w historii)",restored:"Przywrócono",error:"Błąd"} as Record<string,string>)[op.result] : op.result}</p>
-          ))}
-</div></details>
         </>
       )}
     </section>
