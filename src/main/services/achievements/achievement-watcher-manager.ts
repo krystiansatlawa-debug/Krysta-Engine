@@ -119,14 +119,14 @@ const watchActiveAchievements = async () => {
   }
   if(!keys.size)return;
   const includeSteamCache=await getEnableSteamAchievements();
-  if(process.platform==="win32" && (!activeNestedFiles||Date.now()>=activeNestedExpiresAt)){
-    activeNestedFiles=await findNestedAchievementFiles();
-    activeNestedExpiresAt=Date.now()+30_000;
-  }
   for(const key of keys){
     if(!isTrackedGameKeyRunning(key))continue;
     const game=await gamesSublevel.get(key);
     if(!game||game.isDeleted||game.shop!=="steam")continue;
+    if(process.platform==="win32" && (!activeNestedFiles||Date.now()>=activeNestedExpiresAt)){
+      activeNestedFiles=await findNestedAchievementFiles();
+      activeNestedExpiresAt=Date.now()+30_000;
+    }
     let cached=activeAchievementFiles.get(key);
     if(!cached||Date.now()>=cached.expiresAt){
       const files=await collectGameAchievementFiles(game,{
@@ -151,7 +151,7 @@ const watchAchievementsWindows = async () => {
   const includeSteamCache = await getEnableSteamAchievements();
 
   for (const game of [...games].sort((a, b) => Number(isTrackedGameKeyRunning(levelKeys.game(b.shop, b.objectId))) - Number(isTrackedGameKeyRunning(levelKeys.game(a.shop, a.objectId))))) {
-    if (isGameBoostBackgroundSyncPaused() && !isTrackedGameKeyRunning(levelKeys.game(game.shop, game.objectId))) continue;
+    if (hasTrackedGamesRunning()) return;
     const gameAchievementFiles = await collectGameAchievementFiles(game, {
       includeSteamCache,
       staticFilesByObjectId,
@@ -170,7 +170,7 @@ const watchAchievementsWithWine = async () => {
   const includeSteamCache = await getEnableSteamAchievements();
 
   for (const game of [...games].sort((a, b) => Number(isTrackedGameKeyRunning(levelKeys.game(b.shop, b.objectId))) - Number(isTrackedGameKeyRunning(levelKeys.game(a.shop, a.objectId))))) {
-    if (isGameBoostBackgroundSyncPaused() && !isTrackedGameKeyRunning(levelKeys.game(game.shop, game.objectId))) continue;
+    if (hasTrackedGamesRunning()) return;
     const gameAchievementFiles = await collectGameAchievementFiles(game, {
       includeSteamCache,
     });
@@ -346,6 +346,7 @@ export class AchievementWatcherManager {
 
   public static forgetAchievementFiles(gameKey: string, filePaths: string[]) {
     this.alreadySyncedGames.delete(gameKey);
+    activeAchievementFiles.delete(gameKey);
     lastRecoveryScan.delete(gameKey);
 
     for (const filePath of filePaths) {
