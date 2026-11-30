@@ -374,6 +374,46 @@ async function discoverEfxlveSaveFiles(shop: GameShop, id: string, title: string
   const files = await scanCustomSaveFolder(folder,signal);
   return files.filter(file=>isProfileProgressFile(title,file));
 }
+// Only inspect explicit save directories below the selected executable.
+// A game may use a portable installation that no manifest knows about.
+async function discoverInstallLocalSaveFiles(executablePath:string|undefined,signal?:AbortSignal):Promise<string[]> {
+  if(!executablePath||!path.isAbsolute(executablePath))return [];
+  const executable=await fs.lstat(executablePath).catch(()=>null);
+  if(!executable?.isFile()||executable.isSymbolicLink())return [];
+  let root=path.dirname(executablePath);
+  // Typical UE and Unity binary layouts; do not ascend arbitrary directories.
+  for(let i=0;i<3&&/^(?:win64|win32|binaries|bin|bin64|x64|x86)$/i.test(path.basename(root));i++)root=path.dirname(root);
+  if(comparablePath(root)===comparablePath(path.parse(root).root))return [];
+  await validateCustomSaveFolder(root);
+  const folders:string[]=[];
+  const files=new Set<string>();
+  const queue=[{dir:root,depth:0}];
+  let visited=0;
+  for(let i=0;i<queue.length;i++){
+    signal?.throwIfAborted();
+    const {dir,depth}=queue[i];
+    if(comparablePath(await fs.realpath(dir).catch(()=> ""))!==comparablePath(dir))continue;
+    const entries=await fs.opendir(dir).catch(()=>null);
+    if(!entries)continue;
+    for await(const entry of entries){
+      signal?.throwIfAborted();
+      if(++visited>6000)throw Error("KRYSTA_SAVE_FOLDER_TOO_BROAD");
+      if(entry.isSymbolicLink())continue;
+      const child=path.join(dir,entry.name);
+      if(entry.isDirectory()){
+        if(isProfileSaveDirectory(entry.name))folders.push(child);
+        else if(depth<2&&/^(?:saved|data|userdata|user data|profiles?|players|game|storage)$/i.test(entry.name))queue.push({dir:child,depth:depth+1});
+      }else if(entry.isFile()&&depth===0&&isProfileProgressFile("",child))files.add(child);
+    }
+  }
+  for(const folder of folders){
+    for(const file of await scanCustomSaveFolder(folder,signal)){
+      if(isProfileProgressFile("",file))files.add(file);
+      if(files.size>5000)throw Error("KRYSTA_SAVE_FOLDER_TOO_BROAD");
+    }
+  }
+  return [...files];
+}
 async function discoverLocalFiles(shop: GameShop, id: string, signal?: AbortSignal) {
   signal?.throwIfAborted();
   const context = await getCloudSavePathContext(id, shop);
@@ -460,6 +500,14 @@ async function discoverLocalFiles(shop: GameShop, id: string, signal?: AbortSign
   });
   const efxlveFiles = await verify(efxlve,false);
   if(efxlveFiles.length)return efxlveFiles;
+  const installFiles=await discoverInstallLocalSaveFiles(context.pathContext.executablePath,signal).catch(error=>{
+    signal?.throwIfAborted();
+    if(String(error).includes("KRYSTA_SAVE_FOLDER_TOO_BROAD"))throw error;
+    console.warn("[Krysta Cloud] Install-local save discovery unavailable",error);
+    return [];
+  });
+  const verifiedInstallFiles=await verify(installFiles,false);
+  if(verifiedInstallFiles.length)return verifiedInstallFiles;
   // A bounded profile search is the final fallback, not the first expensive step.
   const profileFiles=await discoverProfileSaveFolders(game.title,signal).catch(error=>{
     signal?.throwIfAborted();
