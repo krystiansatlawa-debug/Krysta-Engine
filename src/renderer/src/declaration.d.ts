@@ -339,6 +339,7 @@ declare global {
       enabled: boolean
     ) => Promise<boolean | null>;
     krystaEfxlveInstalledGames: () => Promise<{store:"ea"|"ubisoft"|"battlenet";id:string;name:string;installPath:string}[]>;
+    krystaCloudHydraOverview: (shop:string,id:string) => Promise<{overview:CloudSaveOverview;details:CloudSaveV2FileDetails;remoteUnavailable:boolean}>;
     krystaSaveFolderStatus: (shop:string,id:string) => Promise<{folder:string|null}>;
     krystaSaveFolderScan: (shop:string,id:string) => Promise<{folder:string|null;count:number;files:string[]}>;
     krystaSaveFolderChange: (shop:string,id:string,action:"choose"|"reset") => Promise<{folder:string|null}>;
