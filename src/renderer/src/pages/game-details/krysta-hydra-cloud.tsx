@@ -131,7 +131,8 @@ export function KrystaHydraCloud({shop,objectId,provider,onClose}:{shop:string;o
       errorMessageKey={error??(data?.remoteUnavailable?"cloud_save_v2_load_error":null)}
       progress={null} onSync={sync} onOpenFileBrowser={()=>setBrowser(true)}
       onSelectExecutable={()=>setBrowser(true)} onAutomaticSyncChange={toggle}
-      onResolveConflict={resolve}/>
+      onResolveConflict={resolve}
+      additionalContent={(!data&&!loading||!!error)?<div className="cloud-save-v2__browser-toolbar-actions"><Button theme="outline" disabled={disabled} onClick={()=>void refresh()}>{pl?"Sprawdź ponownie":"Check again"}</Button><Button theme="outline" onClick={()=>setBrowser(true)}>{pl?"Lokalizacje zapisów":"Save locations"}</Button></div>:undefined}/>
     <Modal visible={browser} onClose={()=>setBrowser(false)}
       title={pl?"Lokalizacje zapisów gry":"Game save locations"}
       className={`cloud-save-v2__file-browser-modal ${conflict?"cloud-save-v2__file-browser-modal--comparison":""}`}>
