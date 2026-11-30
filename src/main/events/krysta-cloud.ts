@@ -85,6 +85,7 @@ function syncSelectionChanged() {
   backgroundController?.abort();
   metadataDue=0;
   initialScanScope=undefined;
+  scheduleBackgroundSync(1000);
 }
 ipcMain.handle("krysta:cloud-selection",async(_e,shop?:GameShop,id?:string)=>{
   const c=await config();
@@ -591,8 +592,13 @@ ipcMain.handle("krysta:cloud-open-pre-update-folder", async () => {
 type PendingCloudSave = {shop:GameShop; id:string; provider:"google"|"synology"; identity:string; version:string; expectedRemote:string|null; automatic?:boolean; attempts?:number; nextAttemptAt?:number};
 const pendingCloudSaves = db.sublevel<string, PendingCloudSave>("krysta-pending-cloud-saves",{valueEncoding:"json"});
 let pendingCloudBusy = false;
+let lastPendingCloudCheck = 0;
 async function flushPendingCloudSaves() {
   if (pendingCloudBusy || !net.isOnline() || hasTrackedGamesRunning() || isGameBoostBackgroundSyncPaused()) return;
+  // Both the retry timer and automatic sync use this function. Do not
+  // enumerate the same persistent queue twice in a short interval.
+  if(Date.now()-lastPendingCloudCheck<60_000)return;
+  lastPendingCloudCheck=Date.now();
   pendingCloudBusy = true;
   try {
     for await (const [queueKey, item] of pendingCloudSaves.iterator()) {
@@ -1343,10 +1349,28 @@ let backgroundBusy = false;
 let metadataDue = 0;
 let metadataFailures = 0;
 let enqueueChain = Promise.resolve();
+let automaticCloudTimer: ReturnType<typeof setTimeout> | undefined;
+let automaticCloudWakeAt = 0;
+const CLOUD_IDLE_INTERVAL = 60_000;
+const CLOUD_QUEUE_INTERVAL = 15_000;
 const retryDelay = (attempts:number) => Math.min(3600_000,15_000 * 2 ** Math.min(attempts,8));
 const paused = () => shuttingDown || hasTrackedGamesRunning() || isGameBoostBackgroundSyncPaused();
+function scheduleBackgroundSync(delay = CLOUD_IDLE_INTERVAL) {
+  if(shuttingDown || paused())return;
+  const at=Date.now()+delay;
+  if(automaticCloudTimer && automaticCloudWakeAt<=at)return;
+  if(automaticCloudTimer)clearTimeout(automaticCloudTimer);
+  automaticCloudWakeAt=at;
+  automaticCloudTimer=setTimeout(()=>{
+    automaticCloudTimer=undefined;
+    automaticCloudWakeAt=0;
+    wakeBackgroundSync();
+  },delay);
+  automaticCloudTimer.unref();
+}
 function wakeBackgroundSync() {
-  if (!paused()) void runBackgroundSync().catch(()=>{});
+  if(paused())return;
+  void runBackgroundSync().catch(()=>{}).finally(()=>scheduleBackgroundSync());
 }
 async function enqueueExitedGames(keys:string[]) {
   const c = await config();
@@ -1376,7 +1400,7 @@ async function seedInitialSaveChecks(c:Config, identity:string, signal:AbortSign
     }
     await initialSaveChecks.put(marker,true);
   }
-  if (!paused() && !signal.aborted) { initialScanScope=identity; nextLibrarySeedAt=Date.now()+5*60_000; }
+  if (!paused() && !signal.aborted) { initialScanScope=identity; nextLibrarySeedAt=Date.now()+30*60_000; }
 }
 async function runBackgroundSync() {
   if (backgroundBusy || savePreviewController || paused()) return;
@@ -1399,7 +1423,7 @@ async function runBackgroundSync() {
       if (paused() || signal.aborted) return;
       if (job.nextAttemptAt > Date.now() || job.provider !== c.provider || job.folder !== c.folder || job.identity !== identity) continue;
       // Bound work per pass so a large initial queue cannot starve media sync.
-      if (processed++>=3) break;
+      if (processed++>=3) { scheduleBackgroundSync(CLOUD_QUEUE_INTERVAL); break; }
       const game = await gamesSublevel.get(key);
       if (!game || game.isDeleted) {
         if ((await deferredGameBackups.get(key))?.generation === job.generation) await deferredGameBackups.del(key);
@@ -1594,7 +1618,11 @@ ipcMain.handle("krysta:cloud-warning-status", async (_e,shop:GameShop,id:string)
 });
 onTrackedGamesRunningChange(() => {
   const now = new Set(gamesPlaytime.keys());
-  if (hasTrackedGamesRunning()) { backgroundController?.abort(); savePreviewController?.abort(); }
+  if (hasTrackedGamesRunning()) {
+    backgroundController?.abort(); savePreviewController?.abort();
+    if(automaticCloudTimer)clearTimeout(automaticCloudTimer);
+    automaticCloudTimer=undefined; automaticCloudWakeAt=0;
+  }
   for (const key of now) { confirmedSaveSync.delete(key); savePreviews.delete(key); }
   const exited = [...previousRunning].filter(key=>!now.has(key));
   const started = [...now].filter(key=>!previousRunning.has(key));
@@ -1604,16 +1632,18 @@ onTrackedGamesRunningChange(() => {
   const changed=[...new Set([...started,...exited])];
   if (changed.length && !shuttingDown) {
     enqueueChain = enqueueChain.then(()=>enqueueExitedGames(changed)).catch(error=>{ console.warn("[Krysta Cloud] Cannot persist game backup job",error); });
-    if (!hasTrackedGamesRunning()) void enqueueChain.then(wakeBackgroundSync);
+    if (!hasTrackedGamesRunning()) void enqueueChain.then(()=>scheduleBackgroundSync(CLOUD_QUEUE_INTERVAL));
   }
+  // Emulator-only sessions and other tracked sessions may have no PC game key.
+  if(!hasTrackedGamesRunning())scheduleBackgroundSync(CLOUD_QUEUE_INTERVAL);
 });
-const automaticCloudTimer = setInterval(wakeBackgroundSync,15000);
-automaticCloudTimer.unref();
+// First idle pass, then schedule on demand and slow idle fallback.
+scheduleBackgroundSync(CLOUD_QUEUE_INTERVAL);
 app.once("before-quit",()=> {
   shuttingDown = true;
   backgroundController?.abort();
   savePreviewController?.abort();
-  clearInterval(automaticCloudTimer);
+  if(automaticCloudTimer)clearTimeout(automaticCloudTimer);
 });
 
 type Comparison = {
