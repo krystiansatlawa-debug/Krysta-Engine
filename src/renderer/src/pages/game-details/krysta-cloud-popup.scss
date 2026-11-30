@@ -1,44 +1,11 @@
 .modal.krysta-cloud-popup {
-  width: 440px;
+  width: 580px;
   min-width: 0;
   max-width: calc(100vw - 32px);
+  max-height: 85vh;
   border-radius: 10px;
-  .modal__content { padding: 16px; }
+  .modal__content { padding: 12px; overflow-y: auto; min-height: 0; }
   .modal__header { padding: 14px 16px; }
+  .krysta-game-extra.krysta-cloud-panel { padding: 0; gap: 8px; }
+  .krysta-cloud-panel__metrics { grid-template-columns: repeat(auto-fit,minmax(120px,1fr)); }
 }
-.krysta-cloud-popup__body {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  font-size: 13px;
-}
-.krysta-cloud-popup__status {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  background: rgba(128,128,128,.07);
-  border: 1px solid rgba(128,128,128,.20);
-  padding: 14px;
-  border-radius: 8px;
-  > svg { flex-shrink: 0; }
-  > div { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-  strong { font-size: 14px; }
-  small { font-size: 11px; opacity: .8; }
-  &[data-state="synced"] > svg { color: #43cfa6; }
-  &[data-state="error"] > svg { color: #f3b65a; }
-}
-.krysta-cloud-popup__details {
-  margin: 0;
-  > div { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 9px 0; border-bottom: 1px solid rgba(128,128,128,.18); }
-  dt { opacity: .8; }
-  dd { margin: 0; font-weight: 600; text-align: right; }
-}
-.krysta-cloud-popup__path { overflow-wrap: anywhere; user-select: text; opacity: .75; }
-.krysta-cloud-popup__comparison { display: flex; gap: 12px; justify-content: space-between; }
-.krysta-cloud-popup__actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.krysta-cloud-popup__actions > button { flex: 1; min-width: 145px; }
-.krysta-cloud-popup__body p { line-height: 1.5; overflow-wrap: anywhere; }
-
-.krysta-cloud-popup__message { padding: 10px 12px; border-radius: 6px; border: 1px solid rgba(128,128,128,.24); background: rgba(128,128,128,.05); }
-.krysta-cloud-popup__message--error { border-color: rgba(243,182,90,.5); }
-.krysta-cloud-popup__comparison { padding: 10px 12px; background: rgba(128,128,128,.07); border-radius: 6px; }
