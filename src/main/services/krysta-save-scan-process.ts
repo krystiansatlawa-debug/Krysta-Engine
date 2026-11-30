@@ -1,10 +1,10 @@
 import { app, utilityProcess } from "electron";
 import path from "node:path";
-import type { CloudSavePathContext, CloudSaveRule, GetSaveRulesForGameInput } from "@types";
+import type { CloudSavePathContext, CloudSaveRule, GetSaveRulesForGameInput, LocalFileHashCacheEntry } from "@types";
 import { logger } from "./logger";
 
 type Request = { input: GetSaveRulesForGameInput; context: CloudSavePathContext };
-type Reply = { ok: true; files: string[]; rules?: CloudSaveRule[]; elapsedMs: number; rssMiB: number; peakRssKiB: number } |
+type Reply = { ok: true; files: string[]; rules?: CloudSaveRule[]; hashCache?: LocalFileHashCacheEntry[]; elapsedMs: number; rssMiB: number; peakRssKiB: number } |
   { ok: false; error: string; elapsedMs: number; rssMiB: number; peakRssKiB: number };
 
 // Cache rule definitions, never file listings or the full native manifest.
@@ -19,6 +19,16 @@ function cacheRules(key:string,rules:CloudSaveRule[]){
   }
   ruleCache.set(key,{rules,expires:Date.now()+(rules.length?30*60_000:60_000)});
 }
+const snapshotHashCache=new Map<string,LocalFileHashCacheEntry[]>();
+function storeHashes(key:string,hashes:LocalFileHashCacheEntry[]){
+  if(hashes.length>5000||JSON.stringify(hashes).length>1024*1024)return;
+  snapshotHashCache.delete(key);
+  if(snapshotHashCache.size>=16){
+    const oldest=snapshotHashCache.keys().next().value;
+    if(oldest!==undefined)snapshotHashCache.delete(oldest);
+  }
+  snapshotHashCache.set(key,hashes);
+}
 let tail: Promise<unknown> = Promise.resolve();
 let queued = 0;
 let closing = false;
@@ -29,6 +39,7 @@ function run(request: Request, signal?: AbortSignal): Promise<string[]> {
   signal?.throwIfAborted();
   if (closing) return Promise.reject(Error("KRYSTA_SAVE_WORKER_SHUTDOWN"));
   const cacheKey=JSON.stringify(request.input);
+  const hashKey=JSON.stringify([cacheKey,request.context]);
   const cached=ruleCache.get(cacheKey);
   const cachedRules=cached&&cached.expires>Date.now()?cached.rules:undefined;
   return new Promise((resolve,reject)=>{
@@ -48,6 +59,7 @@ function run(request: Request, signal?: AbortSignal): Promise<string[]> {
       if(failure)reject(failure);
       else if(reply?.ok){
         if(reply.rules)cacheRules(cacheKey,reply.rules);
+        if(reply.hashCache)storeHashes(hashKey,reply.hashCache);
         resolve(reply.files);
       }
       else reject(Error(reply?.error??"KRYSTA_SAVE_WORKER_EXIT"));
@@ -65,7 +77,7 @@ function run(request: Request, signal?: AbortSignal): Promise<string[]> {
     child.once("exit",()=>finish());
     child.once("spawn",()=>{
       if(signal?.aborted||closing){abort();return;}
-      try {child.postMessage({...request,cachedRules});} catch(error){stop(error);}
+      try {child.postMessage({...request,cachedRules,hashCache:snapshotHashCache.get(hashKey)??[]});} catch(error){stop(error);}
     });
     child.on("message",(value:Reply)=>{
       if(done||failure||reply)return;
