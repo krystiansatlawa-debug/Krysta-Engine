@@ -13,7 +13,6 @@ import { INTERVALS } from "@main/constants";
 import { PowerSaveBlockerManager } from "./power-save-blocker";
 import { logger } from "./logger";
 import { DownloadOrchestrator } from "./download-orchestrator";
-import { refreshQueuedStoryProgress } from "./automatic-story-progress";
 import { exportKrystaCloudBackup } from "./krysta-cloud-backup";
 
 const wrapInLoop = (
@@ -63,10 +62,7 @@ export const startMainLoop = async () => {
   if (mainLoopStarted) return;
   mainLoopStarted = true;
   if (process.env.KRYSTA_BACKUP_FOLDER) wrapInLoop(() => exportKrystaCloudBackup(), 60_000, true);
-  wrapInLoop(async () => {
-    await watchProcesses();
-    if (!isGameBoostBackgroundSyncPaused()) refreshQueuedStoryProgress();
-  }, () => isGameBoostBackgroundSyncPaused() ? 15_000 : INTERVALS.processWatcher);
+  wrapInLoop(() => watchProcesses(), () => isGameBoostBackgroundSyncPaused() ? 15_000 : INTERVALS.processWatcher);
   wrapInLoop(() => DownloadManager.watchDownloads(), INTERVALS.downloadWatcher, true);
   wrapInLoop(
     () => DownloadOrchestrator.pollAwaitingDebridDownloads(),
