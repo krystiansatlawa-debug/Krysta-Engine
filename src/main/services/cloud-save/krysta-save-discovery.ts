@@ -40,7 +40,7 @@ const excludedNames = new Set([
 const excludedExtension = /\.(?:exe|dll|sys|so|dylib|msi|pak|ucas|utoc|log|dmp|tmp|temp|lock|etl|png|jpe?g|webp|mp4|mkv|webm|avi)$/i;
 const saveExtension = /\.(?:sav|save|savegame|srm|state\d*|st\d+|ess|fos|sl2|co2|sgd|rpgsave|rvdata2?|rxdata|lsv|savegame\d*)$/i;
 const saveDirectory = /^(?:save(?:s|game(?:s)?|data)?|saved[ _-]?games|save[ _-]?files|gamesaves|remote)$/i;
-const saveName = /^(?:SGTA\d+|SRDR\d+|SGRDR\d+|save(?:game)?[_-]?\d+|slot[_-]?\d+)(?:\.[a-z0-9]+)?$/i;
+const saveName = /^(?:SGTA\d+|SRDR\d+|SGRDR\d+|(?:save(?:game)?|slot)[ _-]?\d+|(?:autosave|quicksave|manualsave)(?:[ _-]?\d+)?)(?:\.[a-z0-9]+)?$/i;
 
 /**
  * The caller must already have a game-specific manifest or emulator rule.
@@ -139,7 +139,7 @@ export function profileGameFolderMatches(title: string, folder: string): boolean
 }
 
 export function isProfileSaveDirectory(name: string): boolean {
-  return /^(?:save|saves|savedgames|savegames|savedata|savefiles)$/i.test(name.replace(/[ _-]/g, ""));
+  return /^(?:save|saves|savegame|savedgames|savegames|savedata|savefiles|gamesaves|gamesavedata)$/i.test(name.replace(/[ _-]/g, ""));
 }
 
 /** Profile folders can also hold unrelated settings; require positive save evidence. */
