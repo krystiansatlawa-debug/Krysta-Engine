@@ -274,13 +274,15 @@ async function discoverProfileSaveFolders(title: string, signal?: AbortSignal): 
     const gameFiles=new Set<string>();
     const queue = [{ dir: gameDir, depth: 0, profile: false }];
     const deadline = Date.now() + 10000;
-    for (let i = 0; i < queue.length && i < 2500 && Date.now() <= deadline; i++) {
+    for (let i = 0; i < queue.length; i++) {
+      if(i>=2500||Date.now()>deadline)throw Error("KRYSTA_SAVE_PROFILE_TIMEOUT");
       signal?.throwIfAborted();
       const { dir, depth, profile } = queue[i];
       if (!await safeDir(dir)) continue;
       if (isProfileSaveDirectory(path.basename(dir))) {
         const files = await scanCustomSaveFolder(dir, signal).catch(error => {
           signal?.throwIfAborted();
+          if(String(error).includes("KRYSTA_SAVE_FOLDER_TOO_BROAD"))throw error;
           console.warn("[Krysta Cloud] Save folder scan failed", dir, error);
           return [];
         });
@@ -305,31 +307,36 @@ async function discoverProfileSaveFolders(title: string, signal?: AbortSignal): 
     }
     if(gameFiles.size)found.set(gameKey,[...gameFiles]);
   };
-  // One shared search budget, not 15 seconds per Windows profile root.
+  // Breadth-first across all profile roots, so Documents and Saved Games
+  // are not starved by large AppData trees. Stop at the first successful
+  // depth, but check every candidate at that depth for ambiguity.
   const profileDeadline=Date.now()+15000;
-  for (const root of roots) {
-    signal?.throwIfAborted();
-    if(Date.now()>profileDeadline)break;
-    const deadline = profileDeadline;
-    const queue = [{ dir: root, depth: 0 }];
-    for (let i = 0; i < queue.length && i < 8000 && Date.now() <= deadline; i++) {
+  let queue=roots.map(dir=>({dir,depth:0}));
+  let visited=0;
+  const seenDirs=new Set<string>();
+  for(let depth=0;depth<=3&&queue.length;depth++){
+    const next:{dir:string;depth:number}[]=[];
+    for(const {dir} of queue){
       signal?.throwIfAborted();
-      const { dir, depth } = queue[i];
-      if (!await safeDir(dir)) continue;
-      for (const entry of await read(dir)) {
+      if(Date.now()>profileDeadline||++visited>8000)throw Error("KRYSTA_SAVE_PROFILE_TIMEOUT");
+      const key=comparablePath(dir);
+      if(seenDirs.has(key)||!await safeDir(dir))continue;
+      seenDirs.add(key);
+      for(const entry of await read(dir)){
         signal?.throwIfAborted();
-        if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
-        const child = path.join(dir, entry.name);
-        if (profileGameFolderMatches(title, entry.name)) {
-          await scanGame(child);
-        } else if (depth < 3 && queue.length < 8000 && isKrystaSaveCandidate(path.join(child, "slot.sav"), true)) {
-          queue.push({ dir: child, depth: depth + 1 });
+        if(Date.now()>profileDeadline)throw Error("KRYSTA_SAVE_PROFILE_TIMEOUT");
+        if(!entry.isDirectory()||entry.isSymbolicLink())continue;
+        const child=path.join(dir,entry.name);
+        if(profileGameFolderMatches(title,entry.name))await scanGame(child);
+        else if(depth<3&&isKrystaSaveCandidate(path.join(child,"slot.sav"),true)){
+          if(next.length>=8000)throw Error("KRYSTA_SAVE_PROFILE_TIMEOUT");
+          next.push({dir:child,depth:depth+1});
         }
       }
     }
+    if(found.size)break;
+    queue=next;
   }
-  // A truncated search cannot prove uniqueness. Do not upload a partial guess.
-  if(Date.now()>profileDeadline)throw Error("KRYSTA_SAVE_PROFILE_TIMEOUT");
   if (found.size !== 1) {
     console.warn("[Krysta Cloud] Profile save folders", title, found.size);
     return [];
