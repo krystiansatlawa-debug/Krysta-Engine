@@ -1,23 +1,23 @@
-name: Krysta Release
-# Publish the stable Windows release only after successful tests and packaging.
-# Include save synchronization and main-process memory diagnostics and allocation improvements.
+name: Krysta Efxlve Integration Test
+# Experimental branch; do not publish a release.
+# Build original GPL Efxlve modules in a separate executable.
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [efxlve-integration-v0.1.80]
     paths:
       - ".github/workflows/krysta-first-beta.yml"
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: krysta-release-1-0-50
+  group: krysta-release-1-0-51
   cancel-in-progress: true
 
 jobs:
   windows:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/efxlve-integration-v0.1.80'
     runs-on: windows-2022
     timeout-minutes: 90
     steps:
@@ -27,9 +27,12 @@ jobs:
           node-version: "22.21.0"
           cache: yarn
       - uses: dtolnay/rust-toolchain@stable
+      - name: Build and test original Efxlve modules
+        shell: pwsh
+        run: ./scripts/build-efxlve-save-helper.ps1
       - name: Install dependencies
         run: yarn --frozen-lockfile
-      - name: Type-check Krysta 1.0.50 Windows release
+      - name: Type-check Krysta 1.0.51 Windows release
         run: yarn typecheck
       - name: Run Windows release regressions
         run: >
@@ -103,8 +106,8 @@ jobs:
           $base = (Get-Content package.json -Raw | ConvertFrom-Json).version
           if ($base -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid Hydra base package version' }
           "MAIN_VITE_KRYSTA_HYDRA_BASE=$base" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      - name: Set Krysta 1.0.50 version
-        run: npm version 1.0.50 --no-git-tag-version --ignore-scripts
+      - name: Set Krysta 1.0.51 version
+        run: npm version 1.0.51 --no-git-tag-version --ignore-scripts
       - name: Check optional desktop Google OAuth configuration
         shell: pwsh
         env:
@@ -127,25 +130,8 @@ jobs:
       - name: Upload test installers
         uses: actions/upload-artifact@v4
         with:
-          name: Krysta-1.0.50-windows
+          name: Krysta-1.0.51-efxlve-test
           path: dist/*.exe
           if-no-files-found: error
           retention-days: 7
 
-      - name: Publish Krysta 1.0.50 stable release
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $tag = 'v1.0.50'
-          $files = @('dist/krysta-launcher-1.0.50-setup.exe', 'dist/krysta-launcher-1.0.50-portable.exe')
-          foreach ($file in $files) { if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing release installer: $file" } }
-          gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null
-          if ($LASTEXITCODE -eq 0) { throw 'Release already exists; refusing to overwrite' }
-          $hashes = $files | ForEach-Object { $h = Get-FileHash -LiteralPath $_ -Algorithm SHA256; "$($h.Hash.ToLowerInvariant())  $(Split-Path $_ -Leaf)" }
-          $hashes | Set-Content -LiteralPath 'dist/krysta-launcher-1.0.50-sha256.txt' -Encoding ascii
-          $files += 'dist/krysta-launcher-1.0.50-sha256.txt'
-          if (Test-Path -LiteralPath 'dist/latest.yml') { $files += 'dist/latest.yml' }
-          $files += @(Get-ChildItem -Path 'dist/*.blockmap' -File | ForEach-Object { $_.FullName })
-          gh release create $tag @files --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'Krysta Launcher 1.0.50 - Synchronizacja i optymalizacja RAM' --latest --notes 'Rozszerzono wykrywanie zapisow, automatyczne odswiezanie i ponawianie synchronizacji. Usunieto synchronizacje grafik oraz wbudowany skaner antywirusowy bez zmiany ochrony Windows. Ograniczono zbedne kopie manifestu w pamieci i dodano diagnostyke RAM glownego procesu. Rzeczywiste zuzycie pamieci i wykrywanie zapisow na komputerze uzytkownika wymagaja potwierdzenia.'
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
