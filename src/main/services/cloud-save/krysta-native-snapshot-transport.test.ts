@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildPrivateNativeEnvelope, readPrivateNativeEnvelope } from "./krysta-native-snapshot-transport.js";
+import type { LocalGameSnapshotContext, CloudSaveSyncAnchor } from "@types";
+import { buildPrivateNativeEnvelope, readPrivateNativeEnvelope, planPrivateNativePreLaunch } from "./krysta-native-snapshot-transport.js";
 
 const variantId = "1".repeat(64);
 const file = {
@@ -38,4 +39,25 @@ test("rejects copying data that changed after native scan", () => {
 });
 test("does not create ambiguous portable metadata for duplicate physical sources", () => {
   assert.equal(buildPrivateNativeEnvelope({...snapshot, sourceFiles: [...snapshot.sourceFiles, ...snapshot.sourceFiles]}, "steam", "42", id, [entry], path => path), undefined);
+});
+
+const localContext = (files: typeof snapshot.files): LocalGameSnapshotContext =>
+  ({...snapshot, files, sourceFiles: [], coverage: []}) as unknown as LocalGameSnapshotContext;
+const remoteManifest = build().manifest;
+const anchor: CloudSaveSyncAnchor = {
+  schemaVersion: 4, environmentId: "test", baseSnapshotId: id, baseVersion: 1,
+  baseAggregateHash: "c".repeat(64), entries: [file],
+  unresolvedRemoteEntryIds: [], updatedAt: file.lastModifiedAt,
+};
+test("uses native merge to distinguish identical, absent and divergent saves", () => {
+  assert.equal(planPrivateNativePreLaunch(localContext([file]), remoteManifest, null), "same");
+  assert.equal(planPrivateNativePreLaunch(localContext([]), remoteManifest, null), "restore");
+  const changed = {...file, hash:"b".repeat(64)};
+  assert.equal(planPrivateNativePreLaunch(localContext([changed]), remoteManifest, null), "conflict");
+  assert.equal(planPrivateNativePreLaunch(localContext([changed]), remoteManifest, anchor), "local-ahead");
+  assert.equal(planPrivateNativePreLaunch(localContext([file]), {...remoteManifest, files:[changed]}, anchor), "restore");
+});
+test("never automatically restores a remote version on top of extra local progress", () => {
+  const extra = {...file, relativePath:"extra.sav"};
+  assert.equal(planPrivateNativePreLaunch(localContext([extra]), remoteManifest, null), "conflict");
 });
