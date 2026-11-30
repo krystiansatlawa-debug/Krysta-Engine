@@ -35,7 +35,7 @@ import {
 } from "./krysta-cloud-accounts";
 import { AchievementMemoryStore } from "@main/services/achievements/achievement-memory-store";
 import { LocalSouvenirAssetStore, PendingGroupedSouvenirStore, PrivateAchievementCaptureStore } from "@main/services/achievements/grouped-souvenir-store";
-import type { GameShop } from "@types";
+import type { GameShop, CloudSaveOverview, CloudSaveV2FileDetails, CloudSaveV2LocalFile, CloudSaveV2RemoteFile, CloudSaveV2FileComparison, CloudSaveState } from "@types";
 
 import { getLocalScreenshots } from "@main/services/screenshots";
 import { recordingState, recordingFilePath } from "@main/services/krysta-recordings";
@@ -1945,6 +1945,92 @@ ipcMain.handle(
     });
   }
 );
+
+// Private-provider adapter for Hydra's original Cloud Saves V2 renderer.
+// It reads only this game's local paths and remote manifest metadata.
+ipcMain.handle("krysta:cloud-hydra-overview",async(_e,shop:GameShop,id:string):Promise<{overview:CloudSaveOverview;details:CloudSaveV2FileDetails;remoteUnavailable:boolean}>=>{
+  const c=await config();
+  const key=await saveFolderGameKey(shop,id);
+  const automatic=!!c.autoBackup&&await selected(c,"backupSaves",key);
+  if(hasTrackedGamesRunning()||launchSyncs.size||savePreviewController||backgroundBusy||isGameBoostBackgroundSyncPaused())throw Error("KRYSTA_CLOUD_BUSY");
+  const controller=new AbortController();
+  savePreviewController=controller;
+  const signal=controller.signal;
+  try {
+    return await locked(key,async()=>{
+      const files=await discover(shop,id,signal);
+      const localFiles:CloudSaveV2LocalFile[]=[];
+      const makeIdentity=(file:string)=>({variantId:"default",rawPath:path.dirname(file),relativePath:path.basename(file)});
+      for(const file of files){
+        signal.throwIfAborted();
+        const st=await fs.lstat(file);
+        if(!st.isFile()||st.isSymbolicLink()||comparablePath(await fs.realpath(file))!==comparablePath(file))throw Error("Unsafe local save");
+        localFiles.push({...makeIdentity(file),source:"local",absolutePath:file,sizeBytes:st.size,lastModifiedAt:st.mtime.toISOString(),userLabel:"Local"});
+      }
+      let remote:Awaited<ReturnType<typeof listRemoteCloudSnapshots>>[number]|undefined;
+      let versionCount=0,remoteUnavailable=false,identity:string|undefined;
+      try{
+        const ctx=await gameContext(shop,id);
+        if(!ctx.provider||!ctx.identity||!net.isOnline())throw Error("Cloud unavailable");
+        identity=ctx.identity;
+        const versions=await listRemoteCloudSnapshots(ctx.provider,identity,ctx.remoteKey);
+        remote=versions[0];
+        versionCount=versions.length;
+      }catch{remoteUnavailable=true;}
+      signal.throwIfAborted();
+      const remoteFiles:CloudSaveV2RemoteFile[]=(remote?.files??[]).map(entry=>({...makeIdentity(entry.original),source:"remote",sizeBytes:entry.size,lastModifiedAt:null,userLabel:"Cloud"}));
+      const localByPath=new Map(localFiles.map(file=>[comparablePath(file.absolutePath),file]));
+      const comparisons:CloudSaveV2FileComparison[]=[];
+      let allVerified=true,localNewer=false,remoteNewer=false;
+      for(const [index,entry] of (remote?.files??[]).entries()){
+        signal.throwIfAborted();
+        const local=localByPath.get(comparablePath(entry.original))??null;
+        const remoteFile=remoteFiles[index];
+        let status:CloudSaveV2FileComparison["status"]="remote-only";
+        if(local){
+          localByPath.delete(comparablePath(entry.original));
+          if(entry.sha256&&/^[a-f0-9]{64}$/.test(entry.sha256)){
+            const before=await fs.lstat(local.absolutePath);
+            const hash=await fileHash(local.absolutePath,signal);
+            const after=await fs.lstat(local.absolutePath);
+            if(before.size!==after.size||before.mtimeMs!==after.mtimeMs||before.ctimeMs!==after.ctimeMs)throw Error("Save changed during verification");
+            status=hash===entry.sha256&&before.size===entry.size?"unchanged":"modified";
+          }else{allVerified=false;status="modified";}
+          if(status==="modified"){
+            if(Date.parse(local.lastModifiedAt??"")>Date.parse(remote!.createdAt))localNewer=true;
+            else remoteNewer=true;
+          }
+        }
+        comparisons.push({...makeIdentity(entry.original),local,remote:remoteFile,status});
+      }
+      for(const local of localByPath.values())comparisons.push({...makeIdentity(local.absolutePath),local,remote:null,status:"local-only"});
+      const localSize=localFiles.reduce((sum,file)=>sum+file.sizeBytes,0);
+      const remoteSize=remoteFiles.reduce((sum,file)=>sum+file.sizeBytes,0);
+      const updatedAt=localFiles.reduce<string|null>((latest,file)=>!latest||Date.parse(file.lastModifiedAt??"")>Date.parse(latest)?file.lastModifiedAt:latest,null);
+      let state:CloudSaveState="untracked";
+      let suggestedAction:CloudSaveOverview["suggestedAction"]="none";
+      if(remoteUnavailable){state="partial";}
+      else if(!remote){if(localFiles.length){state="local-ahead";suggestedAction="upload";}}
+      else if(allVerified&&comparisons.every(file=>file.status==="unchanged")){
+        state="synced";
+        if(identity){confirmSaveSync(key,identity,remote.id);await clearCloudIssue(identity+":"+key,"Zapisy gry");}
+      }else if(!localFiles.length){state="partial";}
+      else if(allVerified&&localFiles.length===remoteFiles.length&&comparisons.every(file=>file.local&&file.remote)&&localNewer&&!remoteNewer){state="local-ahead";suggestedAction="upload";}
+      else if(allVerified&&localFiles.length===remoteFiles.length&&comparisons.every(file=>file.local&&file.remote)&&remoteNewer&&!localNewer){state="remote-ahead";suggestedAction="restore";}
+      else{state="conflict";suggestedAction="conflict";}
+      const activeRemoteSnapshot=remote?{id:remote.id,version:versionCount,createdAt:remote.createdAt,updatedAt:remote.createdAt,fileCount:remoteFiles.length,totalSizeBytes:remoteSize,aggregateHash:""}:null;
+      const overview:CloudSaveOverview={state,hasChanged:state!=="synced"&&state!=="untracked",activeRemoteSnapshot,
+        localSnapshotSummary:{updatedAt,totalSizeBytes:localSize},isAutomaticSyncEnabled:automatic,suggestedAction,
+        discoveredVariantCount:localFiles.length?1:0,unresolvedRemoteVariantCount:0,unconfiguredCustomPathCount:0,warnings:[]};
+      const folder=await customSaveFolders.get(key);
+      const details:CloudSaveV2FileDetails={state,local:{kind:"local",files:localFiles,fileCount:localFiles.length,totalSizeBytes:localSize},
+        activeSnapshot:remote?{kind:"active-snapshot",snapshotId:remote.id,version:versionCount,updatedAt:remote.createdAt,files:remoteFiles,fileCount:remoteFiles.length,totalSizeBytes:remoteSize}:null,
+        customPaths:folder?[{rawPath:"krysta-custom",path:folder,platform:process.platform==="win32"?"windows":process.platform==="darwin"?"mac":"linux",kind:"dir"}]:[],
+        unresolvedCustomPaths:[],comparisons,variants:[],unresolvedRemoteVariantCount:0};
+      return {overview,details,remoteUnavailable};
+    });
+  }finally{if(savePreviewController===controller)savePreviewController=undefined;}
+});
 
 ipcMain.handle(
   "krysta:cloud-sync-before-launch",
