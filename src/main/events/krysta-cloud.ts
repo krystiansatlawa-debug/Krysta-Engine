@@ -285,6 +285,8 @@ async function discoverLocalFiles(shop: GameShop, id: string, signal?: AbortSign
   // No second manifest scanner or broad profile-directory crawl.
   const identity = await assertEmulatorDiscIdentity(context.game);
   const snapshot = await buildLocalGameSnapshotContext(id, shop, context, {
+    // Private cloud has its own manually selected folder and does not depend on a Hydra account.
+    customPathBindings: { ready: [], unresolved: [] },
     savedataTitleIds: identity?.savedataTitleIds,
   });
   if (snapshot.sourceFiles.length > 5000) throw Error("Too many detected save files");
@@ -666,14 +668,16 @@ async function backupGame(
       }
       if (signal?.aborted || isTrackedGameKeyRunning(key) || (automatic && hasTrackedGamesRunning()))
         throw Error("Game started during backup");
-      const native = nativeSnapshot
+      const native = nativeSnapshot && (shop === "steam" || shop === "epic" || shop === "launchbox")
         ? buildPrivateNativeEnvelope(nativeSnapshot, shop, id, uuid, entries, comparablePath)
         : undefined;
+      // Older versions cap the manifest at 8 MiB; retain compatibility for large manifests.
+      const portable = native && Buffer.byteLength(JSON.stringify({files: entries, native})) < 7 * 1024 ** 2 ? native : undefined;
       await fs.writeFile(
         path.join(temp, "manifest.json"),
         JSON.stringify({
           id: uuid,
-          ...(native ? { native } : {}),
+          ...(portable ? { native: portable } : {}),
           createdAt: new Date().toISOString(),
           deviceId: await cloudDeviceId(),
           kind: beforeUpdate
@@ -1517,7 +1521,7 @@ async function resolvePrivateSaveMapping(
   const { manifest, byName } = readPrivateNativeEnvelope(backup.native, backup.id, shop, id, backup.files);
   const context = await getCloudSaveGameContext(id, shop);
   const identity = await assertEmulatorDiscIdentity(context.game);
-  const plan = await resolveRestoreManifestTargets(manifest, context.pathContext, undefined, identity?.savedataTitleIds);
+  const plan = await resolveRestoreManifestTargets(manifest, context.pathContext, { ready: [], unresolved: [] }, identity?.savedataTitleIds);
   if (plan.blocked.length || plan.deferred.length || plan.actions.length !== backup.files.length)
     return null;
   const actions = new Map(plan.actions.map(action => [cloudSaveFileKey(action), action]));
