@@ -44,6 +44,7 @@ import "./krysta-recordings";
 import "./krysta-souvenir-gallery";
 import "./krysta-executable-discovery";
 import "./krysta-cloud";
+import "./krysta-efxlve-integrations";
 import "./krysta-updates";
 import "./krysta-cloud-accounts";
 import "./screenshot-input";
