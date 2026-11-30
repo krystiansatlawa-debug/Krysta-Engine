@@ -370,12 +370,18 @@ async function discoverLocalFiles(shop: GameShop, id: string, signal?: AbortSign
       recompilationRules: getRecompilationSaveRules(context.pathContext, game.executablePath)
     });
     signal?.throwIfAborted();
-    return NativeAddon.scanLocalSaveRuleFiles(context.pathContext, rules.filter(({ tags }) => tags.includes("save")));
+    const saveRules = rules.filter(({ tags }) => tags.includes("save"));
+    const additionalRules = rules.filter(({ tags }) => !tags.includes("save") && !tags.includes("config"));
+    const exact = await NativeAddon.scanLocalSaveRuleFiles(context.pathContext, saveRules);
+    signal?.throwIfAborted();
+    const verified = await verify(exact, true);
+    if (verified.length) return verified;
+    // Some upstream manifest paths have no save tag. Use only game-specific
+    // rules and require positive save evidence for these less precise paths.
+    const additional = await NativeAddon.scanLocalSaveRuleFiles(context.pathContext, additionalRules);
+    return verify(additional, false);
   })().catch(error=>{signal?.throwIfAborted();console.warn("[Krysta Cloud] Save rule scan unavailable",error);return [];});
-  const preciseFiles = await verify(native,true);
-  if (preciseFiles.length) return preciseFiles;
-  const profileFiles = await discoverProfileSaveFolders(game.title, signal).catch(error => { signal?.throwIfAborted(); console.warn("[Krysta Cloud] Profile scan failed", error); return []; });
-  if (profileFiles.length) return verify(profileFiles, true);
+  if (native.length) return native;
   // Only fall back to a manifest result matching the actual game ID or exact
   // title. Never assume that an unrelated single returned entry belongs to it.
   const resolvedTitle = await Ludusavi.findTitle(shop, game.title, id, signal).catch(error => {
@@ -390,7 +396,15 @@ async function discoverLocalFiles(shop: GameShop, id: string, signal?: AbortSign
     const files = await verify(selectLudusaviSaveFiles(data,[identity]),true);
     if (files.length) return files;
   }
-  return [];
+  // Only crawl profile directories after the targeted native and Ludusavi
+  // manifest paths have failed. A false-positive profile result must not
+  // prevent an exact manifest lookup.
+  const profileFiles = await discoverProfileSaveFolders(game.title, signal).catch(error => {
+    signal?.throwIfAborted();
+    console.warn("[Krysta Cloud] Profile scan failed", error);
+    return [];
+  });
+  return verify(profileFiles, true);
 }
 // A green status means a confirmed save backup/comparison in this session,
  // not merely a connected account or an offline local snapshot.
