@@ -31,7 +31,7 @@ const excludedDirectories = new Set([
   "temp", "tmp",
 ]);
 const excludedNames = new Set([
-  "remotecache.vdf", "steam_autocloud.vdf", "desktop.ini", "thumbs.db",
+  "remotecache.vdf", "steam_autocloud.vdf", ".steam-cloud-state.json", "steam-cloud-state.json", "desktop.ini", "thumbs.db",
   ".ds_store", "gameusersettings.ini", "engine.ini", "input.ini",
   "graphicssettings.xml", "graphics.ini", "settings.ini", "settings.cfg",
   "settings.json", "config.ini", "config.cfg", "config.json",
