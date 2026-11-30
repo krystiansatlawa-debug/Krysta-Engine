@@ -15,6 +15,7 @@ import { buildLocalGameSnapshotContext } from "@main/services/cloud-save/build-l
 import { buildPrivateNativeEnvelope, readPrivateNativeEnvelope } from "@main/services/cloud-save/krysta-native-snapshot-transport";
 import { cloudSaveFileKey } from "@main/services/cloud-save/cloud-save-contract";
 import { resolveRestoreManifestTargets } from "@main/services/cloud-save/resolve-remote-snapshot-targets";
+import { replaceRestoreTargets } from "@main/services/cloud-save/replace-restore-targets";
 import type { LocalGameSnapshotContext } from "@types";
 import { assertEmulatorDiscIdentity } from "@main/services/cloud-save/emulator-disc-identity.js";
 import { isKrystaSaveCandidate, mapRelocatedSaveFiles, compareSaveFormats } from "@main/services/cloud-save/krysta-save-discovery";
@@ -841,7 +842,10 @@ async function restoreGame(shop: GameShop, id: string, version: unknown) {
     const current = await discover(shop, id);
     const originals = m.files.map((entry: {original?: unknown}) => entry?.original);
     if (!originals.every((value: unknown) => typeof value === "string")) throw Error("Invalid backup entry");
-    const mapping = await resolvePrivateSaveMapping(m, shop, id, current);
+    const nativeActions = new Map<string, Awaited<ReturnType<typeof resolveRestoreManifestTargets>>["actions"][number]>();
+    const mapping = await resolvePrivateSaveMapping(m, shop, id, current, action => {
+      nativeActions.set(comparablePath(action.targetPath), action);
+    });
     if (!mapping) throw Error("SAVE_CONFLICT: Nie można jednoznacznie dopasować zapisów do nowego wydania.");
     const seen = new Set<string>();
     const files: { src: string; dst: string; size: number }[] = [];
@@ -962,8 +966,31 @@ async function restoreGame(shop: GameShop, id: string, version: unknown) {
         const baseline = restoreBaseline.get(f.dst)!;
         const st = await fs.lstat(f.dst);
         if (st.size !== baseline.size || st.mtimeMs !== baseline.mtimeMs || await fileHash(f.dst) !== baseline.hash) throw Error("SAVE_CONFLICT: Lokalny zapis zmienił się przed przywróceniem.");
-        await replace(f.src, f.dst);
-        changed.push(i);
+        const nativeAction = nativeActions.get(comparablePath(f.dst));
+        if (nativeAction) {
+          // Reuse Hydra's native, root-scoped restore primitive. The verified
+          // safety copy above remains available for rollback and history.
+          const identity = {
+            variantId: nativeAction.variantId,
+            rawPath: nativeAction.rawPath,
+            relativePath: nativeAction.relativePath,
+            targetPath: nativeAction.targetPath,
+            restoreRootPath: nativeAction.restoreRootPath,
+            lastModifiedAt: nativeAction.lastModifiedAt,
+            expectedHash: nativeAction.hash,
+          };
+          const result = await replaceRestoreTargets([
+            nativeAction.action === "skip-identical"
+              ? { ...identity, action: "skip" }
+              : { ...identity, action: "restore", tempPath: f.src },
+          ]);
+          if (result.restoredFiles.length + result.skippedFiles.length === 1) changed.push(i);
+          if (result.failedFiles.length || result.restoredFiles.length + result.skippedFiles.length !== 1)
+            throw Error("Native Hydra restore failed; safety backup retained");
+        } else {
+          await replace(f.src, f.dst);
+          changed.push(i);
+        }
       }
       return true;
     } catch (e) {
@@ -1514,7 +1541,8 @@ async function resolvePrivateSaveMapping(
   backup: { id: string; native?: unknown; files: { name: string; original: string; size: number; sha256?: string }[] },
   shop: GameShop,
   id: string,
-  current: string[]
+  current: string[],
+  onAction?: (action: Awaited<ReturnType<typeof resolveRestoreManifestTargets>>["actions"][number]) => void
 ): Promise<Map<string, string> | null> {
   if (backup.native === undefined || await customSaveFolders.get(levelKeys.game(shop,id)))
     return mapRelocatedSaveFiles(backup.files.map(entry => entry.original), current, process.platform === "win32");
@@ -1538,6 +1566,7 @@ async function resolvePrivateSaveMapping(
     if (!knownPaths.has(target) || targets.has(target) || mapping.has(entry.original)) return null;
     targets.add(target);
     mapping.set(entry.original, knownPaths.get(target)!);
+    onAction?.(action);
   }
   return mapping;
 }
