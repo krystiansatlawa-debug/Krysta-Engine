@@ -11,6 +11,15 @@ test("search delegates filtering and pagination to Steam", () => {
   assert.equal(url.searchParams.get("filter"), "topsellers");
   assert.equal(url.searchParams.get("category1"), "998");
 });
+test("live catalogue includes user-review and alphabetical sorts and localized featured data", () => {
+  assert.equal(makeSteamCatalogueURL("rated", "", 0, null, "polish").searchParams.get("sort_by"), "Reviews_DESC");
+  assert.equal(makeSteamCatalogueURL("alphabetical", "", 24, 19, "english").searchParams.get("sort_by"), "Name_ASC");
+  const featured = makeSteamCatalogueURL("featured", "", 0, null, "polish");
+  assert.equal(featured.pathname, "/api/featured/");
+  assert.equal(featured.searchParams.get("cc"), "PL");
+  assert.equal(featured.searchParams.get("l"), "polish");
+  assert.equal(featured.searchParams.has("start"), false);
+});
 test("parse only valid Steam app rows without prices or promotion fields", async () => {
   const row = '<a class="search_result_row" href="https://store.steampowered.com/app/123/Game/"><span class="title">Game &amp; More</span><div class="search_released">1 Dec 2026</div><div class="search_price">999 zł</div></a>';
   const items = await parseSteamCatalogueRows(row+row+'<a class="search_result_row" href="https://untrusted.example/app/123/"><span class="title">Wrong</span></a>');
