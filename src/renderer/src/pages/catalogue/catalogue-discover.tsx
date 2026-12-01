@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useSearchParams } from "react-router-dom";
 import { Button } from "@renderer/components";
+import { useAppSelector } from "@renderer/hooks";
 import { buildGameDetailsPath } from "@renderer/helpers";
 import { CatalogueCategories } from "./catalogue-categories";
 import { CatalogueWishlistButton } from "./catalogue-wishlist";
@@ -32,13 +33,23 @@ const genreTags: Record<string, number> = {
   "Flight Simulator": 15045, "Board Game": 1770, "Visual Novel": 3799,
 };
 const asGame = (g: Game) => ({shop: "steam" as const, objectId: g.id, title: g.title, libraryImageUrl: g.image});
+function CoverImage({game}: {game: Game}) {
+  const [attempt, setAttempt] = useState(0);
+  const sources = [...new Set([game.image,
+    `https://cdn.akamai.steamstatic.com/steam/apps/${game.id}/header.jpg`,
+    `https://cdn.cloudflare.steamstatic.com/steam/apps/${game.id}/header.jpg`,
+  ].filter(Boolean))];
+  const placeholder = "data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 width=%27460%27 height=%27215%27%3E%3Crect width=%27460%27 height=%27215%27 fill=%27%23233443%27/%3E%3C/svg%3E";
+  return <img src={sources[attempt] ?? placeholder} alt={attempt >= sources.length ? game.title : ""} loading="lazy" decoding="async" onError={() => setAttempt(n => Math.min(n + 1, sources.length))} />;
+}
 function Cover({game}: {game: Game}) {
-  return <img key={game.id} src={game.image} alt="" loading="lazy" decoding="async" />;
+  return <CoverImage key={game.id + ":" + game.image} game={game}/>;
 }
 
 export default function CatalogueDiscover() {
   const { i18n, t } = useTranslation("home");
   const pl = i18n.language.startsWith("pl");
+  const playing = useAppSelector(state => Boolean(state.gameRunning.gameRunning));
   const language = pl ? "polish" : "english";
   const [params, setParams] = useSearchParams();
   const rawMode = params.get("view");
@@ -60,6 +71,7 @@ export default function CatalogueDiscover() {
   const [hover, setHover] = useState<string | null>(null);
   const scroll = useRef<HTMLElement>(null);
   useEffect(() => {
+    if (playing) return;
     let active = true;
     let busy = false;
     const refresh = async (force = false) => {
@@ -77,9 +89,9 @@ export default function CatalogueDiscover() {
     const timer = window.setInterval(onVisible, 5 * 60_000);
     document.addEventListener("visibilitychange", onVisible);
     return () => { active = false; window.clearInterval(timer); document.removeEventListener("visibilitychange", onVisible); };
-  }, [key, mode, query, offset, tag, language, retry]);
+  }, [key, mode, query, offset, tag, language, retry, playing]);
   useEffect(() => {
-    if (!home) return;
+    if (!home || playing) return;
     let active = true, busy = false;
     const refresh = async (force = false) => {
       if (document.hidden || busy || !active) return;
@@ -95,9 +107,9 @@ export default function CatalogueDiscover() {
     const timer = window.setInterval(onVisible, 5 * 60_000);
     document.addEventListener("visibilitychange", onVisible);
     return () => { active = false; window.clearInterval(timer); document.removeEventListener("visibilitychange", onVisible); };
-  }, [home, language, retry]);
+  }, [home, language, retry, playing]);
   useEffect(() => {
-    if (!home) return;
+    if (!home || playing) return;
     let active = true;
     let busy = false;
     const refresh = async () => {
@@ -118,7 +130,7 @@ export default function CatalogueDiscover() {
     const timer = window.setInterval(refresh, 5 * 60_000);
     document.addEventListener("visibilitychange", refresh);
     return () => { active = false; window.clearInterval(timer); document.removeEventListener("visibilitychange", refresh); };
-  }, [home, language, retry]);
+  }, [home, language, retry, playing]);
   const update = (view: string, nextTag: number | null = tag, term = query, start = 0) => {
     const next = new URLSearchParams({view});
     if (nextTag) next.set("tag", String(nextTag));
@@ -132,6 +144,7 @@ export default function CatalogueDiscover() {
   const games = home ? (page?.games ?? []).slice(0, 10) : page?.games ?? [];
   const preview = games.find(g => g.id === hover) ?? games[0];
   const hero = featured?.games[slide];
+  if (playing) return <section className="catalogue-discover steam-live"><div className="catalogue-store-width steam-live__featured" role="status">{pl ? "Katalog wstrzymany na czas gry. Wznowi się automatycznie po jej zakończeniu." : "Catalogue paused during gameplay. It will resume automatically when the game closes."}</div></section>;
   return <section className="catalogue-discover steam-live">
     {home && hero && <section className="catalogue-store-width steam-live__featured">
       <h2>{pl ? "Wyróżnione i polecane" : "Featured & recommended"}</h2>
