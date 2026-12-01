@@ -397,6 +397,7 @@ export const watchProcesses = async () => {
     return;
   }
   const { processMap, winePrefixMap, linuxProcesses } = systemProcessMap;
+  const windowsShippingPaths = platform === "win32" ? [...processMap].filter(([name]) => /-win(?:32|64)-(?:shipping|development|test)(?:\.exe)?$/i.test(name)).flatMap(([, paths]) => [...paths]) : [];
 
   const pidToProcess = new Map<number, LinuxProcessInfo>(
     linuxProcesses.map((process) => [process.pid, process])
@@ -433,10 +434,7 @@ export const watchProcesses = async () => {
         const exactName = processMap.get(executable);
         if (exactName && [...exactName].some(actual => matchesWindowsGameExecutable(actual, matchPath))) return true;
         // Only inspect shipping executables for the detached bootstrap case.
-        for (const [name, paths] of processMap) {
-          if (!/-win(?:32|64)-(?:shipping|development|test)(?:\.exe)?$/i.test(name)) continue;
-          if ([...paths].some(actual => matchesWindowsGameExecutable(actual, matchPath))) return true;
-        }
+        if (windowsShippingPaths.some(actual => matchesWindowsGameExecutable(actual, matchPath))) return true;
       }
 
       if (platform === "linux") {
