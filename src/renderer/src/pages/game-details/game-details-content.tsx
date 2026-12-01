@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -11,14 +13,14 @@ import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router-dom";
 
 import { HeroPanel } from "./hero";
-import { KrystaGameUpdates } from "./krysta-game-updates";
-import { KrystaGameMedia } from "./krysta-game-media";
-import { KrystaUbisoftAchievements } from "./krysta-ubisoft-achievements";
-import { KrystaRockstarAchievements } from "./krysta-rockstar-achievements";
+
+
+
+
 import { DescriptionHeader } from "./description-header/description-header";
-import { GallerySlider } from "./gallery-slider/gallery-slider";
+
 import { Sidebar } from "./sidebar/sidebar";
-import { GameReviews } from "./game-reviews";
+
 import { ReviewPromptBanner } from "./review-prompt-banner";
 import { useReviewPrompt } from "./use-review-prompt";
 import { useUserReviewStatus } from "./use-user-review-status";
@@ -26,7 +28,7 @@ import { GameLogo } from "./game-logo";
 import { CloudSaveWidget } from "./cloud-save-v2";
 import { KrystaCloudIndicator } from "./krysta-cloud-indicator";
 import { getCloudSaveVisibility } from "./cloud-save-visibility";
-import { SimilarGames } from "./similar-games/similar-games";
+
 
 import { AuthPage, getDisplayedPlayTimeInMilliseconds } from "@shared";
 import { cloudSyncContext, gameDetailsContext } from "@renderer/context";
@@ -44,6 +46,17 @@ import {
 } from "@renderer/pages/settings/emulation/emulator-icons";
 import "./game-details.scss";
 import "./hero.scss";
+
+// Keep the hero and launch controls on the critical path. Optional sections
+// load their code only once the relevant tab is opened.
+const KrystaGameUpdates = lazy(() => import("./krysta-game-updates").then(m => ({ default: m.KrystaGameUpdates })));
+const KrystaGameMedia = lazy(() => import("./krysta-game-media").then(m => ({ default: m.KrystaGameMedia })));
+const KrystaUbisoftAchievements = lazy(() => import("./krysta-ubisoft-achievements").then(m => ({ default: m.KrystaUbisoftAchievements })));
+const KrystaRockstarAchievements = lazy(() => import("./krysta-rockstar-achievements").then(m => ({ default: m.KrystaRockstarAchievements })));
+const GallerySlider = lazy(() => import("./gallery-slider/gallery-slider").then(m => ({ default: m.GallerySlider })));
+const GameReviews = lazy(() => import("./game-reviews").then(m => ({ default: m.GameReviews })));
+const SimilarGames = lazy(() => import("./similar-games/similar-games").then(m => ({ default: m.SimilarGames })));
+const sectionLoading = <div role="status" aria-busy="true" style={{ minHeight: 48 }} />;
 
 const processMediaElements = (document: Document) => {
   const $images = Array.from(document.querySelectorAll("img"));
@@ -104,7 +117,15 @@ export function GameDetailsContent() {
     ? getCloudSaveVisibility(game.shop, game.platform)
     : null;
 
+  const initialTab =
+    searchParams.get("tab") === "updates" ? "updates" : "description";
+  const [detailTab, setDetailTab] = useState(initialTab);
+  useEffect(() => {
+    setDetailTab(initialTab);
+  }, [initialTab, shop, objectId]);
+
   const aboutTheGame = useMemo(() => {
+    if (detailTab !== "description") return "";
     const aboutTheGame = shopDetails?.about_the_game;
     if (aboutTheGame) {
       const document = new DOMParser().parseFromString(
@@ -122,18 +143,8 @@ export function GameDetailsContent() {
     }
 
     return t("no_shop_details");
-  }, [shopDetails, t, game?.shop]);
+  }, [shopDetails?.about_the_game, t, game?.shop, detailTab]);
 
-  const initialTab =
-    searchParams.get("tab") === "updates" ? "updates" : "description";
-  const [detailTab, setDetailTab] = useState(initialTab);
-
-  useEffect(() => {
-    setDetailTab(initialTab);
-  }, [initialTab]);
-  useEffect(() => {
-    setDetailTab("description");
-  }, [shop, objectId]);
   const ubisoftGame =
     presentation?.members.find(
       (member) =>
@@ -581,15 +592,17 @@ export function GameDetailsContent() {
           ))}
         </nav>
         {detailTab === "ubisoft-achievements" && ubisoftGame && (
-          <KrystaUbisoftAchievements
-            key={ubisoftGame.objectId}
-            objectId={ubisoftGame.objectId}
-          />
+          <Suspense fallback={sectionLoading}>
+            <KrystaUbisoftAchievements key={ubisoftGame.objectId} objectId={ubisoftGame.objectId} />
+          </Suspense>
         )}
         {detailTab === "rockstar-achievements" && rockstarGame && (
-          <KrystaRockstarAchievements key={rockstarGame} gameId={rockstarGame} />
+          <Suspense fallback={sectionLoading}>
+            <KrystaRockstarAchievements key={rockstarGame} gameId={rockstarGame} />
+          </Suspense>
         )}
         {detailTab === "updates" && (
+          <Suspense fallback={sectionLoading}>
           <KrystaGameUpdates
             shop={game?.shop}
             objectId={game?.objectId}
@@ -603,16 +616,21 @@ export function GameDetailsContent() {
             }
             title={game?.title ?? shopDetails?.name ?? ""}
           />
+          </Suspense>
         )}
-        <div
-          className="game-details__description-container"
-          style={detailTab !== "description" ? { display: "none" } : undefined}
-        >
+        {detailTab === "description" && (
+        <div className="game-details__description-container">
           <div className="game-details__description-content">
             <DescriptionHeader />
-            {detailTab === "description" && game && !hasNSFWContentBlocked && <KrystaGameMedia key={`${game.shop}:${game.objectId}`} game={game} catalogueGame={catalogueGame} /> }
-            {detailTab === "description" && !hasNSFWContentBlocked && (
-              <GallerySlider key={`${shop}:${objectId}`} />
+            {game && !hasNSFWContentBlocked && (
+              <Suspense fallback={null}>
+                <KrystaGameMedia key={`${game.shop}:${game.objectId}`} game={game} catalogueGame={catalogueGame} />
+              </Suspense>
+            )}
+            {!hasNSFWContentBlocked && (
+              <Suspense fallback={sectionLoading}>
+                <GallerySlider key={`${shop}:${objectId}`} />
+              </Suspense>
             )}
 
             {(showPrompt || isPromptPending) && (
@@ -657,14 +675,14 @@ export function GameDetailsContent() {
             )}
 
             {shop && objectId && (
-              <SimilarGames
-                objectId={catalogueGame.objectId}
-                shop={catalogueGame.shop}
-              />
+              <Suspense fallback={sectionLoading}>
+                <SimilarGames objectId={catalogueGame.objectId} shop={catalogueGame.shop} />
+              </Suspense>
             )}
 
             {shop !== "custom" && shop && objectId && (
               <div ref={reviewsRef}>
+                <Suspense fallback={sectionLoading}>
                 <GameReviews
                   shop={shop}
                   objectId={objectId}
@@ -674,12 +692,14 @@ export function GameDetailsContent() {
                   isCheckingUserReview={isCheckingUserReview}
                   onUserReviewedChange={updateHasUserReviewed}
                 />
+                </Suspense>
               </div>
             )}
           </div>
 
           {shop !== "custom" && <Sidebar />}
         </div>
+        )}
       </section>
     </div>
   );
