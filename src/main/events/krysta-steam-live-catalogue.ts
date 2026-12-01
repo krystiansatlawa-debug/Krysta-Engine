@@ -5,7 +5,7 @@ import { makeSteamCatalogueURL, parseSteamCatalogueRows, parseSteamFeatured, par
 const cache = new Map<string, SteamCataloguePage>();
 const pending = new Map<string, Promise<SteamCataloguePage>>();
 const TTL = 5 * 60_000;
-async function getPage(mode: unknown, query: unknown, offset: unknown, tag: unknown, lang: unknown): Promise<SteamCataloguePage> {
+async function getPage(mode: unknown, query: unknown, offset: unknown, tag: unknown, lang: unknown, force: unknown = false): Promise<SteamCataloguePage> {
   if (typeof mode !== "string" || !steamCatalogueModes.includes(mode as SteamCatalogueMode) ||
       typeof query !== "string" || query.length > 200 ||
       typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0 || offset > 1_000_000 ||
@@ -14,7 +14,7 @@ async function getPage(mode: unknown, query: unknown, offset: unknown, tag: unkn
   const url = makeSteamCatalogueURL(mode as SteamCatalogueMode, query, offset, tag as number | null, lang === "polish" ? "polish" : "english");
   const key = mode === "played" ? url.href + "#" + offset : url.href;
   const cached = cache.get(key);
-  if (cached && (Date.now() - cached.checkedAt < TTL || hasTrackedGamesRunning())) return cached;
+  if (cached && (hasTrackedGamesRunning() || (force !== true && Date.now() - cached.checkedAt < TTL) || Date.now() - cached.checkedAt < 15_000)) return cached;
   if (hasTrackedGamesRunning()) throw new Error("Catalogue refresh paused during gameplay");
   const existing = pending.get(key);
   if (existing) return existing;
@@ -59,4 +59,4 @@ async function getPage(mode: unknown, query: unknown, offset: unknown, tag: unkn
   pending.set(key, task);
   return task;
 }
-ipcMain.handle("krysta:steam-live-catalogue", (_event, mode, query, offset, tag, language) => getPage(mode, query, offset, tag, language));
+ipcMain.handle("krysta:steam-live-catalogue", (_event, mode, query, offset, tag, language, force) => getPage(mode, query, offset, tag, language, force));
