@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import type { GameRepack, GameShop, LibraryGame, Steam250Game } from "@types";
@@ -20,12 +20,16 @@ import {
   GameDetailsContextProvider,
 } from "@renderer/context";
 import { useDownload } from "@renderer/hooks";
-import { GameOptionsModal, RepacksModal } from "./modals";
+
 import { Downloader, getDownloadersForUri, getRepackUriParts } from "@shared";
-import { CloudSyncFilesModal } from "./cloud-sync-files-modal/cloud-sync-files-modal";
+
 import { CloudSaveV2Provider } from "./cloud-save-v2";
 import "./game-details.scss";
 import "./hero.scss";
+
+const GameOptionsModal = lazy(() => import("./modals/game-options-modal").then(m => ({ default: m.GameOptionsModal })));
+const RepacksModal = lazy(() => import("./modals/repacks-modal").then(m => ({ default: m.RepacksModal })));
+const CloudSyncFilesModal = lazy(() => import("./cloud-sync-files-modal/cloud-sync-files-modal").then(m => ({ default: m.CloudSyncFilesModal })));
 
 /** Also repairs previously imported Krysta library entries when their game page is opened. */
 function AutoDetectLaunchExecutable({
@@ -89,10 +93,13 @@ export default function GameDetails() {
 
   useEffect(() => {
     setRandomGame(null);
-    window.electron.getRandomGame().then((randomGame) => {
-      setRandomGame(randomGame);
-    });
-  }, [objectId]);
+    if (!fromRandomizer) return;
+    let active = true;
+    void window.electron.getRandomGame().then((randomGame) => {
+      if (active) setRandomGame(randomGame);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [objectId, fromRandomizer]);
 
   const handleRandomizerClick = () => {
     if (randomGame) {
@@ -122,6 +129,7 @@ export default function GameDetails() {
 
   return (
     <GameDetailsContextProvider
+      key={`${shop}:${objectId}`}
       gameTitle={gameTitle!}
       shop={shop! as GameShop}
       objectId={objectId!}
@@ -203,23 +211,29 @@ export default function GameDetails() {
                     showCloudSyncFilesModal,
                     setShowCloudSyncFilesModal,
                   }) => (
-                    <>
-                      <CloudSyncFilesModal
-                        onClose={() => setShowCloudSyncFilesModal(false)}
-                        visible={showCloudSyncFilesModal}
-                      />
-                    </>
+                    showCloudSyncFilesModal ? (
+                      <Suspense fallback={null}>
+                        <CloudSyncFilesModal
+                          onClose={() => setShowCloudSyncFilesModal(false)}
+                          visible={showCloudSyncFilesModal}
+                        />
+                      </Suspense>
+                    ) : null
                   )}
                 </CloudSyncContextConsumer>
 
                 <SkeletonTheme baseColor="#1c1c1c" highlightColor="#444">
                   {isLoading ? <GameDetailsSkeleton /> : <GameDetailsContent />}
 
-                  <RepacksModal
-                    visible={showRepacksModal}
-                    startDownload={handleStartDownload}
-                    onClose={() => setShowRepacksModal(false)}
-                  />
+                  {showRepacksModal && (
+                    <Suspense fallback={null}>
+                      <RepacksModal
+                        visible={showRepacksModal}
+                        startDownload={handleStartDownload}
+                        onClose={() => setShowRepacksModal(false)}
+                      />
+                    </Suspense>
+                  )}
 
                   <ConfirmationModal
                     visible={hasNSFWContentBlocked}
@@ -240,7 +254,8 @@ export default function GameDetails() {
                       updateGame={updateGame}
                     />
                   )}
-                  {game && (
+                  {game && showGameOptionsModal && (
+                    <Suspense fallback={null}>
                     <GameOptionsModal
                       visible={showGameOptionsModal}
                       game={game}
@@ -251,6 +266,7 @@ export default function GameDetails() {
                       initialCategory={gameOptionsInitialCategory}
                       onNavigateHome={() => navigate("/")}
                     />
+                    </Suspense>
                   )}
 
                   {fromRandomizer && (
