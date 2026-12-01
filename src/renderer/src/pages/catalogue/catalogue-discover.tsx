@@ -1,389 +1,142 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Link, useNavigate } from "react-router-dom";
-import { ArrowRightIcon } from "@primer/octicons-react";
-import Skeleton from "react-loading-skeleton";
-
-import { Button, Hero } from "@renderer/components";
-import { clearFilters, setFilters, setMode } from "@renderer/features";
-import { catalogueSearchSlice } from "@renderer/features/catalogue-search";
-import { buildGameDetailsPath, ensureArray } from "@renderer/helpers";
-import { useAppDispatch, useAppSelector } from "@renderer/hooks";
-import { levelDBService } from "@renderer/services/leveldb.service";
-import { CatalogueCategory } from "@shared";
-import type {
-  CatalogueSearchPayload,
-  CatalogueSearchResult,
-  DownloadSource,
-  ShopAssets,
-  Steam250Game,
-  TrendingGame,
-} from "@types";
-
+import { Link, useSearchParams } from "react-router-dom";
+import { Button } from "@renderer/components";
+import { buildGameDetailsPath } from "@renderer/helpers";
 import { CatalogueCategories } from "./catalogue-categories";
-import { gameGenres } from "./browse-categories";
 import { CatalogueWishlistButton } from "./catalogue-wishlist";
 
-const newest = { sortBy: "releaseDate", sortOrder: "desc" } as const;
-const shelves = [
-  { id: CatalogueCategory.Hot, label: "catalogue_trending" },
-  { id: "new", label: "catalogue_new" },
-  { id: "upcoming", label: "catalogue_upcoming" },
-  { id: CatalogueCategory.Weekly, label: "catalogue_weekly" },
-  { id: CatalogueCategory.Achievements, label: "catalogue_achievements" },
+type Page = Awaited<ReturnType<typeof window.electron.getKrystaSteamLiveCatalogue>>;
+type Game = Page["games"][number];
+const PAGE_SIZE = 24;
+const tabs = [
+  ["trending", "Nowe i popularne", "New & trending"],
+  ["new", "Najnowsze premiery", "New releases"],
+  ["top", "Bestsellery", "Top sellers"],
+  ["upcoming", "Popularne nadchodzące", "Popular upcoming"],
+  ["all", "Wszystkie gry", "All games"],
 ] as const;
-type ShelfId = (typeof shelves)[number]["id"];
-type SteamShelfGame = { shop: "steam"; objectId: string; title: string; libraryImageUrl: string; steamOnly: true };
-type ShelfGames = (ShopAssets | CatalogueSearchResult | SteamShelfGame)[];
-type ShelfResults = Partial<Record<ShelfId, ShelfGames | null>>;
-
-const shelfSize = 10;
+const genreTags: Record<string, number> = {
+  Action: 19, Adventure: 21, RPG: 122, Strategy: 9, Simulation: 599, Racing: 699, Sports: 701, Indie: 492,
+  "Free to Play": 113, Shooter: 1774, Horror: 1667, Fighting: 1743, Platform: 1625, Puzzle: 1664,
+  Stealth: 1687, Sandbox: 3810, Casual: 597, "Massively Multiplayer": 128, "Life Simulation": 10235,
+  "Flight Simulator": 15045, "Board Game": 1770, "Visual Novel": 3799,
+};
+const asGame = (g: Game) => ({shop: "steam" as const, objectId: g.id, title: g.title, libraryImageUrl: g.image});
+function Cover({game}: {game: Game}) {
+  return <img key={game.id} src={game.image} alt="" loading="lazy" decoding="async" />;
+}
 
 export default function CatalogueDiscover() {
-  const { t, i18n } = useTranslation("home");
+  const { i18n, t } = useTranslation("home");
   const pl = i18n.language.startsWith("pl");
-  const [steam, setSteam] = useState<Awaited<ReturnType<typeof window.electron.getKrystaSteamCatalogue>>>(null);
-
-  const navigate = useNavigate();
-  const dispatch = useAppDispatch();
-  const mode = useAppSelector((state) => state.catalogueSearch.mode);
-  const [results, setResults] = useState<ShelfResults>({});
-  const [attempt, setAttempt] = useState(0);
+  const language = pl ? "polish" : "english";
+  const [params, setParams] = useSearchParams();
+  const rawMode = params.get("view");
+  const mode = tabs.some(([id]) => id === rawMode) ? rawMode! : "trending";
+  const query = (params.get("term") ?? "").slice(0,200);
+  const tagValue = Number(params.get("tag"));
+  const tag = Number.isSafeInteger(tagValue) && tagValue > 0 && tagValue <= 1_000_000 ? tagValue : null;
+  const rawOffset = Number(params.get("start"));
+  const offset = Number.isSafeInteger(rawOffset) && rawOffset >= 0 && rawOffset <= 1_000_000 ? rawOffset : 0;
+  const home = !rawMode && !query && !tag;
+  const key = JSON.stringify([mode, query, tag, offset, language]);
+  const [snapshot, setSnapshot] = useState<{key: string; page: Page} | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const [featured, setFeatured] = useState<Page | null>(null);
+  const [slide, setSlide] = useState(0);
+  const [hover, setHover] = useState<string | null>(null);
+  const scroll = useRef<HTMLDivElement>(null);
   useEffect(() => {
     let active = true;
+    let busy = false;
     const refresh = async () => {
-      if (document.hidden) return;
+      if (!active || busy || document.hidden) return;
+      busy = true;
+      setLoading(true);
       try {
-        const result = await window.electron.getKrystaSteamCatalogue();
-        if (active && result) setSteam(result);
-      } catch { /* Existing catalogue remains available. */ }
+        const page = await window.electron.getKrystaSteamLiveCatalogue(mode, query, offset, tag, language);
+        if (active) { setSnapshot({key, page}); setFailed(false); }
+      } catch { if (active) setFailed(true); }
+      finally { busy = false; if (active) setLoading(false); }
     };
     void refresh();
-    const timer = window.setInterval(refresh, 30 * 60_000);
+    const timer = window.setInterval(refresh, 5 * 60_000);
     document.addEventListener("visibilitychange", refresh);
     return () => { active = false; window.clearInterval(timer); document.removeEventListener("visibilitychange", refresh); };
-  }, [attempt]);
-  const [activeShelf, setActiveShelf] = useState<ShelfId>(
-    CatalogueCategory.Hot
-  );
-  const [hoveredGame, setHoveredGame] = useState<string>();
-  const [randomGame, setRandomGame] = useState<Steam250Game | null>(null);
-
+  }, [key, mode, query, offset, tag, language, retry]);
   useEffect(() => {
-    let active = true;
-
-    const loadShelves = async () => {
-      const sources = (await levelDBService
-        .values("downloadSources")
-        .catch(() => [])) as DownloadSource[];
-      if (!active) return;
-
-      const pagination = {
-        take: shelfSize,
-        skip: 0,
-        downloadSourceIds: sources.map(({ id }) => id),
-      };
-
-      await Promise.all(
-        shelves.map(async ({ id }) => {
-          if (id === "upcoming") return;
-          let games: ShelfGames | null;
-          try {
-            if (id === "new") {
-              const path = "/catalogue/search";
-              const response = await window.electron.hydraApi.post<{
-                edges: CatalogueSearchResult[];
-              }>(path, {
-                data: {
-                  ...catalogueSearchSlice.getInitialState().filters,
-                  ...pagination,
-                  ...newest,
-                },
-                needsAuth: false,
-              });
-              games = ensureArray(response?.edges, path);
-            } else {
-              const path = `/catalogue/${id}`;
-              const response = await window.electron.hydraApi.get<ShopAssets[]>(
-                path,
-                {
-                  params: pagination,
-                  needsAuth: false,
-                }
-              );
-              games = ensureArray(response, path);
-            }
-          } catch {
-            games = null;
-          }
-
-          if (active) setResults((current) => ({ ...current, [id]: games }));
-        })
-      );
+    if (!home) return;
+    let active = true, busy = false;
+    const refresh = async () => {
+      if (document.hidden || busy || !active) return;
+      busy = true;
+      try {
+        const page = await window.electron.getKrystaSteamLiveCatalogue("featured", "", 0, null, language);
+        if (active) { setFeatured(page); setSlide(n => Math.min(n, Math.max(0,page.games.length-1))); }
+      } catch { /* Leave the last successful featured list visible. */ }
+      finally { busy = false; }
     };
-
-    void loadShelves();
-    return () => {
-      active = false;
-    };
-  }, [attempt]);
-
-  useEffect(() => {
-    let active = true;
-    window.electron
-      .getRandomGame()
-      .then((game) => {
-        if (active && game) setRandomGame(game);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  const openResults = (filters: Partial<CatalogueSearchPayload>) => {
-    if (mode !== "modern") dispatch(setMode("modern"));
-    dispatch(clearFilters());
-    dispatch(setFilters(filters));
-    navigate("/catalogue/search");
+    void refresh();
+    const timer = window.setInterval(refresh, 5 * 60_000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => { active = false; window.clearInterval(timer); document.removeEventListener("visibilitychange", refresh); };
+  }, [home, language, retry]);
+  const update = (view: string, nextTag: number | null = tag, term = query, start = 0) => {
+    const next = new URLSearchParams({view});
+    if (nextTag) next.set("tag", String(nextTag));
+    if (term) next.set("term", term);
+    if (start) next.set("start", String(start));
+    setHover(null);
+    setParams(next);
+    scroll.current?.scrollIntoView({block: "start"});
   };
-
-  const games = useMemo(() => {
-    const direct = activeShelf === "new" ? steam?.newReleases : activeShelf === "upcoming" ? steam?.upcoming : undefined;
-    if (!direct) return activeShelf === "upcoming" ? (steam ? [] : null) : results[activeShelf];
-    const existing = results[activeShelf] ?? [];
-    const byKey = new Map(existing.map(game => [`${game.shop}:${game.objectId}`, game]));
-    const merged: ShelfGames = direct.map(game => byKey.get("steam:" + game.id) ?? {
-      shop: "steam", objectId: game.id, title: game.title, libraryImageUrl: game.image, steamOnly: true,
-    });
-    const seen = new Set(merged.map(game => `${game.shop}:${game.objectId}`));
-    for (const game of existing) {
-      const key = `${game.shop}:${game.objectId}`;
-      if (!seen.has(key)) { seen.add(key); merged.push(game); }
-    }
-    return merged;
-  }, [activeShelf, results, steam]);
-  const [genreArtwork, setGenreArtwork] = useState<Record<string, string>>({});
-  useEffect(() => {
-    let active = true;
-    const loadGenreArtwork = async () => {
-      const responses = await Promise.all(
-        gameGenres.slice(0, 8).map(async (genre) => {
-          try {
-            const response = await window.electron.hydraApi.post<{
-              edges: CatalogueSearchResult[];
-            }>("/catalogue/search", {
-              data: {
-                ...catalogueSearchSlice.getInitialState().filters,
-                genres: [genre],
-                ...newest,
-                take: 30,
-                skip: 0,
-                downloadSourceIds: [],
-              },
-              needsAuth: false,
-            });
-            return (response.edges ?? []).filter(
-              (game) => game.genres?.includes(genre) && game.libraryImageUrl
-            );
-          } catch {
-            return [];
-          }
-        })
-      );
-      const used = new Set<string>();
-      const images = new Set<string>();
-      const artwork: Record<string, string> = {};
-      gameGenres.slice(0, 8).forEach((genre, index) => {
-        const candidates = responses[index];
-        const ranked = [...candidates].sort((a, b) =>
-          Number(b.genres?.[0] === genre) - Number(a.genres?.[0] === genre)
-        );
-        const game = ranked.find((candidate) =>
-          !used.has(`${candidate.shop}:${candidate.objectId}`) &&
-          !images.has(candidate.libraryImageUrl ?? "")
-        );
-        if (game?.libraryImageUrl) {
-          used.add(`${game.shop}:${game.objectId}`);
-          images.add(game.libraryImageUrl);
-          artwork[genre] = game.libraryImageUrl;
-        }
-      });
-      if (active) setGenreArtwork(artwork);
-    };
-    void loadGenreArtwork();
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") void loadGenreArtwork();
-    }, 24 * 60 * 60 * 1000);
-    return () => {
-      active = false;
-      window.clearInterval(timer);
-    };
-  }, [attempt]);
-
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") setAttempt((value) => value + 1);
-    }, 30 * 60 * 1000);
-    return () => window.clearInterval(timer);
-  }, []);
-  const alternatives = useMemo(
-    () =>
-      (results[CatalogueCategory.Hot] ?? []).flatMap((game): TrendingGame[] =>
-        "libraryHeroImageUrl" in game && !("steamOnly" in game)
-          ? [{ ...game, description: null, uri: buildGameDetailsPath(game) }]
-          : []
-      ),
-    [results]
-  );
-  const gameKey = (game: ShelfGames[number]) => `${game.shop}:${game.objectId}`;
-  const preview =
-    games?.find((game) => gameKey(game) === hoveredGame) ?? games?.[0];
-
-  return (
-    <section className="catalogue-discover">
-      <Hero alternatives={alternatives} />
-
-
-      <section
-        className="catalogue-discover__shelf catalogue-store-width"
-        aria-busy={games === undefined}
-      >
-        <div className="catalogue-discover__shelf-picker">
-          {shelves.map(({ id, label }) => (
-            <button
-              type="button"
-              key={id}
-              aria-pressed={activeShelf === id}
-              onClick={() => {
-                setActiveShelf(id);
-                setHoveredGame(undefined);
-              }}
-            >
-              {id === "upcoming" ? (pl ? "Nadchodzące gry" : "Upcoming games") : t(label)}
-            </button>
-          ))}
-        </div>
-
-        {(activeShelf === "new" || activeShelf === "upcoming") && steam && <small>{pl ? "Ostatnia synchronizacja Steam: " : "Steam last synced: "}{new Date(steam.checkedAt).toLocaleString(i18n.language)}</small>}
-        {games === null ? (
-          <div className="catalogue-discover__status" role="status">
-            <p>{t("browse_load_error")}</p>
-            <Button
-              theme="outline"
-              size="small"
-              onClick={() => {
-                setResults((current) => ({
-                  ...current,
-                  [activeShelf]: undefined,
-                }));
-                setAttempt((current) => current + 1);
-              }}
-            >
-              {t("browse_retry")}
-            </Button>
-          </div>
-        ) : games?.length === 0 ? (
-          <p role="status">{t("no_results")}</p>
-        ) : (
-          <div className="catalogue-discover__shelf-body">
-            <div className="catalogue-discover__games">
-              {games
-                ? games.map((game) => (
-                    <article
-                      className="catalogue-discover__game"
-                      key={gameKey(game)}
-                      data-highlighted={preview === game}
-                    >
-                      <Link
-                        to={buildGameDetailsPath(game)}
-                        onPointerEnter={() => setHoveredGame(gameKey(game))}
-                        onFocus={() => setHoveredGame(gameKey(game))}
-                      >
-                        {game.libraryImageUrl && (
-                          <img
-                            src={game.libraryImageUrl}
-                            alt=""
-                            loading="lazy"
-                          />
-                        )}
-                        <span>
-                          <strong>{game.title}</strong>
-                          {"genres" in game && game.genres?.length > 0 && (
-                            <small>{game.genres.slice(0, 3).join(", ")}</small>
-                          )}
-                        </span>
-                      </Link>
-                      {"steamOnly" in game ? (
-                        <Button theme="outline" size="small" onClick={() => void window.electron.openExternal("https://store.steampowered.com/app/" + game.objectId)}>Steam</Button>
-                      ) : <CatalogueWishlistButton game={game} />}
-                    </article>
-                  ))
-                : Array.from({ length: shelfSize }, (_, index) => (
-                    <Skeleton
-                      key={index}
-                      className="catalogue-discover__placeholder"
-                    />
-                  ))}
-            </div>
-            {preview && (
-              <aside className="catalogue-discover__preview">
-                <Link to={buildGameDetailsPath(preview)}>
-                  <strong>{preview.title}</strong>
-                  {"genres" in preview && preview.genres?.length > 0 && (
-                    <div className="catalogue-discover__preview-genres">
-                      {preview.genres.slice(0, 4).map((genre) => (
-                        <span key={genre}>{genre}</span>
-                      ))}
-                    </div>
-                  )}
-                  {preview.libraryImageUrl && (
-                    <img src={preview.libraryImageUrl} alt="" loading="lazy" />
-                  )}
-                </Link>
-              </aside>
-            )}
-          </div>
-        )}
-
-        {activeShelf === "new" && games && (
-          <Button
-            theme="outline"
-            size="small"
-            className="catalogue-discover__browse-more"
-            onClick={() => openResults(newest)}
-          >
-            {t("browse_all_new")} <ArrowRightIcon />
-          </Button>
-        )}
-      </section>
-
-      <section className="catalogue-discover__browse catalogue-store-width">
-        <header className="catalogue-discover__heading">
-          <h2>{t("browse_games")}</h2>
-          {randomGame && (
-            <Button
-              theme="outline"
-              size="small"
-              onClick={() =>
-                navigate(
-                  buildGameDetailsPath(
-                    { ...randomGame, shop: "steam" },
-                    { fromRandomizer: "1" }
-                  )
-                )
-              }
-            >
-              {t("surprise_me")}
-            </Button>
-          )}
-        </header>
-        <CatalogueCategories
-          artworkForGenre={(genre) => genreArtwork[genre]}
-          onChooseGenre={(genre) => openResults({ genres: [genre] })}
-          onChooseTag={(id) => openResults({ tags: [id] })}
-        />
-      </section>
+  const page = snapshot?.key === key ? snapshot.page : null;
+  const games = page?.games ?? [];
+  const preview = games.find(g => g.id === hover) ?? games[0];
+  const hero = featured?.games[slide];
+  return <section className="catalogue-discover steam-live">
+    {home && hero && <section className="catalogue-store-width steam-live__featured">
+      <h2>{pl ? "Wyróżnione i polecane" : "Featured & recommended"}</h2>
+      <Link to={buildGameDetailsPath(asGame(hero))} className="steam-live__hero">
+        <Cover game={hero}/><div><h2>{hero.title}</h2><span>{pl ? "Zobacz szczegóły gry" : "View game details"}</span></div>
+      </Link>
+      <nav className="steam-live__controls" aria-label={pl ? "Wyróżnione gry" : "Featured games"}>
+        <Button theme="outline" disabled={slide === 0} onClick={() => setSlide(n => n-1)}>‹</Button>
+        <span>{slide+1} / {featured!.games.length}</span>
+        <Button theme="outline" disabled={slide+1 >= featured!.games.length} onClick={() => setSlide(n => n+1)}>›</Button>
+      </nav>
+    </section>}
+    <section className="catalogue-store-width catalogue-discover__shelf" ref={scroll}>
+      <div className="catalogue-discover__heading"><h2>{pl ? "Odkrywaj gry na Steam" : "Discover Steam games"}</h2>
+        <Button theme="outline" size="small" disabled={loading} onClick={() => setRetry(n => n+1)}>{pl ? "Odśwież" : "Refresh"}</Button>
+      </div>
+      <div className="catalogue-discover__shelf-picker">
+        {tabs.map(([id,label,en]) => <button key={id} type="button" aria-pressed={mode === id} onClick={() => update(id)}>{pl ? label : en}</button>)}
+      </div>
+      {(query || tag) && <div className="steam-live__controls"><span>{query || (pl ? "Kategoria Steam" : "Steam category")}</span><Button theme="outline" size="small" onClick={() => update("all",null,"")}>{pl ? "Wyczyść filtry" : "Clear filters"}</Button></div>}
+      {page && <small>{pl ? "Dane Steam: " : "Steam data: "}{new Date(page.checkedAt).toLocaleString(i18n.language)} · {page.total.toLocaleString(i18n.language)} {pl ? "wyników" : "results"}</small>}
+      {failed && <p role="status">{pl ? "Nie udało się odświeżyć Steam. Spróbuj ponownie po zakończeniu gry." : "Steam refresh failed. Try again after gameplay."}</p>}
+      {!page && !failed && <p role="status">{pl ? "Wczytywanie katalogu Steam…" : "Loading Steam catalogue…"}</p>}
+      {page && !games.length && <p role="status">{t("no_results")}</p>}
+      {games.length > 0 && <div className="catalogue-discover__shelf-body">
+        <div className="catalogue-discover__games">{games.map(game => <article key={game.id} className="catalogue-discover__game" data-highlighted={preview?.id === game.id}>
+          <Link to={buildGameDetailsPath(asGame(game))} onPointerEnter={() => setHover(game.id)} onFocus={() => setHover(game.id)}>
+            <Cover game={game}/><span><strong>{game.title}</strong><small>{game.release}</small></span>
+          </Link><CatalogueWishlistButton game={asGame(game)}/>
+        </article>)}</div>
+        {preview && <aside className="catalogue-discover__preview"><Link to={buildGameDetailsPath(asGame(preview))}><strong>{preview.title}</strong><Cover game={preview}/><small>{preview.release}</small><small>{preview.review}</small></Link></aside>}
+      </div>}
+      {page && <nav className="steam-live__controls">
+        <Button theme="outline" disabled={offset === 0 || loading} onClick={() => update(mode,tag,query,Math.max(0,offset-PAGE_SIZE))}>{pl ? "Poprzednia" : "Previous"}</Button>
+        <span>{Math.floor(offset/PAGE_SIZE)+1} / {Math.max(1,Math.ceil(page.total/PAGE_SIZE))}</span>
+        <Button theme="outline" disabled={offset+PAGE_SIZE >= page.total || loading} onClick={() => update(mode,tag,query,offset+PAGE_SIZE)}>{pl ? "Następna" : "Next"}</Button>
+      </nav>}
     </section>
-  );
+    {home && <section className="catalogue-store-width catalogue-discover__browse"><h2>{t("browse_games")}</h2>
+      <CatalogueCategories artworkForGenre={() => null} onChooseGenre={genre => update("all",genreTags[genre] ?? null,"")} onChooseTag={id => update("all",id,"")}/>
+    </section>}
+  </section>;
 }
