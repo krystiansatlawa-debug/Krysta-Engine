@@ -57,7 +57,6 @@ import {
 import { steamSyncOrchestrator } from "./services/steam-integration/steam-sync-orchestrator";
 import { achievementNotificationPresenter } from "./services/achievement-notification-presenter-electron";
 import {
-  initializeEpicIntegration,
   shutdownEpicIntegration,
   suspendEpicPlaytime,
   resumeEpicPlaytime,
@@ -204,18 +203,24 @@ const initializeApp = async () => {
     });
   });
 
-  await runKrystaSettingsRepair().catch(() => {});
-  await WindowManager.loadWindowDecorationsPreference();
+  const startupStartedAt = performance.now();
+  // These independent local reads need not block one another. Keep settings
+  // repair complete before registering the services which use those settings.
+  const [language] = await Promise.all([
+    db.get<string, string>(levelKeys.language, { valueEncoding: "utf8" }).catch(() => "en"),
+    runKrystaSettingsRepair().catch(() => {}),
+    WindowManager.loadWindowDecorationsPreference(),
+    loadSocialWindowsBounds(),
+  ]);
+  logger.info("[Krysta Startup] Local preferences ready", { ms: Math.round(performance.now() - startupStartedAt) });
 
   try {
     await loadState();
   } catch (error) {
     logger.error("Failed to load app state during startup", error);
   }
-  // Optional integration failures must not interrupt launcher startup.
-  await initializeEpicIntegration().catch((error) => {
-    logger.warn("Epic integration initialization unavailable", error);
-  });
+  // loadState already initializes Epic. Avoid repeating its startup work.
+  logger.info("[Krysta Startup] Core services ready", { ms: Math.round(performance.now() - startupStartedAt) });
 
   // Suspend can outlive the 60s stall watchdog; reconnect right away instead
   powerMonitor.on("suspend", suspendEpicPlaytime);
@@ -227,11 +232,6 @@ const initializeApp = async () => {
       switched: true,
     });
   });
-
-  const [language] = await Promise.all([
-    db.get<string, string>(levelKeys.language, { valueEncoding: "utf8" }).catch(() => "en"),
-    loadSocialWindowsBounds(),
-  ]);
 
   if (language) i18n.changeLanguage(language);
 
