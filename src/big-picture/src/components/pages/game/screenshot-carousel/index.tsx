@@ -28,7 +28,7 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import { getItemFocusTarget } from "../../../../helpers";
-import { useUserPreferences } from "../../../../hooks";
+import { useGalleryPlaybackSuspended } from "@renderer/pages/game-details/gallery-slider/use-gallery-playback-suspended";
 import { BIG_PICTURE_SIDEBAR_ITEM_IDS } from "../../../../layout";
 import { FocusItem, HorizontalFocusGroup } from "../../../common";
 import { useNavigationIsFocused, useNavigationStore } from "../../../../stores";
@@ -173,11 +173,15 @@ export function ScreenshotCarousel({
   const isFocusDrivenScrollRef = useRef(false);
   const navigation = NavigationService.getInstance();
   const currentFocusId = useNavigationStore((state) => state.currentFocusId);
-  const userPreferences = useUserPreferences();
-  const preferencesLoaded = userPreferences != null;
-  const autoplayEnabled = preferencesLoaded
-    ? userPreferences.autoplayGameTrailers !== false
-    : false;
+  const preferencesLoaded = true;
+  const autoplayEnabled = false;
+  const suspended = useGalleryPlaybackSuspended();
+  useEffect(() => {
+    if (suspended) {
+      setViewerIndex(null);
+      setPresentation(null);
+    }
+  }, [suspended]);
 
   const mediaItems: MediaItem[] = useMemo(() => {
     const items: MediaItem[] = [];
@@ -593,6 +597,12 @@ export function ScreenshotCarousel({
             !!presentation?.borrowedVideoIds.includes(item.id));
         const active = borrowed && presentation?.activeVideoId === item.id;
 
+        if (suspended) return createPortal(
+          <img src={item.poster ?? item.thumbnail} alt={item.alt} loading="lazy" className="game-page__media-carousel-image" />,
+          host.container,
+          item.id
+        );
+
         return createPortal(
           <GalleryVideoPlayer
             ref={(handle) => {
@@ -624,7 +634,7 @@ export function ScreenshotCarousel({
         );
       })}
 
-      {viewerIndex !== null && (
+      {!suspended && viewerIndex !== null && (
         <MediaViewer
           items={mediaItems}
           index={viewerIndex}
