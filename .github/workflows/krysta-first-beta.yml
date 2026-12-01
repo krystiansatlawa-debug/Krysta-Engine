@@ -14,7 +14,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: krysta-release-1-0-55
+  group: krysta-release-1-0-56
   cancel-in-progress: true
 
 jobs:
@@ -31,7 +31,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install dependencies
         run: yarn --frozen-lockfile
-      - name: Type-check Krysta 1.0.55 Windows release
+      - name: Type-check Krysta 1.0.56 Windows release
         run: yarn typecheck
       - name: Run Windows release regressions
         run: >
@@ -87,6 +87,8 @@ jobs:
           src/main/services/cloud-save/krysta-native-path.test.ts
           src/main/services/cloud-save/cloud-save-contract.test.ts
           src/main/services/cloud-save/merge-user-variant-snapshots.test.ts
+          src/renderer/src/pages/game-details/cloud-save-v2/cloud-save-v2-file-tree.test.ts
+          src/renderer/src/pages/game-launcher/game-launcher-state.test.ts
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -109,8 +111,8 @@ jobs:
           $base = (Get-Content package.json -Raw | ConvertFrom-Json).version
           if ($base -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid Hydra base package version' }
           "MAIN_VITE_KRYSTA_HYDRA_BASE=$base" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      - name: Set Krysta 1.0.55 version
-        run: npm version 1.0.55 --no-git-tag-version --ignore-scripts
+      - name: Set Krysta 1.0.56 version
+        run: npm version 1.0.56 --no-git-tag-version --ignore-scripts
       - name: Check optional desktop Google OAuth configuration
         shell: pwsh
         env:
@@ -133,25 +135,25 @@ jobs:
       - name: Upload test installers
         uses: actions/upload-artifact@v4
         with:
-          name: Krysta-1.0.55-windows
+          name: Krysta-1.0.56-windows
           path: dist/*.exe
           if-no-files-found: error
           retention-days: 7
 
-      - name: Publish Krysta 1.0.55 stable release
+      - name: Publish Krysta 1.0.56 stable release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = 'v1.0.55'
-          $files = @('dist/krysta-launcher-1.0.55-setup.exe', 'dist/krysta-launcher-1.0.55-portable.exe')
+          $tag = 'v1.0.56'
+          $files = @('dist/krysta-launcher-1.0.56-setup.exe', 'dist/krysta-launcher-1.0.56-portable.exe')
           foreach ($file in $files) { if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing release installer: $file" } }
           gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null
           if ($LASTEXITCODE -eq 0) { throw 'Release already exists; refusing to overwrite' }
           $hashes = $files | ForEach-Object { $h = Get-FileHash -LiteralPath $_ -Algorithm SHA256; "$($h.Hash.ToLowerInvariant())  $(Split-Path $_ -Leaf)" }
-          $hashes | Set-Content -LiteralPath 'dist/krysta-launcher-1.0.55-sha256.txt' -Encoding ascii
-          $files += 'dist/krysta-launcher-1.0.55-sha256.txt'
+          $hashes | Set-Content -LiteralPath 'dist/krysta-launcher-1.0.56-sha256.txt' -Encoding ascii
+          $files += 'dist/krysta-launcher-1.0.56-sha256.txt'
           if (Test-Path -LiteralPath 'dist/latest.yml') { $files += 'dist/latest.yml' }
           $files += @(Get-ChildItem -Path 'dist/*.blockmap' -File | ForEach-Object { $_.FullName })
-          gh release create $tag @files --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'Krysta Launcher 1.0.55 - Poprawka sciezek Hydra Cloud' --latest --notes 'Poprawiono obsluge natywnych sciezek Windows oraz aliasow zatwierdzonych katalogow zapisow. Zachowano blokade niebezpiecznych przekierowan. Dodano szczegoly bledu i ponawianie wykrywania w oknie zapisow oraz testy regresji.'
+          gh release create $tag @files --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'Krysta Launcher 1.0.56 - Hydra Cloud i automatyczna synchronizacja' --latest --notes 'Oryginalne komponenty Hydra Cloud i drzewo plikow. Google Drive: automatyczny priorytet lokalnych zapisow bez pytan, synchronizacja przed i po grze, jedna aktualna zweryfikowana kopia, szybszy podglad lokalizacji, poprawiony status synchronizacji i ramka okna uruchamiania. Starsze kopie lokalne zachowano, starsze zweryfikowane kopie Drive trafiaja do kosza po udanym przeslaniu. Instalator i portable dla Windows x64.'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
