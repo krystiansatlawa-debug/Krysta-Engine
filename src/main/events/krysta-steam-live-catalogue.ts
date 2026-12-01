@@ -1,6 +1,6 @@
 import { ipcMain, net } from "electron";
 import { hasTrackedGamesRunning, onTrackedGamesRunningChange } from "@main/services/game-running-state";
-import { makeSteamCatalogueURL, parseSteamCatalogueRows, steamCatalogueModes, type SteamCatalogueMode, type SteamCataloguePage } from "@main/services/steam-live-catalogue";
+import { makeSteamCatalogueURL, parseSteamCatalogueRows, parseSteamFeatured, steamCatalogueModes, type SteamCatalogueMode, type SteamCataloguePage } from "@main/services/steam-live-catalogue";
 
 const cache = new Map<string, SteamCataloguePage>();
 const pending = new Map<string, Promise<SteamCataloguePage>>();
@@ -28,9 +28,10 @@ async function getPage(mode: unknown, query: unknown, offset: unknown, tag: unkn
       const raw = await response.text();
       if (raw.length > 2_000_000) throw new Error("Steam response too large");
       const data = JSON.parse(raw);
-      if (typeof data.results_html !== "string" || !Number.isSafeInteger(data.total_count) || data.total_count < 0) throw new Error("Invalid Steam catalogue response");
       controller.signal.throwIfAborted();
-      const page = { games: parseSteamCatalogueRows(data.results_html), total: data.total_count, offset, checkedAt: Date.now() };
+      if (mode !== "featured" && (typeof data.results_html !== "string" || !Number.isSafeInteger(data.total_count) || data.total_count < 0)) throw new Error("Invalid Steam catalogue response");
+      const games = mode === "featured" ? parseSteamFeatured(data) : parseSteamCatalogueRows(data.results_html);
+      const page = { games, total: mode === "featured" ? games.length : data.total_count, offset, checkedAt: Date.now() };
       if (page.total > offset && !page.games.length) throw new Error("Steam catalogue format changed");
       cache.delete(key);
       cache.set(key, page);
