@@ -325,6 +325,8 @@ export function GameDetailsContent() {
       }, 500);
       return () => clearTimeout(timer);
     }
+
+    return undefined;
   }, [searchParams, objectId]);
 
   const userPreferences = useAppSelector(
