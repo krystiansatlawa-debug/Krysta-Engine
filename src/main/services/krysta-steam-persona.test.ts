@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseLocalSteamPersona, replacePersonaOnly } from "./krysta-steam-persona";
+import { parseLocalSteamPersona, replacePersonaOnly } from "./krysta-steam-persona.js";
 
 test("reads only the most recent Steam public persona", () => {
   const vdf = '"users" { "76561198000000001" { "AccountName" "private" "PersonaName" "Old" "MostRecent" "0" } "76561198000000002" { "AccountName" "secret" "PersonaName" "Łowca 42" "MostRecent" "1" } }';
