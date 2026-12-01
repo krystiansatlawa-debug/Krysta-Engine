@@ -49,6 +49,7 @@ type Settings = {
   limitGb?: number; // legacy setting, ignored
   hotkey: string;
   hotkeyVersion: 1;
+  encoderPreferenceVersion?: 1;
   controllerCombo: ScreenshotGamepadButton[];
   folder?: string;
 };
@@ -95,9 +96,10 @@ const defaults: Settings = {
   quality: 1080,
   fps: 30,
   codec: "auto",
-  hardwareOnly: true,
+  hardwareOnly: false,
   hotkey: "F9",
   hotkeyVersion: 1,
+  encoderPreferenceVersion: 1,
   controllerCombo: [],
 };
 const durations = [5, 10, 15, 30, 45, 60],
@@ -129,7 +131,7 @@ async function prepareHardwareEncoder(win: BrowserWindow): Promise<boolean> {
       throw error;
     });
     await win.webContents.executeJavaScript(
-      `${await muxerScript}\n;void (globalThis.krystaRecordingMuxer = Mediabunny);`
+      `(() => { const module = { exports: {} }; const exports = module.exports;\n${await muxerScript}\n; const api = typeof Mediabunny !== "undefined" ? Mediabunny : (typeof module.exports.canEncodeVideo === "function" ? module.exports : globalThis.Mediabunny); if (!api || typeof api.canEncodeVideo !== "function") throw Error("Recording muxer unavailable"); globalThis.krystaRecordingMuxer = api; })()`
     );
     return true;
   } catch {
@@ -158,6 +160,11 @@ function normalize(value: unknown, migrateLegacy = false): Settings | null {
     ...raw,
     hotkey,
     hotkeyVersion: defaults.hotkeyVersion,
+    // Existing automatic-mode installations inherited hardwareOnly=true.
+    // Migrate once to prefer hardware with a usable fallback; explicit codecs
+    // and future deliberate hardware-only choices retain their settings.
+    hardwareOnly: migrateLegacy && raw.encoderPreferenceVersion === undefined && (raw.codec ?? "auto") === "auto" ? false : (raw.hardwareOnly ?? defaults.hardwareOnly),
+    encoderPreferenceVersion: defaults.encoderPreferenceVersion,
     controllerCombo,
   };
   if (
@@ -614,6 +621,9 @@ async function openCapture(
   const captureSession = session.fromPartition("persist:krysta-recordings-worker");
   const win = new BrowserWindow({
     show: false,
+    frame: false,
+    hasShadow: false,
+    thickFrame: false,
     focusable: false,
     skipTaskbar: true,
     webPreferences: {
