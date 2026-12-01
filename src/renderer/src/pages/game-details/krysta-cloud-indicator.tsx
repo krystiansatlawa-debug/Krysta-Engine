@@ -21,10 +21,11 @@ function KrystaCloudPopup({shop,objectId,status,onClose}:{shop:string;objectId:s
   const {i18n}=useTranslation();
   const pl=i18n.language.startsWith("pl");
   const [cfg,setCfg]=useState<Awaited<ReturnType<typeof window.electron.krystaCloudConfig>>|null>(null);
-  type SavePreview = {count:number;files:string[]};
+  type SavePreview = {count:number;files:string[];at?:number};
   const [folder,setFolder]=useState<{folder:string|null;preview?:SavePreview|null}|null>(null);
   const [scanning,setScanning]=useState(false);
   const [scanError,setScanError]=useState("");
+  const [scanWaiting,setScanWaiting]=useState(false);
   const [scanRevision,setScanRevision]=useState(0);
   const [selection,setSelection]=useState<Awaited<ReturnType<typeof window.electron.krystaCloudSelection>>|null>(null);
   const [busy,setBusy]=useState(false);
@@ -52,20 +53,20 @@ function KrystaCloudPopup({shop,objectId,status,onClose}:{shop:string;objectId:s
       try{
         const value=await window.electron.krystaSaveFolderStatus(shop,objectId) as {folder:string|null;preview?:SavePreview|null};
         if(!active)return;
-        setFolder(value);
-        if(value.preview && !forceScan){setScanError("");return;}
+        setFolder(previous=>value.preview||previous?.folder!==value.folder?value:previous);
+        if(value.preview && !forceScan && Date.now()-(value.preview.at??0)<60_000){setScanError("");setScanWaiting(false);return;}
         if(Date.now()<nextScan)return;
         nextScan=Date.now()+60_000;
-        setScanning(true);
+        setScanning(true);setScanWaiting(false);
         const result=await window.electron.krystaSaveFolderScan(shop,objectId);
-        if(active){forceScan=false;setFolder({folder:result.folder,preview:result});setScanError("");}
+        if(active){forceScan=false;setFolder({folder:result.folder,preview:{...result,at:Date.now()}});setScanError("");setScanWaiting(false);}
       }catch(e){
-        if(/KRYSTA_CLOUD_BUSY|already running|close the game/i.test(String(e)))nextScan=Date.now()+5000;
+        if(/KRYSTA_CLOUD_BUSY|already running|close the game|AbortError/i.test(String(e))){nextScan=Date.now()+1500;if(active)setScanWaiting(true);}
         else if(active)setScanError(String(e).replace(/^Error: Error invoking remote method '[^']+': Error: /,""));
       }finally{running=false;if(active)setScanning(false);}
     };
     void refresh();
-    const timer=setInterval(()=>void refresh(),5000);
+    const timer=setInterval(()=>void refresh(),1500);
     return()=>{active=false;clearInterval(timer);};
   },[shop,objectId,scanRevision]);
   useEffect(()=>{
@@ -206,6 +207,7 @@ function KrystaCloudPopup({shop,objectId,status,onClose}:{shop:string;objectId:s
           </div>
         </div>
         {folder?.folder&&<p style={{overflowWrap:"anywhere",userSelect:"text"}}>{folder.folder}</p>}
+        {!!files.length&&(scanning||scanWaiting)&&<small>{pl?"Ostatnio wykryte pliki – odświeżanie w tle.":"Last detected files – refreshing in background."}</small>
         {files.length>0?<div className="cloud-save-v2__browser-local-tree">
           {files.map(file=><div key={file} className="cloud-save-v2__browser-local-row">
             <FileIcon size={18} className="cloud-save-v2__browser-tree-icon"/>
@@ -215,7 +217,7 @@ function KrystaCloudPopup({shop,objectId,status,onClose}:{shop:string;objectId:s
             </div>
           </div>)}
         </div>:<div className={`cloud-save-v2__browser-state ${scanError?"cloud-save-v2__browser-state--error":""}`}>
-          {scanError?<div style={{display:"grid",gap:12,maxWidth:"100%",overflowWrap:"anywhere"}}><span>{pl?"Nie udało się sprawdzić zapisów.":"Unable to scan saves."}</span><small style={{userSelect:"text"}}>{scanError}</small><Button theme="outline" disabled={scanning} onClick={()=>{setScanError("");setScanRevision(v=>v+1);}}>{pl?"Ponów wykrywanie":"Retry scan"}</Button></div>:saveCount===0?(pl?"Nie znaleziono zapisów.":"No saves found."):(pl?"Wyszukiwanie zapisów…":"Finding saves…")}
+          {scanError?<div style={{display:"grid",gap:12,maxWidth:"100%",overflowWrap:"anywhere"}}><span>{pl?"Nie udało się sprawdzić zapisów.":"Unable to scan saves."}</span><small style={{userSelect:"text"}}>{scanError}</small><Button theme="outline" disabled={scanning} onClick={()=>{setScanError("");setScanRevision(v=>v+1);}}>{pl?"Ponów wykrywanie":"Retry scan"}</Button></div>:saveCount===0?(pl?"Nie znaleziono zapisów.":"No saves found."):scanWaiting?(pl?"Oczekiwanie na zakończenie innej operacji chmury lub gry…":"Waiting for another cloud operation or game to finish…"):(pl?"Wyszukiwanie zapisów…":"Finding saves…")}
         </div>}
         {saveCount!==undefined&&saveCount>files.length&&<small>{pl?"Wyświetlono pierwsze 100 plików.":"Showing the first 100 files."}</small>}
       </div>
