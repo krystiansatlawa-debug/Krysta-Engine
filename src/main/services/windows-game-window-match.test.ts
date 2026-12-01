@@ -5,6 +5,7 @@ import {
   getWindowsProcessAncestryDiagnostics,
   isWindowsGameForegroundProcess,
   isWindowsWindowSource,
+  matchesWindowsGameExecutable,
 } from "./windows-game-window-match.js";
 
 describe("Windows game foreground process matching", () => {
@@ -220,5 +221,21 @@ describe("Windows process ancestry diagnostics", () => {
         { pid: 10, processFound: false },
       ]
     );
+  });
+});
+
+describe("Detached Windows game bootstrap", () => {
+  const configured = "C:/Games/Groundwork Simulator/GroundworkSimulator.exe";
+  const shipping = "c:/games/groundwork simulator/GroundworkSimulator/Binaries/Win64/GroundworkSimulator-Win64-Shipping.exe";
+  it("recognizes the actual game after the bootstrap process disappears", () => {
+    assert.equal(matchesWindowsGameExecutable(shipping, configured), true);
+    assert.equal(isWindowsGameForegroundProcess([{pid:300,exe:shipping,parentPid:1}],300,99,[configured]), true);
+  });
+  it("does not capture an identically named game in a different installation", () => {
+    assert.equal(matchesWindowsGameExecutable(shipping.replace("c:/games/", "d:/games/"), configured), false);
+  });
+  it("rejects unrelated binaries and ordinary helper windows", () => {
+    assert.equal(matchesWindowsGameExecutable(shipping.replace("GroundworkSimulator-Win64-Shipping.exe","Browser-Win64-Shipping.exe"),configured),false);
+    assert.equal(matchesWindowsGameExecutable("C:/Games/Groundwork Simulator/browser.exe",configured),false);
   });
 });
