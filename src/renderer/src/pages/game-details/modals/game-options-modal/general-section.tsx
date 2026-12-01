@@ -594,6 +594,7 @@ function AutoExecutableDiscovery({
   const active = useRef(true);
   const scanCounter = useRef(0);
   const binding = useRef(false);
+  const openFolderOnSelection = useRef(false);
   const setExecutable = async (filePath: string) => {
     if (binding.current || game.executablePath) return;
     binding.current = true;
@@ -617,6 +618,7 @@ function AutoExecutableDiscovery({
         filePath
       );
       if (active.current) {
+        if (openFolderOnSelection.current) window.electron.showItemInFolder(filePath);
         await updateGame();
         setMessage(
           pl
@@ -634,6 +636,7 @@ function AutoExecutableDiscovery({
   const discover = async (folder?: string, automatic = false, openFolder = false) => {
     if ((busy && !automatic) || binding.current || game.executablePath) return;
     const counter = ++scanCounter.current;
+    openFolderOnSelection.current = openFolder;
     setBusy(true);
     setMessage("");
     setSuggestions([]);
@@ -651,7 +654,6 @@ function AutoExecutableDiscovery({
         !game.hasActiveEpicImport
       ) {
         await setExecutable(result.automaticPath);
-        if (openFolder && active.current) window.electron.showItemInFolder(result.automaticPath);
         return;
       }
       setSuggestions(result.candidates);
@@ -661,8 +663,8 @@ function AutoExecutableDiscovery({
             ? "Wybierz właściwy plik z proponowanych:"
             : "Choose an executable from these suggestions:"
           : pl
-            ? "Nie znaleziono pewnego pliku EXE. Wskaż folder instalacji gry."
-            : "No likely EXE found. Select the game's installation folder."
+            ? "Nie znaleziono pewnego pliku EXE. Zamknij uruchomione gry lub wybierz folder ręcznie."
+            : "No likely EXE found. Close running games or choose the folder manually."
       );
     } catch (error) {
       if (active.current && counter === scanCounter.current)
