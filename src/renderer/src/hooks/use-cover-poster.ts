@@ -1,10 +1,21 @@
 import { useEffect, useState } from "react";
 
-const posterCache = new Map<string, string | null>();
+const posterCache = new Map<string, { poster: string | null; expiresAt: number }>();
+const readPoster = (url: string) => {
+  const entry = posterCache.get(url);
+  if (!entry) return undefined;
+  if (entry.expiresAt <= Date.now()) {
+    posterCache.delete(url);
+    return undefined;
+  }
+  posterCache.delete(url);
+  posterCache.set(url, entry);
+  return entry.poster;
+};
 const cachePoster = (url: string, poster: string | null) => {
   if (url.length + (poster?.length ?? 0) > 65536) return;
   posterCache.delete(url);
-  posterCache.set(url, poster);
+  posterCache.set(url, { poster, expiresAt: Date.now() + (poster === null ? 60_000 : 30 * 60_000) });
   while (posterCache.size > 64) {
     const oldest = posterCache.keys().next().value;
     if (oldest === undefined) break;
@@ -43,7 +54,7 @@ export function useCoverPoster(
   enabled: boolean
 ): string | null | undefined {
   const [poster, setPoster] = useState<string | null | undefined>(() =>
-    url && posterCache.has(url) ? posterCache.get(url) : undefined
+    url ? readPoster(url) : undefined
   );
 
   useEffect(() => {
@@ -52,8 +63,9 @@ export function useCoverPoster(
       return;
     }
 
-    if (posterCache.has(url)) {
-      setPoster(posterCache.get(url) ?? null);
+    const cached = readPoster(url);
+    if (cached !== undefined) {
+      setPoster(cached);
       return;
     }
 
