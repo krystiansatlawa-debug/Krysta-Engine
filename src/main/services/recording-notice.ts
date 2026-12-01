@@ -23,6 +23,8 @@ export async function showRecordingNotice(
     x: display.workArea.x + display.workArea.width - width - 18,
     y: display.workArea.y + 18,
     width, height,
+    useContentSize: true,
+    autoHideMenuBar: true,
     frame: false,
     show: false,
     transparent: true,
@@ -44,6 +46,8 @@ export async function showRecordingNotice(
   });
   overlay = win;
   try {
+    win.removeMenu();
+    win.setMenuBarVisibility(false);
     win.setIgnoreMouseEvents(true);
     win.setAlwaysOnTop(true, "screen-saver", 1);
     await win.loadFile(toastHtml, { query: { state, shortcut, title } });
