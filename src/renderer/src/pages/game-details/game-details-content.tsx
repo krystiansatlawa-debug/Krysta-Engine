@@ -74,6 +74,10 @@ const processMediaElements = (document: Document) => {
   // Handle videos the same way
   const $videos = Array.from(document.querySelectorAll("video"));
   $videos.forEach(($video) => {
+    // Embedded store descriptions must not start decoding trailers by themselves.
+    $video.removeAttribute("autoplay");
+    $video.preload = "none";
+    $video.controls = true;
     $video.removeAttribute("width");
     $video.removeAttribute("height");
     $video.removeAttribute("style");
