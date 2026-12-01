@@ -12,7 +12,6 @@ import {
   useCoverPoster,
   isAnimatedCoverCandidate,
   useAppSelector,
-  useAnimatedSourceWarmup,
   useCatalogueImage,
 } from "@renderer/hooks";
 import {
@@ -148,10 +147,6 @@ export const LibraryGameCard = memo(function LibraryGameCard({
     isAnimatedCover && !isCoverHovered && !autoplayAnimatedArtwork;
   const isAwaitingPoster = shouldHoldFrame && coverPoster === undefined;
 
-  useAnimatedSourceWarmup(
-    activeImageSource,
-    isAnimatedCover && !autoplayAnimatedArtwork && Boolean(coverPoster)
-  );
   const displayImageSource =
     shouldHoldFrame && coverPoster
       ? resolveImageSource(coverPoster)
@@ -220,6 +215,7 @@ export const LibraryGameCard = memo(function LibraryGameCard({
             aria-hidden="true"
             className="library-game-card__classics-backdrop"
             loading="lazy"
+            decoding="async"
             onError={handleImageError}
           />
           <img
@@ -227,6 +223,7 @@ export const LibraryGameCard = memo(function LibraryGameCard({
             alt={game.title}
             className="library-game-card__classics-image"
             loading="lazy"
+            decoding="async"
             onError={handleImageError}
           />
         </div>
