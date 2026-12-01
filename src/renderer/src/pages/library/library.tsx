@@ -1,4 +1,5 @@
 import {
+  memo,
   useDeferredValue,
   useEffect,
   useLayoutEffect,
@@ -187,6 +188,61 @@ const SORT_OPTIONS: SortOption[] = [
   "custom",
 ];
 
+// Stable scalar geometry and callbacks let React skip unchanged tiles on
+// virtualizer scroll updates, including their quick-play button and wrapper.
+const LibraryGridTile = memo(function LibraryGridTile({
+  game, orderKey, left, top, width, height, large, enabled, animated,
+  isDragSource, canPlay, playLabel, deferDetails, onContextMenu, onPlay,
+}: {
+  game: LibraryGame;
+  orderKey: string;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  large: boolean;
+  enabled: boolean;
+  animated: boolean;
+  isDragSource: boolean;
+  canPlay: boolean;
+  playLabel: string;
+  deferDetails: boolean;
+  onContextMenu: (game: LibraryGame, position: { x: number; y: number }) => void;
+  onPlay: (game: LibraryGame) => void;
+}) {
+  return (
+    <LibrarySortableGame
+      orderKey={orderKey}
+      enabled={enabled}
+      animated={animated}
+      isDragSource={isDragSource}
+      style={{
+        transform: `translate3d(${left}px, ${top}px, 0)`,
+        width,
+        height,
+      }}
+    >
+      {large ? (
+        <LibraryGameCardLarge game={game} onContextMenu={onContextMenu} deferDetails={deferDetails} />
+      ) : (
+        <LibraryGameCard game={game} onContextMenu={onContextMenu} />
+      )}
+      {canPlay && (
+        <Button
+          size="small"
+          className="library-sortable-game__play"
+          draggable={false}
+          aria-label={`${playLabel}: ${game.title}`}
+          onClick={() => onPlay(game)}
+        >
+          <PlayIcon size={14} />
+          {playLabel}
+        </Button>
+      )}
+    </LibrarySortableGame>
+  );
+});
+
 export default function Library() {
   const { library, updateLibrary } = useLibrary();
   const { showErrorToast, showSuccessToast } = useToast();
@@ -319,6 +375,7 @@ export default function Library() {
   const gamesScrollRef = useRef<HTMLDivElement>(null);
   const [containerWidth, setContainerWidth] = useState(0);
   const [isGamesScrolled, setIsGamesScrolled] = useState(false);
+  const isGamesScrolledRef = useRef(false);
   const [isHeaderHidden, setIsHeaderHidden] = useState(false);
   const isHeaderHiddenRef = useRef(false);
 
@@ -329,7 +386,11 @@ export default function Library() {
 
   const handleGamesScroll = useCallback(
     (event: React.UIEvent<HTMLDivElement>) => {
-      setIsGamesScrolled(event.currentTarget.scrollTop > 0);
+      const scrolled = event.currentTarget.scrollTop > 0;
+      if (scrolled !== isGamesScrolledRef.current) {
+        isGamesScrolledRef.current = scrolled;
+        setIsGamesScrolled(scrolled);
+      }
     },
     []
   );
@@ -339,20 +400,17 @@ export default function Library() {
     if (!el) return;
 
     const handleWheel = (event: WheelEvent) => {
-      if (event.deltaY > 0) {
-        if (!isHeaderHiddenRef.current) {
-          event.preventDefault();
-          el.scrollTo({ top: el.scrollTop, behavior: "auto" });
-          setHeaderHidden(true);
-        }
+      // Never consume the first wheel event or synchronously reset scrollTop.
+      // Let Chromium handle scrolling on its compositor whenever possible.
+      if (event.ctrlKey || event.deltaY === 0 || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
+      if (event.deltaY > 0 && !isHeaderHiddenRef.current) {
+        setHeaderHidden(true);
       } else if (event.deltaY < 0 && isHeaderHiddenRef.current) {
-        event.preventDefault();
-        el.scrollTo({ top: el.scrollTop, behavior: "auto" });
         setHeaderHidden(false);
       }
     };
 
-    el.addEventListener("wheel", handleWheel, { passive: false });
+    el.addEventListener("wheel", handleWheel, { passive: true });
     return () => el.removeEventListener("wheel", handleWheel);
   }, [setHeaderHidden]);
 
@@ -420,6 +478,9 @@ export default function Library() {
   const { t } = useTranslation(["library", "sidebar", "game_details"]);
   const playLabel = t("play", { ns: "game_details" });
   const navigate = useNavigate();
+  const handleQuickPlay = useCallback((game: LibraryGame) => {
+    navigate(buildGameDetailsPath(game), { state: { quickPlayGameId: game.id } });
+  }, [navigate]);
 
   const pendingPatches = useKrystaPendingPatches();
   const hasRestoredCollection = useRef(false);
@@ -1163,18 +1224,18 @@ export default function Library() {
   const virtualRows = rowVirtualizer.getVirtualItems();
   const firstVisibleRow = virtualRows[0]?.index ?? 0;
   const lastVisibleRow = virtualRows[virtualRows.length - 1]?.index ?? -1;
-  const visiblePlacements = gridLayout.placements.slice(
+  const visiblePlacements = useMemo(() => gridLayout.placements.slice(
     firstVisibleRow * gridLayout.columnCount,
     (lastVisibleRow + 1) * gridLayout.columnCount
-  );
+  ), [gridLayout, firstVisibleRow, lastVisibleRow]);
 
-  const renderedPlacements = dragPreview
+  const renderedPlacements = useMemo(() => dragPreview
     ? [...visiblePlacements].sort(
         (a, b) =>
           (dragPreview.restingIndex.get(a.key) ?? Number.MAX_SAFE_INTEGER) -
           (dragPreview.restingIndex.get(b.key) ?? Number.MAX_SAFE_INTEGER)
       )
-    : visiblePlacements;
+    : visiblePlacements, [dragPreview, visiblePlacements]);
 
   useLayoutEffect(() => {
     const settle = pendingSettleRef.current;
@@ -1587,46 +1648,24 @@ export default function Library() {
                       (game.discs?.length ?? 0) > 0));
 
                 return (
-                  <LibrarySortableGame
+                  <LibraryGridTile
                     key={placement.key}
+                    game={game}
                     orderKey={placement.key}
+                    left={box.left}
+                    top={box.top}
+                    width={box.width}
+                    height={box.height}
+                    large={viewMode === "large"}
                     enabled={isCustomOrder}
                     animated={isReordering}
                     isDragSource={dragPreview?.sourceKey === placement.key}
-                    style={{
-                      transform: `translate3d(${box.left}px, ${box.top}px, 0)`,
-                      width: box.width,
-                      height: box.height,
-                    }}
-                  >
-                    {viewMode === "large" ? (
-                      <LibraryGameCardLarge
-                        game={game}
-                        onContextMenu={handleOpenContextMenu}
-                      />
-                    ) : (
-                      <LibraryGameCard
-                        game={game}
-                        onContextMenu={handleOpenContextMenu}
-                      />
-                    )}
-                    {canPlay && (
-                      <Button
-                        size="small"
-                        className="library-sortable-game__play"
-                        draggable={false}
-                        aria-label={`${playLabel}: ${game.title}`}
-                        onClick={() =>
-                          navigate(buildGameDetailsPath(game), {
-                            state: { quickPlayGameId: game.id },
-                          })
-                        }
-                      >
-                        <PlayIcon size={14} />
-                        {playLabel}
-                      </Button>
-                    )}
-                  </LibrarySortableGame>
+                    canPlay={canPlay}
+                    playLabel={playLabel}
+                    deferDetails={viewMode === "large" && rowVirtualizer.isScrolling}
+                    onContextMenu={handleOpenContextMenu}
+                    onPlay={handleQuickPlay}
+                  />
                 );
               })}
             </div>
