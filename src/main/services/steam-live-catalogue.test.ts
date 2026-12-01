@@ -40,3 +40,18 @@ test("most played rows retain player counts and omit price", async () => {
   assert.equal(games[0].players,"1234");
   assert.ok(!JSON.stringify(games).includes("999"));
 });
+
+test("uses actual Steam hashed artwork and rejects external or wrong-game images", async () => {
+  const image = "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/123/abc123/capsule_sm_120.jpg?t=42";
+  const row = '<a class="search_result_row" href="https://store.steampowered.com/app/123/Game/"><div class="search_capsule"><img data-src="' + image + '" src="https://untrusted.example/apps/123/header.jpg"></div><span class="title">Game</span></a>';
+  const items = await parseSteamCatalogueRows(row);
+  assert.equal(items[0].image, image);
+  const featured = parseSteamFeatured({featured_win: [
+    {id:123,name:"Game",type:0,large_capsule_image:image},
+    {id:456,name:"Other",type:0,header_image:image},
+    {id:789,name:"External",type:0,header_image:"https://untrusted.example/apps/789/header.jpg"}
+  ]});
+  assert.equal(featured[0].image,image);
+  assert.equal(featured[1].image,"https://cdn.akamai.steamstatic.com/steam/apps/456/header.jpg");
+  assert.equal(featured[2].image,"https://cdn.akamai.steamstatic.com/steam/apps/789/header.jpg");
+});
