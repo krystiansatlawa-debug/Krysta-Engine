@@ -301,11 +301,17 @@ async function discoverLocalFiles(shop: GameShop, id: string, signal?: AbortSign
   signal?.throwIfAborted();
   const paths = new Map<string, string>();
   const canonicalSources: LocalGameSnapshotContext["sourceFiles"] = [];
-  for (const source of snapshot.sourceFiles) {
+  // Keep the native Hydra result and verify it with bounded parallel I/O,
+  // rather than waiting on three sequential filesystem calls for each file.
+  for (let offset=0;offset<snapshot.sourceFiles.length;offset+=16) {
     signal?.throwIfAborted();
-    const actual = await canonicalHydraSaveSource(source.absolutePath, source.localBindings.concretePath);
-    canonicalSources.push({...source, absolutePath:actual});
-    paths.set(comparablePath(actual), actual);
+    const batch=await Promise.all(snapshot.sourceFiles.slice(offset,offset+16).map(async source=>({
+      ...source, absolutePath:await canonicalHydraSaveSource(source.absolutePath,source.localBindings.concretePath),
+    })));
+    for(const source of batch){
+      canonicalSources.push(source);
+      paths.set(comparablePath(source.absolutePath),source.absolutePath);
+    }
   }
   onSnapshot?.({...snapshot, sourceFiles:canonicalSources});
   return [...paths.values()].sort();
