@@ -18,6 +18,22 @@ const TRUSTED_REMOTE_URL_PATTERN =
   /^https:\/\/(?:[a-z0-9-]+\.)*(?:steamgriddb\.com|losbroxas\.org|steamstatic\.com|akamaihd\.net|launchbox-app\.com)(?::443)?\/[^\s]*$/i;
 
 const inflightPosters = new Map<string, Promise<string | null>>();
+const MAX_ACTIVE_POSTERS = 2;
+const MAX_PENDING_POSTERS = 32;
+let activePosters = 0;
+const waitingPosters: (() => void)[] = [];
+
+async function withPosterSlot<T>(task: () => Promise<T>): Promise<T> {
+  if (activePosters < MAX_ACTIVE_POSTERS) activePosters++;
+  else await new Promise<void>(resolve => waitingPosters.push(resolve));
+  try {
+    return await task();
+  } finally {
+    const next = waitingPosters.pop();
+    if (next) next();
+    else activePosters--;
+  }
+}
 
 const hashUrl = (url: string) =>
   crypto.createHash("sha256").update(url).digest("hex").slice(0, 32);
@@ -68,6 +84,7 @@ const downloadRemote = async (
     responseType: "arraybuffer",
     headers:
       endByte === undefined ? undefined : { Range: `bytes=0-${endByte}` },
+    timeout: 15_000,
     maxContentLength: MAX_SOURCE_BYTES,
     maxBodyLength: MAX_SOURCE_BYTES,
     maxRedirects: 0,
@@ -186,7 +203,9 @@ export const getCoverPoster = async (url: string): Promise<string | null> => {
   const existing = inflightPosters.get(url);
   if (existing !== undefined) return existing;
 
-  const request = buildCoverPoster(url)
+  if (inflightPosters.size >= MAX_PENDING_POSTERS) return null;
+
+  const request = withPosterSlot(() => buildCoverPoster(url))
     .catch((error) => {
       logger.warn("Failed to build cover poster", error);
       return null;
