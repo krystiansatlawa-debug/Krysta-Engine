@@ -786,8 +786,8 @@ export const GalleryVideoPlayer = forwardRef<
   {
     item,
     variant,
-    autoPlay = true,
-    loadOnDemand = false,
+    autoPlay = false,
+    loadOnDemand = true,
     isFullscreen = false,
     controlsHidden: viewerControlsHidden = false,
     className,
@@ -803,6 +803,15 @@ export const GalleryVideoPlayer = forwardRef<
   const isInline = variant === "inline";
   const videoRef = useRef<HTMLVideoElement>(null);
   const qualityMenuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const video = videoRef.current;
+    return () => {
+      if (!video) return;
+      video.pause();
+      video.removeAttribute("src");
+      video.load();
+    };
+  }, []);
   const pendingRestoreRef = useRef<PendingRestore | null>({
     time: 0,
     play: autoPlay,
