@@ -14,7 +14,7 @@ import { CornersOut, Play } from "@phosphor-icons/react";
 import useEmblaCarousel from "embla-carousel-react";
 import { Tooltip } from "react-tooltip";
 import { gameDetailsContext } from "@renderer/context";
-import { useAppSelector } from "@renderer/hooks";
+import { useGalleryPlaybackSuspended } from "./use-gallery-playback-suspended";
 import {
   GALLERY_PAGE_TOOLTIP_ID,
   SEEK_STEP_SECONDS,
@@ -60,10 +60,8 @@ export interface GalleryMediaItem {
 export function GallerySlider() {
   const { shopDetails } = useContext(gameDetailsContext);
   const { t } = useTranslation("game_details");
-  const userPreferences = useAppSelector(
-    (state) => state.userPreferences.value
-  );
-  const autoplayEnabled = userPreferences?.autoplayGameTrailers !== false;
+  const autoplayEnabled = false;
+  const suspended = useGalleryPlaybackSuspended();
 
   const [emblaRef, emblaApi] = useEmblaCarousel({
     loop: false,
@@ -80,6 +78,12 @@ export function GallerySlider() {
   const [presentation, setPresentation] =
     useState<GalleryViewerPresentation | null>(null);
   const [videoHoldsChrome, setVideoHoldsChrome] = useState(true);
+  useEffect(() => {
+    if (suspended) {
+      setLightbox(null);
+      setPresentation(null);
+    }
+  }, [suspended]);
   const mediaItemsRef = useRef<GalleryMediaItem[]>([]);
   const previewDrag = useDragScroll();
   const playerHandlesRef = useRef(new Map<string, GalleryVideoPlayerHandle>());
@@ -135,7 +139,7 @@ export function GallerySlider() {
 
       const selectedId = mediaItemsRef.current[newIndex]?.id;
       playerHandlesRef.current.forEach((handle, id) => {
-        if (id === selectedId && autoplayEnabled) {
+        if (id === selectedId && autoplayEnabled && !suspended) {
           handle.play();
         } else {
           handle.pause();
@@ -149,7 +153,7 @@ export function GallerySlider() {
     return () => {
       emblaApi.off("select", onSelect);
     };
-  }, [emblaApi, autoplayEnabled]);
+  }, [emblaApi, autoplayEnabled, suspended]);
 
   const mediaItems = useMemo(() => {
     const items: GalleryMediaItem[] = [];
@@ -217,6 +221,7 @@ export function GallerySlider() {
 
   const openLightbox = useCallback(
     (index: number, fullscreen: boolean) => {
+      if (suspended) return;
       const target = mediaItems[index];
 
       mediaItems.forEach((item) => {
@@ -240,7 +245,7 @@ export function GallerySlider() {
       });
       setLightbox({ index, fullscreen, chromeHidden });
     },
-    [mediaItems]
+    [mediaItems, suspended]
   );
 
   const closeLightbox = useCallback(
@@ -396,7 +401,9 @@ export function GallerySlider() {
                     host={videoHosts.get(item.id)!}
                     mode="home"
                   />
-                  {createPortal(
+                  {suspended ? (
+                    <img className="gallery-slider__media" src={item.poster ?? item.thumbnail} alt={item.alt} loading="lazy" />
+                  ) : createPortal(
                     renderVideoPlayer(item, index),
                     videoHosts.get(item.id)!.container
                   )}
@@ -497,7 +504,7 @@ export function GallerySlider() {
       )}
 
       <GalleryLightbox
-        visible={lightbox !== null}
+        visible={!suspended && lightbox !== null}
         autoplay={autoplayEnabled}
         items={mediaItems}
         index={lightbox?.index ?? 0}
