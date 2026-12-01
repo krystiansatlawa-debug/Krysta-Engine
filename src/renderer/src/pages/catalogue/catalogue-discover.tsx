@@ -81,19 +81,20 @@ export default function CatalogueDiscover() {
   useEffect(() => {
     if (!home) return;
     let active = true, busy = false;
-    const refresh = async () => {
+    const refresh = async (force = false) => {
       if (document.hidden || busy || !active) return;
       busy = true;
       try {
-        const page = await window.electron.getKrystaSteamLiveCatalogue("featured", "", 0, null, language);
+        const page = await window.electron.getKrystaSteamLiveCatalogue("featured", "", 0, null, language, force);
         if (active) { setFeatured(page); setSlide(n => Math.min(n, Math.max(0,page.games.length-1))); }
       } catch { /* Leave the last successful featured list visible. */ }
       finally { busy = false; }
     };
-    void refresh();
-    const timer = window.setInterval(refresh, 5 * 60_000);
-    document.addEventListener("visibilitychange", refresh);
-    return () => { active = false; window.clearInterval(timer); document.removeEventListener("visibilitychange", refresh); };
+    const onVisible = () => { void refresh(); };
+    void refresh(retry > 0);
+    const timer = window.setInterval(onVisible, 5 * 60_000);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => { active = false; window.clearInterval(timer); document.removeEventListener("visibilitychange", onVisible); };
   }, [home, language, retry]);
   useEffect(() => {
     if (!home) return;
@@ -128,7 +129,7 @@ export default function CatalogueDiscover() {
     scroll.current?.scrollIntoView({block: "start"});
   };
   const page = snapshot?.key === key ? snapshot.page : null;
-  const games = page?.games ?? [];
+  const games = home ? (page?.games ?? []).slice(0, 10) : page?.games ?? [];
   const preview = games.find(g => g.id === hover) ?? games[0];
   const hero = featured?.games[slide];
   return <section className="catalogue-discover steam-live">
@@ -163,7 +164,8 @@ export default function CatalogueDiscover() {
         </article>)}</div>
         {preview && <aside className="catalogue-discover__preview"><Link to={buildGameDetailsPath(asGame(preview))}><strong>{preview.title}</strong><Cover game={preview}/><small>{preview.players ? preview.players + (pl ? " graczy teraz" : " players now") : preview.release}</small><small>{preview.review}</small></Link></aside>}
       </div>}
-      {page && <nav className="steam-live__controls">
+      {home && page && page.total > games.length && <div className="steam-live__controls"><Button theme="outline" onClick={() => update("trending",null,"")}>{pl ? "Zobacz wszystkie nowe i popularne" : "See all new & trending"}</Button></div>}
+      {!home && page && <nav className="steam-live__controls">
         <Button theme="outline" disabled={offset === 0 || loading} onClick={() => update(mode,tag,query,Math.max(0,offset-PAGE_SIZE))}>{pl ? "Poprzednia" : "Previous"}</Button>
         <span>{Math.floor(offset/PAGE_SIZE)+1} / {Math.max(1,Math.ceil(page.total/PAGE_SIZE))}</span>
         <Button theme="outline" disabled={offset+PAGE_SIZE >= page.total || loading} onClick={() => update(mode,tag,query,offset+PAGE_SIZE)}>{pl ? "Następna" : "Next"}</Button>
