@@ -1,6 +1,6 @@
 import { ipcMain, net } from "electron";
 import { hasTrackedGamesRunning, onTrackedGamesRunningChange } from "@main/services/game-running-state";
-import { makeSteamCatalogueURL, parseSteamCatalogueRows, parseSteamFeatured, steamCatalogueModes, type SteamCatalogueMode, type SteamCataloguePage } from "@main/services/steam-live-catalogue";
+import { makeSteamCatalogueURL, parseSteamCatalogueRows, parseSteamFeatured, parseSteamMostPlayed, STEAM_CATALOGUE_PAGE_SIZE, steamCatalogueModes, type SteamCatalogueMode, type SteamCataloguePage } from "@main/services/steam-live-catalogue";
 
 const cache = new Map<string, SteamCataloguePage>();
 const pending = new Map<string, Promise<SteamCataloguePage>>();
@@ -12,7 +12,7 @@ async function getPage(mode: unknown, query: unknown, offset: unknown, tag: unkn
       (tag !== null && (typeof tag !== "number" || !Number.isSafeInteger(tag) || tag <= 0 || tag > 1_000_000)))
     throw new Error("Invalid Steam catalogue request");
   const url = makeSteamCatalogueURL(mode as SteamCatalogueMode, query, offset, tag as number | null, lang === "polish" ? "polish" : "english");
-  const key = url.href;
+  const key = mode === "played" ? url.href + "#" + offset : url.href;
   const cached = cache.get(key);
   if (cached && (Date.now() - cached.checkedAt < TTL || hasTrackedGamesRunning())) return cached;
   if (hasTrackedGamesRunning()) throw new Error("Catalogue refresh paused during gameplay");
@@ -23,16 +23,25 @@ async function getPage(mode: unknown, query: unknown, offset: unknown, tag: unkn
   const unsubscribe = onTrackedGamesRunningChange(() => { if (hasTrackedGamesRunning()) controller.abort(); });
   const task = (async () => {
     try {
-      const response = await net.fetch(key, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]) });
+      const response = await net.fetch(url.href, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]) });
       if (!response.ok) throw new Error("Steam catalogue unavailable");
       const raw = await response.text();
       if (raw.length > 2_000_000) throw new Error("Steam response too large");
-      const data = JSON.parse(raw);
       controller.signal.throwIfAborted();
-      if (mode !== "featured" && (typeof data.results_html !== "string" || !Number.isSafeInteger(data.total_count) || data.total_count < 0)) throw new Error("Invalid Steam catalogue response");
-      const games = mode === "featured" ? parseSteamFeatured(data) : await parseSteamCatalogueRows(data.results_html);
+      let games: SteamCataloguePage["games"];
+      let total: number;
+      if (mode === "played") {
+        const chart = await parseSteamMostPlayed(raw);
+        total = chart.length;
+        games = chart.slice(offset, offset + STEAM_CATALOGUE_PAGE_SIZE);
+      } else {
+        const data = JSON.parse(raw);
+        if (mode !== "featured" && (typeof data.results_html !== "string" || !Number.isSafeInteger(data.total_count) || data.total_count < 0)) throw new Error("Invalid Steam catalogue response");
+        games = mode === "featured" ? parseSteamFeatured(data) : await parseSteamCatalogueRows(data.results_html);
+        total = mode === "featured" ? games.length : data.total_count;
+      }
       controller.signal.throwIfAborted();
-      const page = { games, total: mode === "featured" ? games.length : data.total_count, offset, checkedAt: Date.now() };
+      const page = { games, total, offset, checkedAt: Date.now() };
       if (page.total > offset && !page.games.length) throw new Error("Steam catalogue format changed");
       cache.delete(key);
       cache.set(key, page);
