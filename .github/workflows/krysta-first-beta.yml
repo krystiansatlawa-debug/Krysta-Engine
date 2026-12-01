@@ -16,7 +16,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: krysta-release-1-0-58
+  group: krysta-release-1-0-59
   cancel-in-progress: false
 
 jobs:
@@ -33,7 +33,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install dependencies
         run: yarn --frozen-lockfile
-      - name: Type-check Krysta 1.0.58 Windows release
+      - name: Type-check Krysta 1.0.59 Windows release
         run: yarn typecheck
       - name: Run Windows release regressions
         run: >
@@ -96,6 +96,8 @@ jobs:
           src/main/services/achievements/smart-steam-emu-achievements.test.ts
           src/main/services/cloud-save/krysta-extra-save-locations.test.ts
           src/main/services/achievement-notification-presenter.test.ts
+          src/main/services/krysta-steam-persona.test.ts
+          src/main/services/catalogue-refresh-cache.test.ts
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -118,8 +120,8 @@ jobs:
           $base = (Get-Content package.json -Raw | ConvertFrom-Json).version
           if ($base -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid Hydra base package version' }
           "MAIN_VITE_KRYSTA_HYDRA_BASE=$base" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      - name: Set Krysta 1.0.58 version
-        run: npm version 1.0.58 --no-git-tag-version --ignore-scripts
+      - name: Set Krysta 1.0.59 version
+        run: npm version 1.0.59 --no-git-tag-version --ignore-scripts
       - name: Check optional desktop Google OAuth configuration
         shell: pwsh
         env:
@@ -142,25 +144,25 @@ jobs:
       - name: Upload test installers
         uses: actions/upload-artifact@v4
         with:
-          name: Krysta-1.0.58-windows
+          name: Krysta-1.0.59-windows
           path: dist/*.exe
           if-no-files-found: error
           retention-days: 7
 
-      - name: Publish Krysta 1.0.58 stable release
+      - name: Publish Krysta 1.0.59 stable release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = 'v1.0.58'
-          $files = @('dist/krysta-launcher-1.0.58-setup.exe', 'dist/krysta-launcher-1.0.58-portable.exe')
+          $tag = 'v1.0.59'
+          $files = @('dist/krysta-launcher-1.0.59-setup.exe', 'dist/krysta-launcher-1.0.59-portable.exe')
           foreach ($file in $files) { if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing release installer: $file" } }
           gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null
           if ($LASTEXITCODE -eq 0) { throw 'Release already exists; refusing to overwrite' }
           $hashes = $files | ForEach-Object { $h = Get-FileHash -LiteralPath $_ -Algorithm SHA256; "$($h.Hash.ToLowerInvariant())  $(Split-Path $_ -Leaf)" }
-          $hashes | Set-Content -LiteralPath 'dist/krysta-launcher-1.0.58-sha256.txt' -Encoding ascii
-          $files += 'dist/krysta-launcher-1.0.58-sha256.txt'
+          $hashes | Set-Content -LiteralPath 'dist/krysta-launcher-1.0.59-sha256.txt' -Encoding ascii
+          $files += 'dist/krysta-launcher-1.0.59-sha256.txt'
           if (Test-Path -LiteralPath 'dist/latest.yml') { $files += 'dist/latest.yml' }
           $files += @(Get-ChildItem -Path 'dist/*.blockmap' -File | ForEach-Object { $_.FullName })
-          gh release create $tag @files --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'Krysta Launcher 1.0.58 - Okna i przechwytywanie gry' --latest --notes 'Niezalezny reset stylow okien pomocniczych, brak paskow przewijania i bialych marginesow, dopasowanie karty uruchamiania do obszaru okna, wspolna nakladka powiadomien zrzutow i nagran oraz rozszerzone dopasowanie aktywnego procesu gry i plikow Unreal Win64 Shipping. Zachowano testy regresyjne i kontrole integralnosci zapisow. Instalator i portable Windows x64.'
+          gh release create $tag @files --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'Krysta Launcher 1.0.59 - Optymalizacja i wykrywanie gier' --latest --notes 'Usprawnione uruchamianie, zarządzanie RAM i CPU, płynniejsze strony gier i zakładki, ograniczenie powtarzanych operacji na grafikach, odraczanie zbędnych zadań w tle przez Game Boost, wykrywanie EXE i folderów gier na dyskach C-Z oraz synchronizacja lokalnego pseudonimu Steam w obsługiwanych konfiguracjach bez zmiany identyfikatora gracza. Zachowano poprawki okien i przechwytywania gry. Publikacja po testach i kompilacji. Instalator i portable Windows x64.'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
