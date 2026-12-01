@@ -234,10 +234,10 @@
         });
         const finishSignal = Promise.withResolvers();
         const ready = Promise.withResolvers();
+        // A stopped track or a failed encoder must not leave the UI in recording state.
         let isRecording = true;
         let hasVideo = false;
         let videoPackets = 0;
-        let hasAudio = !audioTrack;
         const s = {
           recording: () => isRecording,
           stop: () => {
@@ -259,7 +259,7 @@
         }
         function packetWritten(packet) {
           s.size += packet.byteLength;
-          if (hasAudio && hasVideo) ready.resolve();
+          if (hasVideo) ready.resolve();
         }
         const video = new muxer.MediaStreamVideoTrackSource(
           videoTrack,
@@ -274,7 +274,8 @@
               packetWritten(packet);
             },
           },
-          { frameRate: config.fps }
+          // Native capture timestamps avoid hidden-window timer-driven resampling.
+          { frameRate: null }
         );
         const sourceErrors = [video.errorPromise];
         output.addVideoTrack(video);
@@ -282,7 +283,6 @@
           const audio = new muxer.MediaStreamAudioTrackSource(audioTrack, {
             ...audioConfig,
             onEncodedPacket(packet) {
-              hasAudio = true;
               packetWritten(packet);
             },
           });
@@ -291,6 +291,7 @@
         }
         void Promise.race(sourceErrors).catch((error) => {
           nvidiaEncoder = null;
+          console.warn("[Krysta recording] Encoder runtime failed: " + String(error));
           fail(error);
         });
 
@@ -326,8 +327,8 @@
             }),
             new Promise((_, reject) => {
               deadline = setTimeout(
-                () => reject(Error("NVIDIA encoder startup timed out")),
-                2500
+                () => reject(Error("Enkoder nie otrzymał klatek obrazu / Hardware encoder received no video frames")),
+                10000
               );
             }),
           ]);
@@ -347,6 +348,7 @@
           try {
             return await nvidiaSegment(nvidiaEncoder);
           } catch (error) {
+            console.warn("[Krysta recording] Hardware encoder startup failed: " + String(error));
             nvidiaEncoder = null;
             if (config.hardwareOnly) throw error;
             if (!stream?.active || ended) throw Error("Capture stream ended");
@@ -582,7 +584,7 @@
           try {
             await captureTrack.applyConstraints({
               ...captureTrack.getConstraints(),
-              frameRate: { min: config.fps, ideal: config.fps, max: config.fps },
+              frameRate: { ideal: config.fps, max: config.fps },
             });
           } catch {
             // Some window sources reject a mandatory minimum. Keep the stream
@@ -612,11 +614,11 @@
           }catch(error){globalThis.krystaStop();throw error;}
         }
         chosenMime = chooseMime();
-        nvidiaEncoder = await chooseNvidiaEncoder().catch(() => null);
+        nvidiaEncoder = await chooseNvidiaEncoder().catch(error => { console.warn("[Krysta recording] Encoder probe failed: " + String(error)); return null; });
         console.info("[Krysta recording] Encoder: " + (nvidiaEncoder ? nvidiaEncoder.codec + " (hardware preferred)" : "MediaRecorder WebM fallback"));
         if (ended || (!chosenMime && !nvidiaEncoder) || (config.hardwareOnly && !nvidiaEncoder)) {
           globalThis.krystaStop();
-          throw Error("Video encoder unavailable");
+          throw Error(config.hardwareOnly ? "Wybrany enkoder sprzętowy jest niedostępny / Hardware encoder unavailable" : "Video encoder unavailable");
         }
         started = true;
         startAdaptation();
@@ -648,6 +650,7 @@
           throw error;
         }
       };
+      globalThis.krystaManualStatus = () => ({ active: !!manual && manual.recording() && !ended && !manual.error, error: manual?.error ? String(manual.error) : ended ? "Capture stream ended" : null });
       globalThis.krystaManualFinish = async () => {
         if (!manual) throw Error("Manual recording not active");
         const selectedManual = manual;

@@ -135,7 +135,8 @@ async function prepareHardwareEncoder(win: BrowserWindow): Promise<boolean> {
       `(() => { const module = { exports: {} }; const exports = module.exports;\n${await muxerScript}\n; const api = typeof Mediabunny !== "undefined" ? Mediabunny : (typeof module.exports.canEncodeVideo === "function" ? module.exports : globalThis.Mediabunny); if (!api || typeof api.canEncodeVideo !== "function") throw Error("Recording muxer unavailable"); globalThis.krystaRecordingMuxer = api; })()`
     );
     return true;
-  } catch {
+  } catch (error) {
+    logger.warn("[Krysta recording] Muxer initialization failed", error);
     return false;
   }
 }
@@ -695,7 +696,7 @@ async function openCapture(
       .catch(() => callback({}));
   });
   win.webContents.on("console-message", (_event, _level, message) => {
-    if (message.startsWith("[Krysta recording]")) logger.info(message);
+    if (typeof message === "string" && message.startsWith("[Krysta recording]")) logger.info(message);
   });
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-navigate", (e) => e.preventDefault());
@@ -724,7 +725,7 @@ async function openCapture(
       new Promise<never>((_, reject) => {
         deadline = setTimeout(
           () => reject(Error("Capture startup timed out")),
-          15000
+          30000
         );
       }),
     ]);
@@ -775,6 +776,7 @@ let manualTransition: Promise<void> | null = null;
 async function startManualRecording(source: "keyboard" | "controller") {
   lastError = "";
   let a: Active | null = null;
+  let deadline: ReturnType<typeof setTimeout> | undefined;
   try {
     const prefs = await settings();
     if (!prefs.enabled)
@@ -799,10 +801,13 @@ async function startManualRecording(source: "keyboard" | "controller") {
     if (!(await enoughSpace(a.prefs, 8 * 1024 ** 2, true)))
       throw Error("Brak miejsca na dysku / Insufficient disk space");
 
-    await a.win.webContents.executeJavaScript(
-      "globalThis.krystaManualStart()",
-      true
-    );
+    if (a.prefs.hardwareOnly) void showRecordingNotice("starting", "Enkoder sprzętowy", "", a.handle);
+    await Promise.race([
+      a.win.webContents.executeJavaScript("globalThis.krystaManualStart()", true),
+      new Promise<never>((_, reject) => {
+        deadline = setTimeout(() => reject(Error("Przekroczono czas uruchamiania nagrywania / Recording startup timed out")), 20000);
+      }),
+    ]);
     if (a.stopped || current !== a)
       throw Error(
         "Aktywne okno gry zmieniło się / The active game window changed"
@@ -824,7 +829,10 @@ async function startManualRecording(source: "keyboard" | "controller") {
       500
     );
     if (a && current === a) end(a);
-    void showRecordingNotice("failed", lastError);
+    logger.warn("[Krysta recording] Manual start failed", lastError);
+    void showRecordingNotice("failed", lastError, "", a?.handle);
+  } finally {
+    if (deadline) clearTimeout(deadline);
   }
 }
 async function finishManualRecording(a: Active) {

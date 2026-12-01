@@ -3,7 +3,7 @@ import { NativeAddon } from "./native-addon";
 import { logger } from "./logger";
 import toastHtml from "@resources/krysta-recording-toast.html?asset";
 
-export type RecordingNotice = "started" | "saved" | "failed" | "screenshot-saved" | "screenshot-failed";
+export type RecordingNotice = "starting" | "started" | "saved" | "failed" | "screenshot-saved" | "screenshot-failed";
 let overlay: BrowserWindow | null = null;
 let dismiss: ReturnType<typeof setTimeout> | null = null;
 
@@ -20,6 +20,7 @@ function gameDisplay(windowHandle?: string) {
 }
 
 const noticeTitles: Record<RecordingNotice, string> = {
+  starting: "Uruchamianie nagrywania",
   started: "Nagrywanie rozpoczęte",
   saved: "Nagranie zapisane",
   failed: "Nie udało się nagrać",
@@ -39,10 +40,12 @@ export async function showRecordingNotice(
   dismiss = null;
   if (overlay && !overlay.isDestroyed()) overlay.destroy();
   overlay = null;
+  let win: BrowserWindow | null = null;
+  try {
   const display = gameDisplay(windowHandle);
   const width = 354;
   const height = 92;
-  const win = new BrowserWindow({
+  win = new BrowserWindow({
     x: display.workArea.x + display.workArea.width - width - 18,
     y: display.workArea.y + 18,
     width, height,
@@ -69,7 +72,7 @@ export async function showRecordingNotice(
     },
   });
   overlay = win;
-  try {
+    const noticeWindow = win;
     win.removeMenu();
     win.setMenuBarVisibility(false);
     win.setIgnoreMouseEvents(true);
@@ -82,14 +85,14 @@ export async function showRecordingNotice(
     win.moveTop();
     if (!win.isVisible()) throw Error("Recording overlay did not become visible");
     dismiss = setTimeout(() => {
-      if (!win.isDestroyed()) win.destroy();
-      if (overlay === win) overlay = null;
+      if (!noticeWindow.isDestroyed()) noticeWindow.destroy();
+      if (overlay === noticeWindow) overlay = null;
       dismiss = null;
-    }, 3000);
+    }, state === "starting" ? 6000 : state === "failed" ? 6000 : 3000);
     dismiss.unref?.();
     return true;
   } catch (error) {
-    if (!win.isDestroyed()) win.destroy();
+    if (win && !win.isDestroyed()) win.destroy();
     if (overlay === win) overlay = null;
     logger.warn("Recording notification overlay failed", error);
     // ScreenshotFeedback already supplies the system-notification fallback.

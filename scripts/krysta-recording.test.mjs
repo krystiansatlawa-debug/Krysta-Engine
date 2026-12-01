@@ -103,7 +103,7 @@ function fixture({ nvidia = "disabled", audio = false, hardwareOnly = false, cod
         errorPromise = new Promise(() => {});
         constructor(_track, config, options) {
           assert.equal(config.hardwareAcceleration, "prefer-hardware");
-          assert.equal(options.frameRate, 30);
+          assert.equal(options.frameRate, null);
           this.config = config;
         }
       },
@@ -130,7 +130,7 @@ function fixture({ nvidia = "disabled", audio = false, hardwareOnly = false, cod
           activeEncoders++;
           if (nvidia === "unavailable") throw Error("NVENC driver unavailable");
           this.video.config.onEncodedPacket({ byteLength: 100 });
-          this.audio?.config.onEncodedPacket({ byteLength: 10 });
+          if (nvidia !== "silent-audio") this.audio?.config.onEncodedPacket({ byteLength: 10 });
         }
         async cancel() {
           activeEncoders--;
@@ -871,4 +871,15 @@ test("a controller press outside the foreground game stays quiet", async (t) => 
   await flush();
   assert.deepEqual(f.notices, []);
   assert.equal((await f.recordingState()).recording, false);
+});
+
+test("hardware recording starts on the first video packet even when audio is silent", async () => {
+  const f = fixture({ nvidia: "silent-audio", audio: true, hardwareOnly: true });
+  await f.start(0);
+  await f.manualStart();
+  assert.equal(f.activeEncoders(),1);
+  f.advanceClock(3000);
+  const clip=await f.manualFinish();
+  assert.equal(clip.format,"mp4");
+  assert.equal(f.activeEncoders(),0);
 });

@@ -33,6 +33,7 @@
     const status = params.get("state");
     const shortcut = params.get("shortcut");
     const messages = {
+      starting: ["Uruchamianie nagrywania", shortcut || "Inicjalizacja enkodera"],
       started: [
         "Nagrywanie rozpoczęte",
         shortcut ? shortcut + " — zakończ i zapisz" : "Zakończ w zakładce Nagrania"
