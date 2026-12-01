@@ -34,6 +34,7 @@ jobs:
       # Legendary downloads refresh expired release redirects and retry transient failures.
       - name: Install dependencies
         run: yarn --frozen-lockfile
+      # Validate the game-details effect cleanup fix before packaging.
       - name: Type-check Krysta 1.0.59 Windows release
         run: yarn typecheck
       - name: Run Windows release regressions
