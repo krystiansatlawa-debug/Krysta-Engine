@@ -3,8 +3,12 @@
 .game-launcher {
   display: flex;
   flex-direction: column;
-  height: 100vh;
-  width: 100vw;
+  height: 100%;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  max-width: 100%;
+  max-height: 100%;
   background: linear-gradient(
     135deg,
     globals.$dark-background-color 0%,
@@ -12,7 +16,7 @@
     #16213e 100%
   );
   -webkit-app-region: drag;
-  padding: calc(globals.$spacing-unit * 3);
+  padding: clamp(12px, 4.4vw, 24px);
   box-sizing: border-box;
   position: relative;
   overflow: hidden;
@@ -82,6 +86,8 @@
     gap: calc(globals.$spacing-unit * 2);
     -webkit-app-region: no-drag;
     min-height: 0;
+    min-width: 0;
+    overflow: hidden;
     position: relative;
     z-index: 5;
   }
@@ -89,7 +95,8 @@
   &__cover {
     height: 100%;
     width: auto;
-    max-width: 180px;
+    max-width: min(180px, 35%);
+    max-height: 100%;
     border-radius: 8px;
     object-fit: contain;
     flex-shrink: 0;
@@ -98,7 +105,7 @@
 
   &__cover-placeholder {
     height: 100%;
-    width: 180px;
+    width: min(180px, 35%);
     border-radius: 8px;
     background-color: globals.$dark-background-color;
     display: flex;
@@ -113,6 +120,8 @@
     flex-direction: column;
     flex: 1;
     min-width: 0;
+    min-height: 0;
+    overflow: hidden;
   }
 
   &__center {
@@ -120,6 +129,8 @@
     flex-direction: column;
     justify-content: center;
     flex: 1;
+    min-height: 0;
+    min-width: 0;
     gap: calc(globals.$spacing-unit);
   }
 
@@ -142,6 +153,8 @@
     display: flex;
     align-items: center;
     gap: calc(globals.$spacing-unit / 2);
+    overflow-wrap: anywhere;
+    min-width: 0;
 
     &--error {
       color: globals.$error-color;
@@ -193,6 +206,8 @@
     align-items: center;
     gap: calc(globals.$spacing-unit * 2);
     padding-top: calc(globals.$spacing-unit * 2);
+    flex-wrap: wrap;
+    flex-shrink: 0;
   }
 
   &__stat {
