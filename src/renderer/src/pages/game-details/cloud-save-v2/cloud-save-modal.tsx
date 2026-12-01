@@ -88,7 +88,7 @@ interface CloudSaveSyncActionProps {
   onResolveConflict: (resolution: CloudSaveConflictResolution) => void;
 }
 
-function CloudSaveSnapshotSkeleton({ label }: Readonly<{ label: string }>) {
+export function CloudSaveSnapshotSkeleton({ label }: Readonly<{ label: string }>) {
   return (
     <section
       className="cloud-save-v2__active-snapshot"
@@ -122,7 +122,7 @@ const getSyncActionIcon = (
   return <CloudIcon size={20} />;
 };
 
-function CloudSaveSyncAction({
+export function CloudSaveSyncAction({
   action,
   isLoading,
   isSyncing,
@@ -389,7 +389,9 @@ export function CloudSavePanel({
         ) : (
           <span>{formatDateTime(updatedAt)}</span>
         )}
-        {interactive ? (
+        {interactive && !isConflict ? (
+          <CloudSaveSnapshotStats count={fileCount} sizeBytes={totalSizeBytes} onOpen={onOpenFileBrowser} disabled={isLoading||isSyncing}/>
+        ) : interactive ? (
           <button
             type="button"
             className="cloud-save-v2__snapshot-stats cloud-save-v2__snapshot-stats--interactive"
@@ -414,14 +416,7 @@ export function CloudSavePanel({
   if (activeSnapshot) {
     snapshotSummary = (
       <>
-        <div className="cloud-save-v2__snapshot-header">
-          <strong>{t("cloud_save_v2_active_snapshot")}</strong>
-          <span
-            className={`cloud-save-v2__status-pill cloud-save-v2__status-pill--${presentation.tone}`}
-          >
-            {t(presentation.labelKey)}
-          </span>
-        </div>
+        <CloudSaveSnapshotHeader title={t("cloud_save_v2_active_snapshot")} label={t(presentation.labelKey)} tone={presentation.tone}/>
         {snapshotMetadata(
           activeSnapshot.updatedAt,
           activeSnapshot.fileCount,
@@ -433,12 +428,7 @@ export function CloudSavePanel({
   } else if (showEmptySnapshot) {
     snapshotSummary = (
       <>
-        <div className="cloud-save-v2__snapshot-header">
-          <strong>{t("cloud_save_v2_cloud_saves")}</strong>
-          <span className="cloud-save-v2__status-pill">
-            {t("cloud_save_v2_not_created")}
-          </span>
-        </div>
+        <CloudSaveSnapshotHeader title={t("cloud_save_v2_cloud_saves")} label={t("cloud_save_v2_not_created")}/>
         <div className="cloud-save-v2__snapshot-metadata">
           <span>{t("cloud_save_v2_no_cloud_saves_description")}</span>
           <button
@@ -675,24 +665,48 @@ export function CloudSavePanel({
       )}
 
       {panelMode === "content" && (
-        <section className="cloud-save-v2__active-snapshot">
-          <article className="cloud-save-v2__snapshot cloud-save-v2__snapshot--active">
-            {snapshotSummary}
-
-            <div
-              className={`cloud-save-v2__action-area ${
-                hasSnapshotSummary
-                  ? "cloud-save-v2__action-area--with-snapshot"
-                  : ""
-              }`}
-            >
-              {syncAction}
-            </div>
-          </article>
-        </section>
+        <CloudSaveSnapshotCard summary={snapshotSummary} hasSummary={hasSnapshotSummary}>
+          {syncAction}
+        </CloudSaveSnapshotCard>
       )}
     </div>
   );
+}
+
+/** Shared original Hydra snapshot layout for native and private cloud providers. */
+export function CloudSaveSnapshotCard({summary,hasSummary=true,children}: Readonly<{
+  summary: ReactNode; hasSummary?: boolean; children: ReactNode;
+}>) {
+  return (
+    <section className="cloud-save-v2__active-snapshot">
+      <article className="cloud-save-v2__snapshot cloud-save-v2__snapshot--active">
+        {summary}
+        <div className={`cloud-save-v2__action-area ${hasSummary?"cloud-save-v2__action-area--with-snapshot":""}`}>
+          {children}
+        </div>
+      </article>
+    </section>
+  );
+}
+
+export function CloudSaveSnapshotHeader({title,label,tone}: Readonly<{
+  title:string;label:string;tone?:string;
+}>) {
+  return <div className="cloud-save-v2__snapshot-header">
+    <strong>{title}</strong>
+    <span className={`cloud-save-v2__status-pill${tone?" cloud-save-v2__status-pill--"+tone:""}`}>{label}</span>
+  </div>;
+}
+
+export function CloudSaveSnapshotStats({count,sizeBytes,onOpen,disabled}: Readonly<{
+  count:number;sizeBytes?:number;onOpen:()=>void;disabled?:boolean;
+}>) {
+  const {t}=useTranslation("game_details");
+  return <button type="button" className="cloud-save-v2__snapshot-stats cloud-save-v2__snapshot-stats--interactive"
+    onClick={onOpen} disabled={disabled} aria-label={t("cloud_save_v2_view_files")}>
+    <span>{t("cloud_save_v2_file_count",{count})}</span>
+    {sizeBytes!==undefined&&<><span aria-hidden="true">·</span><span>{formatBytes(sizeBytes)}</span></>}
+  </button>;
 }
 
 export function CloudSaveAutomaticToggle({
