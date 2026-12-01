@@ -46,6 +46,39 @@ async function hasExpectedChecksum(filePath, expectedChecksum) {
   }
 }
 
+// GitHub release redirects can contain expired cached signed asset URLs.
+async function fetchArtifactWithRetry(source) {
+  const maxAttempts = 4;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const url = new URL(source);
+    if (url.hostname === "github.com" && url.pathname.includes("/releases/download/")) {
+      url.searchParams.set("krysta_download", randomUUID());
+    }
+    const signal = AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS);
+    let response;
+    try {
+      response = await fetch(url.toString(), {
+        signal,
+        headers: { "Cache-Control": "no-cache", "User-Agent": "Krysta-Engine" },
+      });
+    } catch (error) {
+      if (attempt === maxAttempts) throw error;
+      console.warn(`Legendary download connection failed; retry ${attempt}/${maxAttempts - 1}`);
+    }
+    if (response) {
+      if (response.ok && response.body) return { response, signal };
+      const status = response.status;
+      if (response.body) await response.body.cancel().catch(() => {});
+      const transient = [408, 429, 618].includes(status) || status >= 500;
+      if (!transient || attempt === maxAttempts)
+        throw new Error(`Legendary download failed: HTTP ${status}`);
+      console.warn(`Legendary download HTTP ${status}; retry ${attempt}/${maxAttempts - 1}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 2000 * attempt));
+  }
+  throw new Error("Legendary download attempts exhausted");
+}
+
 async function downloadVerifiedArtifact(
   artifact,
   filePath,
@@ -60,11 +93,7 @@ async function downloadVerifiedArtifact(
   const temporaryPath = `${filePath}.download-${randomUUID()}`;
 
   try {
-    const signal = AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS);
-    const response = await fetch(artifact.url, { signal });
-
-    if (!response.ok || !response.body)
-      throw new Error(`Legendary download failed: HTTP ${response.status}`);
+    const { response, signal } = await fetchArtifactWithRetry(artifact.url);
 
     await pipeline(
       Readable.fromWeb(response.body),
