@@ -30,7 +30,8 @@ async function getPage(mode: unknown, query: unknown, offset: unknown, tag: unkn
       const data = JSON.parse(raw);
       controller.signal.throwIfAborted();
       if (mode !== "featured" && (typeof data.results_html !== "string" || !Number.isSafeInteger(data.total_count) || data.total_count < 0)) throw new Error("Invalid Steam catalogue response");
-      const games = mode === "featured" ? parseSteamFeatured(data) : parseSteamCatalogueRows(data.results_html);
+      const games = mode === "featured" ? parseSteamFeatured(data) : await parseSteamCatalogueRows(data.results_html);
+      controller.signal.throwIfAborted();
       const page = { games, total: mode === "featured" ? games.length : data.total_count, offset, checkedAt: Date.now() };
       if (page.total > offset && !page.games.length) throw new Error("Steam catalogue format changed");
       cache.delete(key);
