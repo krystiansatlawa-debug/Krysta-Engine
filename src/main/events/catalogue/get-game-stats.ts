@@ -2,6 +2,9 @@ import type { GameShop, GameStats } from "@types";
 import { registerEvent } from "../register-event";
 import { HydraApi } from "@main/services";
 import { gamesStatsCacheSublevel, levelKeys } from "@main/level";
+import { createCatalogueRefreshCache } from "@main/services/catalogue-refresh-cache";
+
+const statRequests = createCatalogueRefreshCache<GameStats>();
 
 const LOCAL_CACHE_EXPIRATION = 1000 * 60 * 30; // 30 minutes
 
@@ -25,7 +28,7 @@ const getGameStats = async (
     return cachedStats;
   }
 
-  return HydraApi.get<GameStats>(`/games/${shop}/${objectId}/stats`, null, {
+  return statRequests.run(levelKeys.game(shop, objectId), () => HydraApi.get<GameStats>(`/games/${shop}/${objectId}/stats`, null, {
     needsAuth: false,
   }).then(async (data) => {
     await gamesStatsCacheSublevel.put(levelKeys.game(shop, objectId), {
@@ -34,6 +37,9 @@ const getGameStats = async (
     });
 
     return data;
+  })).catch(error => {
+    if (cachedStats) return cachedStats;
+    throw error;
   });
 };
 
