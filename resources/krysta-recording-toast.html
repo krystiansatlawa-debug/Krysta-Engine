@@ -8,8 +8,8 @@
     #notice{margin:8px;background:rgba(18,20,26,.94);border:1px solid rgba(255,255,255,.2);border-radius:11px;
       box-shadow:0 8px 25px #0009;display:flex;align-items:center;gap:12px;padding:14px;color:#fff;min-height:48px}
     .dot{width:14px;height:14px;border-radius:100%;background:#ff4545;flex:none;box-shadow:0 0 0 4px #ff45452e}
-    .saved .dot{background:#4ad69a;box-shadow:0 0 0 4px #4ad69a2e}
-    .failed .dot{background:#ffb454;box-shadow:0 0 0 4px #ffb4542e}
+    .saved .dot,.screenshot-saved .dot{background:#4ad69a;box-shadow:0 0 0 4px #4ad69a2e}
+    .failed .dot,.screenshot-failed .dot{background:#ffb454;box-shadow:0 0 0 4px #ffb4542e}
     strong{font-size:15px;display:block} small{display:block;color:#d5d5dc;font-size:12px;margin-top:3px}
     @media (prefers-reduced-motion: no-preference) {
       #notice { animation: notice-enter 180ms ease-out both; }
@@ -33,12 +33,14 @@
         "Nagrywanie rozpoczęte",
         shortcut ? shortcut + " — zakończ i zapisz" : "Zakończ w zakładce Nagrania"
       ],
+      "screenshot-saved": ["Zrzut ekranu zapisany", shortcut || "Zrzuty ekranu"],
+      "screenshot-failed": ["Nie udało się zrobić zrzutu", shortcut || "Sprawdź aktywne okno gry"],
       saved: ["Nagranie zapisane", "Film znajdziesz w zakładce Nagrania"],
       failed: ["Nie udało się nagrać", shortcut ? shortcut.slice(0, 160) : "Sprawdź zakładkę Nagrania i błąd nagrywania"]
     };
     const kind = Object.hasOwn(messages, status) ? status : "failed";
     document.getElementById("notice").classList.add(kind);
-    document.getElementById("title").textContent = messages[kind][0];
+    document.getElementById("title").textContent = params.get("title") || messages[kind][0];
     document.getElementById("subtitle").textContent = messages[kind][1];
   </script>
 </body>
