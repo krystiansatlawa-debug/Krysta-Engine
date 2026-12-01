@@ -527,7 +527,7 @@ export async function uploadCloudSnapshot(
     return raw;
   }
 
-  // Bound memory per upload; the manifest is committed last, never overwriting an older snapshot.
+  // Commit a new snapshot before retiring older Google Drive folders. Local recovery copies are retained.
   async function payload(name: string) {
     checkPause();
     const p = path.join(dir, name),
@@ -543,13 +543,16 @@ export async function uploadCloudSnapshot(
     const auth = { Authorization: "Bearer " + t.access_token };
     const root = await googleGameCategory(auth,{key:gameKey,title:gameTitle ?? gameKey},"Zapisy gry");
     checkPause();
+    const previous = await listRemoteCloudSnapshots(provider,identity,gameKey);
     const folder = await ensureDriveFolder(auth,gameKey + "-" + snapshotId,root);
+    const expected = new Map<string,{hash:string;size:number}>();
     for (const name of files) {
       const bytes = await encodedPayload(name),
         boundary = "krysta_" + randomBytes(18).toString("hex");
       // Reuse identical bytes through Drive's server-side copy. Each snapshot
       // still owns independent files, so older versions can be restored alone.
       const hash = createHash("sha256").update(bytes).digest("hex");
+      expected.set(name,{hash,size:bytes.length});
       const existingQuery = "trashed = false and '" + folder + "' in parents and name = '" + driveEscape(name) + "'";
       const existingResponse = await fetch("https://www.googleapis.com/drive/v3/files?" + new URLSearchParams({q:existingQuery,fields:"files(id,size,sha256Checksum),nextPageToken",pageSize:"100"}),{headers:auth,redirect:"error",signal:AbortSignal.timeout(30000)});
       if (!existingResponse.ok) throw Error("Google Drive snapshot lookup failed (" + existingResponse.status + ")");
@@ -608,6 +611,47 @@ export async function uploadCloudSnapshot(
       if (!response.ok)
         throw Error("Google Drive upload failed (" + response.status + ")");
     }
+    // Check Drive's own checksums for every new blob before retiring anything.
+    const committedQuery = "trashed = false and '" + folder + "' in parents";
+    const verified = new Set<string>();
+    let token = "";
+    do {
+      checkPause();
+      const params = new URLSearchParams({q:committedQuery,fields:"nextPageToken,files(name,size,sha256Checksum)",pageSize:"100"});
+      if(token)params.set("pageToken",token);
+      const response=await fetch("https://www.googleapis.com/drive/v3/files?"+params,{headers:auth,redirect:"error",signal:AbortSignal.timeout(30000)});
+      if(!response.ok)throw Error("Google Drive verification failed ("+response.status+")");
+      const data=await response.json() as {files?:{name:string;size?:string;sha256Checksum?:string}[];nextPageToken?:string};
+      if(!Array.isArray(data.files))throw Error("Invalid Drive verification");
+      for(const file of data.files){
+        const entry=expected.get(file.name);
+        if(!entry||verified.has(file.name)||entry.hash!==file.sha256Checksum||entry.size!==Number(file.size))throw Error("KRYSTA_INTEGRITY: Drive snapshot checksum mismatch");
+        verified.add(file.name);
+      }
+      token=data.nextPageToken??"";
+    }while(token);
+    if(verified.size!==expected.size)throw Error("KRYSTA_INTEGRITY: Incomplete Drive snapshot");
+    // Only retire previously committed snapshots for this exact game. Never
+    // touch unrelated folders, staging folders or another device's new upload.
+    // Trash is recoverable; local backup files remain untouched.
+    try{
+      const latest=await listRemoteCloudSnapshots(provider,identity,gameKey);
+      if(latest[0]?.id===snapshotId){
+        for(const old of previous){
+          if(old.id===snapshotId||!uuidPattern.test(old.id)||Date.parse(old.createdAt)>Date.parse(manifest.createdAt)||shouldPause())continue;
+          if(await directCloudIdentity(provider)!==identity)break;
+          const q="trashed = false and '"+root+"' in parents and mimeType = '"+driveFolderType+"' and name = '"+gameKey+"-"+old.id+"'";
+          const response=await fetch("https://www.googleapis.com/drive/v3/files?"+new URLSearchParams({q,fields:"files(id),nextPageToken",pageSize:"100"}),{headers:auth,redirect:"error",signal:AbortSignal.timeout(30000)});
+          if(!response.ok){await response.body?.cancel();continue;}
+          const result=await response.json() as {files?:{id:string}[];nextPageToken?:string};
+          const id=result.files?.length===1&&!result.nextPageToken?result.files[0].id:undefined;
+          if(!id||!/^[-\w]+$/.test(id)||id===folder)continue;
+          const retired=await fetch("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(id),{method:"PATCH",headers:{...auth,"Content-Type":"application/json"},body:JSON.stringify({trashed:true}),redirect:"error",signal:AbortSignal.timeout(30000)});
+          await retired.body?.cancel();
+          if(!retired.ok)console.warn("[Krysta Cloud] Cannot retire old snapshot",retired.status);
+        }
+      }
+    }catch(error){console.warn("[Krysta Cloud] Snapshot verified; cleanup deferred",error);}
   } else if (provider === "synology" && c.synology) {
     const nas = c.synology,
       root = new URL(nas.url);
