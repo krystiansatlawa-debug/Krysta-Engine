@@ -502,7 +502,7 @@ async function serviceFixture(
     "@resources/krysta-recording.html?asset": "capture.html",
     "../../../node_modules/mediabunny/dist/bundles/mediabunny.min.cjs?asset":
       muxerFile,
-    "./logger": { logger: { info() {} } },
+    "./logger": { logger: { info() {}, warn() {} } },
     "./recording-notice": {
       showRecordingNotice: (state) => notices.push(state),
     },

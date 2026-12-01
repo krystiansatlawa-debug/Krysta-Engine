@@ -234,7 +234,6 @@
         });
         const finishSignal = Promise.withResolvers();
         const ready = Promise.withResolvers();
-        // A stopped track or a failed encoder must not leave the UI in recording state.
         let isRecording = true;
         let hasVideo = false;
         let videoPackets = 0;
@@ -650,7 +649,6 @@
           throw error;
         }
       };
-      globalThis.krystaManualStatus = () => ({ active: !!manual && manual.recording() && !ended && !manual.error, error: manual?.error ? String(manual.error) : ended ? "Capture stream ended" : null });
       globalThis.krystaManualFinish = async () => {
         if (!manual) throw Error("Manual recording not active");
         const selectedManual = manual;

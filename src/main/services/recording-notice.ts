@@ -42,36 +42,36 @@ export async function showRecordingNotice(
   overlay = null;
   let win: BrowserWindow | null = null;
   try {
-  const display = gameDisplay(windowHandle);
-  const width = 354;
-  const height = 92;
-  win = new BrowserWindow({
-    x: display.workArea.x + display.workArea.width - width - 18,
-    y: display.workArea.y + 18,
-    width, height,
-    useContentSize: true,
-    autoHideMenuBar: true,
-    frame: false,
-    show: false,
-    transparent: true,
-    focusable: false,
-    skipTaskbar: true,
-    resizable: false,
-    movable: false,
-    minimizable: false,
-    maximizable: false,
-    alwaysOnTop: true,
-    hasShadow: false,
-    thickFrame: false,
-    backgroundColor: "#00000000",
-    webPreferences: {
-      nodeIntegration: false,
-      contextIsolation: true,
-      sandbox: true,
-      backgroundThrottling: false,
-    },
-  });
-  overlay = win;
+    const display = gameDisplay(windowHandle);
+    const width = 354;
+    const height = 92;
+    win = new BrowserWindow({
+      x: display.workArea.x + display.workArea.width - width - 18,
+      y: display.workArea.y + 18,
+      width, height,
+      useContentSize: true,
+      autoHideMenuBar: true,
+      frame: false,
+      show: false,
+      transparent: true,
+      focusable: false,
+      skipTaskbar: true,
+      resizable: false,
+      movable: false,
+      minimizable: false,
+      maximizable: false,
+      alwaysOnTop: true,
+      hasShadow: false,
+      thickFrame: false,
+      backgroundColor: "#00000000",
+      webPreferences: {
+        nodeIntegration: false,
+        contextIsolation: true,
+        sandbox: true,
+        backgroundThrottling: false,
+      },
+    });
+    overlay = win;
     const noticeWindow = win;
     win.removeMenu();
     win.setMenuBarVisibility(false);
