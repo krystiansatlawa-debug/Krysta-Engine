@@ -3,7 +3,8 @@ import { isGameBoostBackgroundSyncPaused } from "../game-boost-background-sync";
 import { achievementSyncWorker } from "./achievement-sync-worker";
 import { parseAchievementFile } from "./parse-achievement-file";
 import { mergeAchievements } from "./merge-achievements";
-import fs, { readdirSync } from "node:fs";
+import fs from "node:fs";
+import { fltObservationKey, hasNewFltMarkers, readFltAchievementMarkers } from "./flt-achievement-markers";
 import { findAllAchievementFiles } from "./find-achievement-files";
 import { collectGameAchievementFiles } from "./collect-game-achievement-files";
 import { findNestedAchievementFiles } from "./find-nested-achievement-files";
@@ -145,31 +146,27 @@ const watchAchievementsWithWine = async () => {
   }
 };
 
-const hasFltFolderChanged = (file: AchievementFile) => {
+const hasFltFolderChanged = (gameKey: string, file: AchievementFile) => {
+  const key = fltObservationKey(gameKey, file.filePath);
   try {
-    const currentAchievements = new Set(readdirSync(file.filePath));
-    const previousAchievements = fltFiles.get(file.filePath);
-
-    fltFiles.set(file.filePath, currentAchievements);
-    if (
-      !previousAchievements ||
-      currentAchievements.difference(previousAchievements).size === 0
-    ) {
-      return false;
-    }
-
+    const currentAchievements = new Set(
+      readFltAchievementMarkers(file.filePath).map((achievement) => achievement.name)
+    );
+    const previousAchievements = fltFiles.get(key);
+    fltFiles.set(key, currentAchievements);
+    if (!hasNewFltMarkers(previousAchievements, currentAchievements)) return false;
     achievementsLogger.log("Detected change in FLT folder", file.filePath);
     return true;
   } catch (err) {
     achievementsLogger.error(err);
-    fltFiles.set(file.filePath, new Set());
+    fltFiles.delete(key);
     return false;
   }
 };
 
-const hasAchievementFileChanged = (file: AchievementFile) => {
+const hasAchievementFileChanged = (gameKey: string, file: AchievementFile) => {
   if (file.type === Cracker.flt) {
-    return hasFltFolderChanged(file);
+    return hasFltFolderChanged(gameKey, file);
   }
 
   try {
@@ -212,7 +209,7 @@ const processChangedAchievementFiles = async (
   processingGameKeys.add(gameKey);
 
   try {
-    const changedFiles = achievementFiles.filter(hasAchievementFileChanged);
+    const changedFiles = achievementFiles.filter((file) => hasAchievementFileChanged(gameKey, file));
     const running = isTrackedGameKeyRunning(gameKey);
     if (running) {
       previouslyRunningGames.add(gameKey);
@@ -244,7 +241,10 @@ const processChangedAchievementFiles = async (
   } catch (error) {
     await recordScan(gameKey, "error", achievementFiles.length, 0);
     lastRecoveryScan.delete(gameKey);
-    for (const file of achievementFiles) fileStats.delete(file.filePath);
+    for (const file of achievementFiles) {
+      fileStats.delete(file.filePath);
+      fltFiles.delete(fltObservationKey(gameKey, file.filePath));
+    }
     achievementsLogger.error("Achievement scan failed; will retry", gameKey, error);
     return 0;
   } finally {
@@ -300,6 +300,7 @@ export class AchievementWatcherManager {
     void achievementSyncWorker.trigger();
     this.alreadySyncedGames.clear();
     lastRecoveryScan.clear();
+    fltFiles.clear();
     previouslyRunningGames.clear();
     pendingExitRecovery.clear();
     AchievementMemoryStore.clear();
@@ -313,7 +314,7 @@ export class AchievementWatcherManager {
 
     for (const filePath of filePaths) {
       fileStats.delete(filePath);
-      fltFiles.delete(filePath);
+      fltFiles.delete(fltObservationKey(gameKey, filePath));
     }
   }
 
