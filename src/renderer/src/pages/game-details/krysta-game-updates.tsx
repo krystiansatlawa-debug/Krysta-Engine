@@ -7,6 +7,30 @@ import { KrystaGameWatch } from "./krysta-game-watch";
 type News = Awaited<
   ReturnType<typeof window.electron.getKrystaGameNews>
 >["items"][number];
+type NewsResult = Awaited<ReturnType<typeof window.electron.getKrystaGameNews>>;
+const recentNews = new Map<string, { data: NewsResult; expires: number }>();
+const NEWS_TTL_MS = 2 * 60_000;
+const newsKey = (appId: string, title: string) => JSON.stringify([appId, title]);
+function readRecentNews(key: string) {
+  const entry = recentNews.get(key);
+  if (!entry || entry.expires <= Date.now()) {
+    recentNews.delete(key);
+    return undefined;
+  }
+  return entry.data;
+}
+function rememberNews(key: string, data: NewsResult) {
+  // Avoid retaining large articles or an unbounded catalogue in renderer RAM.
+  if (!data.appId || data.items.reduce((sum, item) => sum + item.contents.length + item.title.length, 0) > 500_000) return;
+  recentNews.delete(key);
+  recentNews.set(key, { data, expires: Date.now() + NEWS_TTL_MS });
+  while (recentNews.size > 4) {
+    const oldest = recentNews.keys().next().value;
+    if (oldest === undefined) break;
+    recentNews.delete(oldest);
+  }
+}
+
 function safeImage(value: string) {
   try {
     const expanded = value
@@ -160,9 +184,11 @@ export function KrystaGameUpdates({
 }) {
   const { i18n } = useTranslation();
   const pl = i18n.language.startsWith("pl");
-  const [items, setItems] = useState<News[]>([]);
-  const [resolved, setResolved] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const key = newsKey(appId, title);
+  const cached = readRecentNews(key);
+  const [items, setItems] = useState<News[]>(() => cached?.items ?? []);
+  const [resolved, setResolved] = useState<string | null>(() => cached?.appId ?? null);
+  const [loading, setLoading] = useState(() => !cached);
   const [failed, setFailed] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
@@ -217,14 +243,23 @@ export function KrystaGameUpdates({
   );
   useEffect(() => {
     let active = true;
-    setLoading(true);
+    const cacheKey = newsKey(appId, title);
+    const previous = retry === 0 ? readRecentNews(cacheKey) : undefined;
     setFailed(false);
+    setExpanded(null);
+    if (previous) {
+      setItems(previous.items);
+      setResolved(previous.appId);
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
     setItems([]);
     setResolved(null);
-    setExpanded(null);
     void window.electron
       .getKrystaGameNews(appId, title)
       .then((result) => {
+        rememberNews(cacheKey, result);
         if (active) {
           setItems(result.items);
           setResolved(result.appId);
