@@ -38,6 +38,8 @@ const EPIC_ICON_DIRECTORY = path.join(ASSETS_PATH, "epic-icons");
 const EPIC_ICON_FILENAME = /^[a-f0-9]{64}\.png$/;
 const epicIconRequests = new Map<string, Promise<string>>();
 let epicIconWrites = Promise.resolve();
+const validatedEpicIcons = new Map<string, { size: number; mtime: number; valid: boolean }>();
+const MAX_VALIDATED_ICONS = 512;
 
 async function validCachedEpicIcon(filename: string): Promise<boolean> {
   try {
@@ -48,10 +50,12 @@ async function validCachedEpicIcon(filename: string): Promise<boolean> {
       stat.size > EPIC_ICON_MAX_OUTPUT_BYTES
     )
       return false;
+    const cached = validatedEpicIcons.get(filename);
+    if (cached?.size === stat.size && cached.mtime === stat.mtimeMs) return cached.valid;
     const metadata = await sharp(filename, {
       limitInputPixels: EPIC_ICON_SIZE ** 2,
     }).metadata();
-    return (
+    const valid = (
       metadata.format === "png" &&
       Boolean(
         metadata.width &&
@@ -61,7 +65,16 @@ async function validCachedEpicIcon(filename: string): Promise<boolean> {
           (metadata.pages ?? 1) === 1
       )
     );
+    validatedEpicIcons.delete(filename);
+    validatedEpicIcons.set(filename, { size: stat.size, mtime: stat.mtimeMs, valid });
+    while (validatedEpicIcons.size > MAX_VALIDATED_ICONS) {
+      const oldest = validatedEpicIcons.keys().next().value;
+      if (oldest === undefined) break;
+      validatedEpicIcons.delete(oldest);
+    }
+    return valid;
   } catch {
+    validatedEpicIcons.delete(filename);
     return false;
   }
 }
