@@ -694,8 +694,8 @@ async function openCapture(
       })
       .catch(() => callback({}));
   });
-  win.webContents.on("console-message", (_event, details) => {
-    if (details.message.startsWith("[Krysta recording]")) logger.info(details.message);
+  win.webContents.on("console-message", (_event, _level, message) => {
+    if (message.startsWith("[Krysta recording]")) logger.info(message);
   });
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-navigate", (e) => e.preventDefault());

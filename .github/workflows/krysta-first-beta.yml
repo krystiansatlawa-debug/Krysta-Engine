@@ -1,4 +1,5 @@
 name: Krysta Release
+# Retry 1.0.62 with Electron console-message callback signature fixed.
 # Release auxiliary-window viewport and foreground-game fixes.
 # Release local achievement, save discovery, capture and recording fixes.
 # Publish the stable Windows release only after successful tests and packaging.
