@@ -1,12 +1,13 @@
-export const steamCatalogueModes = ["featured", "trending", "new", "upcoming", "top", "all"] as const;
+export const steamCatalogueModes = ["featured", "trending", "new", "upcoming", "top", "played", "all"] as const;
 export type SteamCatalogueMode = typeof steamCatalogueModes[number];
-export type SteamCatalogueGame = { id: string; title: string; image: string; release: string; review: string };
+export type SteamCatalogueGame = { id: string; title: string; image: string; release: string; review: string; players?: string };
 export type SteamCataloguePage = { games: SteamCatalogueGame[]; total: number; offset: number; checkedAt: number };
 export const STEAM_CATALOGUE_PAGE_SIZE = 24;
 
 export function makeSteamCatalogueURL(mode: SteamCatalogueMode, query: string, offset: number, tag: number | null, language: string) {
   if (!steamCatalogueModes.includes(mode)) throw new Error("Invalid catalogue category");
-  const url = new URL(mode === "featured" ? "https://store.steampowered.com/api/featured/" : "https://store.steampowered.com/search/results/");
+  const url = new URL(mode === "featured" ? "https://store.steampowered.com/api/featured/" : mode === "played" ? "https://store.steampowered.com/charts/mostplayed" : "https://store.steampowered.com/search/results/");
+  if (mode === "played") { url.searchParams.set("l", language === "polish" ? "polish" : "english"); return url; }
   const p = url.searchParams;
   p.set("query", "");
   p.set("start", String(offset));
@@ -61,4 +62,24 @@ export function parseSteamFeatured(data: unknown): SteamCatalogueGame[] {
     games.set(id, { id, title: raw.name.slice(0,250), image: "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/" + id + "/header.jpg", release: "", review: "" });
   }
   return [...games.values()].slice(0, STEAM_CATALOGUE_PAGE_SIZE);
+}
+
+export async function parseSteamMostPlayed(html: string): Promise<SteamCatalogueGame[]> {
+  const { JSDOM } = await import("jsdom");
+  const dom = new JSDOM(html);
+  try {
+    const games = new Map<string, SteamCatalogueGame>();
+    for (const row of dom.window.document.querySelectorAll("tr")) {
+      const cells = row.querySelectorAll("td");
+      if (cells.length < 5 || !/^\d+$/.test(cells[0].textContent?.trim() ?? "")) continue;
+      const link = Array.from(row.querySelectorAll("a[href]")).find(a => /^https:\/\/store\.steampowered\.com\/app\/\d+/.test(a.getAttribute("href") ?? "") && a.textContent?.trim());
+      const id = link?.getAttribute("href")?.match(/\/app\/(\d{1,10})(?:\/|$)/)?.[1];
+      const title = link?.textContent?.trim().slice(0, 250);
+      const players = cells[cells.length - 2].textContent?.trim().slice(0, 40);
+      if (!id || !title || games.has(id)) continue;
+      games.set(id, {id, title, image: "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/" + id + "/header.jpg", release:"", review:"", players});
+    }
+    if (!games.size) throw new Error("Steam charts format unavailable");
+    return [...games.values()].slice(0,100);
+  } finally { dom.window.close(); }
 }
