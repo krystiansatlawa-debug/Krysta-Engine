@@ -20,6 +20,8 @@ const ANY_PROFILE_DIR = "*";
 
 const RELATIVE_FILE_LOCATIONS: { type: Cracker; segments: string[] }[] = [
   { type: Cracker.userstats, segments: ["SteamData", "user_stats.ini"] },
+  { type: Cracker.localAchievementState, segments: ["SteamEmu", "UserStats", "achiev.ini"] },
+  { type: Cracker.localAchievementState, segments: ["SteamEmu", "stats.ini"] },
   {
     type: Cracker._3dm,
     segments: ["3DMGAME", ANY_PROFILE_DIR, "stats", "achievements.ini"],
@@ -80,7 +82,14 @@ const findRelativeFiles = async (bases: string[]) => {
 
         await Promise.all(
           candidatePaths.map(async (filePath) => {
-            if (await isFile(filePath)) {
+            if (type === Cracker.localAchievementState || type === Cracker.userstats) {
+              const root = await realPathOrNull(base);
+              const actual = await realPathOrNull(filePath);
+              if (!root || !actual || !isWithin(root, actual) || path.resolve(actual) !== path.resolve(filePath)) return;
+              const info = await fs.lstat(filePath).catch(() => null);
+              if (!info?.isFile() || info.isSymbolicLink() || info.size > 4 * 1024 * 1024) return;
+              achievementFiles.push({ type, filePath });
+            } else if (await isFile(filePath)) {
               achievementFiles.push({ type, filePath });
             }
           })

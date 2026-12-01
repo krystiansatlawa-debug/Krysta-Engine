@@ -17,8 +17,8 @@ import {
   processRazor1911,
   processRld,
   processSkidrow,
-  processUserStats,
   processExplicitLocalAchievementState,
+  processSectionAchievementState,
 } from "./parse-achievement-formats";
 
 const processFltFolder = readFltAchievementMarkers;
@@ -55,7 +55,6 @@ const ACHIEVEMENT_PARSERS: Partial<
   [Cracker.rune]: (filePath) => processDefault(iniParse(filePath)),
   [Cracker.onlineFix]: (filePath) => processOnlineFix(iniParse(filePath)),
   [Cracker.goldberg]: (filePath) => processGoldberg(jsonParse(filePath)),
-  [Cracker.userstats]: (filePath) => processUserStats(iniParse(filePath)),
   [Cracker.rld]: (filePath) => processRld(iniParse(filePath)),
   [Cracker.skidrow]: (filePath) => processSkidrow(iniParse(filePath)),
   [Cracker._3dm]: (filePath) => process3DM(iniParse(filePath)),
@@ -76,12 +75,17 @@ export const parseAchievementFile = (
 ): UnlockedAchievement[] => {
   if (!existsSync(filePath)) return [];
 
-  if (type === Cracker.localAchievementState || type === Cracker.rle) {
+  if (type === Cracker.localAchievementState || type === Cracker.rle || type === Cracker.cpy || type === Cracker.userstats) {
     try {
       const stat = lstatSync(filePath);
       if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 4 * 1024 * 1024 || !catalogue.length) return [];
       const data = path.extname(filePath).toLowerCase() === ".json" ? jsonParse(filePath) : iniParse(filePath);
-      return processExplicitLocalAchievementState(data, catalogue);
+      const merged = new Map<string, UnlockedAchievement>();
+      for (const item of [...processExplicitLocalAchievementState(data, catalogue), ...processSectionAchievementState(data, catalogue)]) {
+        const previous = merged.get(item.name);
+        if (!previous || (!previous.unlockTime && item.unlockTime)) merged.set(item.name, item);
+      }
+      return [...merged.values()];
     } catch (error) {
       achievementsLogger.error("Local achievement state could not be read", error);
       return [];

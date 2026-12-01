@@ -307,3 +307,45 @@ export function processExplicitLocalAchievementState(
   }
   return [...result.values()];
 }
+
+/** Section-based local progress: explicit state only, with matching catalogue IDs.
+ * An unlock-time section alone, or a stat with value 1, never grants an achievement. */
+export function processSectionAchievementState(
+  input: unknown,
+  catalogue: readonly { name: string }[]
+): UnlockedAchievement[] {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return [];
+  const sections = new Map(Object.entries(input).map(([key, value]) => [key.toLowerCase(), value]));
+  const state = sections.get("achievements");
+  if (!state || typeof state !== "object" || Array.isArray(state)) return [];
+  const times = sections.get("achievementsunlocktimes");
+  const timeMap = new Map(
+    times && typeof times === "object" && !Array.isArray(times)
+      ? Object.entries(times).map(([key,value]) => [key.toLowerCase(),value]) : []
+  );
+  const known = new Map(catalogue.map(({name}) => [name.toLowerCase(),name]));
+  const result: UnlockedAchievement[] = [];
+  for (const [rawId, rawValue] of Object.entries(state)) {
+    const id = rawId.trim().replace(/^"([^"]+)"$/, "$1");
+    const name = known.get(id.toLowerCase());
+    if (!name || typeof rawValue !== "string") continue;
+    const value = rawValue.trim();
+    let rawTime: unknown;
+    // Inline record with an explicit unlock flag (including newer records with extra fields).
+    if (/^\{.*\},?$/.test(value)) {
+      const flags = [...value.matchAll(/(?:^|[\{,])\s*unlocked\s*=\s*(true|false|1|0)\s*(?=[,}])/gi)];
+      if (flags.length !== 1 || !isExplicitAchievementUnlock(flags[0][1])) continue;
+      rawTime = /(?:^|[\{,])\s*time\s*=\s*(\d+)\s*(?=[,}])/i.exec(value)?.[1];
+    } else if (timeMap.has(id.toLowerCase()) && isExplicitAchievementUnlock(value)) {
+      // Separate explicit flags and timestamp sections.
+      rawTime = timeMap.get(id.toLowerCase());
+    } else if (/^1@\d+$/.test(value)) {
+      // Compact achievement status and time; not a bare progress counter.
+      rawTime = value.slice(2);
+    } else continue;
+    const n = typeof rawTime === "number" || (typeof rawTime === "string" && /^\d+$/.test(rawTime.trim())) ? Number(rawTime) : 0;
+    const t = n >= 1e12 ? n : n * 1000;
+    result.push({name, unlockTime: Number.isFinite(t) && t > 0 && t <= Date.now() + 5000 ? t : 0});
+  }
+  return result;
+}

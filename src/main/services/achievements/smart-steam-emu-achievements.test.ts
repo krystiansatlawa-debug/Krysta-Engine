@@ -78,3 +78,22 @@ test("local achievement fallback requires explicit unlock and matching catalogue
   assert.deepEqual(processExplicitLocalAchievementState(state,[]),[]);
   assert.deepEqual(processExplicitLocalAchievementState([{id:"ACH_ONE",achieved:true,timestamp:stamp}],catalogue),[{name:"ACH_ONE",unlockTime:stamp*1000}]);
 });
+
+import { processSectionAchievementState } from "./parse-achievement-formats.js";
+test("section-based local achievements only accept matching explicit unlocked state", () => {
+  const catalogue = ["ACH_ONE","ACH_TWO","ACH_LOCKED","ACH_COUNTER","ACH_CONFLICT"].map(name=>({name}));
+  const stamp=1700000000;
+  assert.deepEqual(processSectionAchievementState({aChIeVeMeNtS:{
+    '"ACH_ONE"': "{unlocked=true, time=1700000000, unlocked_at_iso=2023-11-14}",
+    ACH_TWO:"{unlocked=1, time=1700000000}",
+    ACH_LOCKED:"{unlocked=false, time=1700000000}",
+    ACH_COUNTER:"1",
+    ACH_CONFLICT:"{unlocked=true, unlocked=false, time=1700000000}",
+    UNKNOWN:"{unlocked=true, time=1700000000}"
+  },STATS:{ACH_COUNTER:1}},catalogue),[
+    {name:"ACH_ONE",unlockTime:stamp*1000},{name:"ACH_TWO",unlockTime:stamp*1000}
+  ]);
+  assert.deepEqual(processSectionAchievementState({Achievements:{ACH_ONE:"1",ACH_LOCKED:"0",ACH_COUNTER:"1"},AchievementsUnlockTimes:{ACH_ONE:String(stamp),ACH_LOCKED:String(stamp)}},catalogue),[{name:"ACH_ONE",unlockTime:stamp*1000}]);
+  assert.deepEqual(processSectionAchievementState({Achievements:{ACH_ONE:"1@1700000000"}},catalogue),[{name:"ACH_ONE",unlockTime:stamp*1000}]);
+  assert.deepEqual(processSectionAchievementState({AchievementsUnlockTimes:{ACH_ONE:String(stamp)}},catalogue),[]);
+});

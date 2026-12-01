@@ -70,6 +70,7 @@ const localAppData = getLocalAppDataPath();
 
 const crackers = [
   Cracker.codex,
+  Cracker.cpy,
   Cracker.goldberg,
   Cracker.rune,
   Cracker.onlineFix,
@@ -96,6 +97,13 @@ const getPathFromCracker = (cracker: Cracker) => {
         fileLocation: ["<objectId>", "achievements.ini"],
       },
     ];
+  }
+
+  if (cracker === Cracker.cpy) {
+    return [publicDocuments, appData].map(root => ({
+      folderPath: path.join(root, "Steam", "CPY"),
+      fileLocation: ["<objectId>", "achievements.ini"],
+    }));
   }
 
   if (cracker === Cracker.rune) {
