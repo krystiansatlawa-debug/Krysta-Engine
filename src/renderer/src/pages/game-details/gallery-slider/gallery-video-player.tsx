@@ -33,6 +33,7 @@ const AUTO_QUALITY = -1;
 const DEFAULT_ASPECT_RATIO = 16 / 9;
 const FLASH_DURATION_MS = 650;
 const STORYBOARD_FRAMES = 50;
+const MAX_STORED_PREVIEW_FRAMES = 12;
 const STORYBOARD_FRAME_CENTER = 0.5;
 const STORYBOARD_SEEK_TOLERANCE_SECONDS = 0.01;
 const STORYBOARD_MAX_BUFFER_SECONDS = 2;
@@ -41,7 +42,7 @@ const DEFAULT_UNMUTE_VOLUME = 0.5;
 const SPEAKER_HIGH_VOLUME = 0.5;
 const RESTORE_SEEK_TOLERANCE_SECONDS = 0.5;
 const BUFFERED_RANGE_LOOKAHEAD_SECONDS = 0.5;
-const STORYBOARD_FRAME_WIDTH = 400;
+const STORYBOARD_FRAME_WIDTH = 240;
 const STORYBOARD_SEEK_TIMEOUT_MS = 4000;
 const VOLUME_STORAGE_KEY = "trailerVolume";
 const MUTED_STORAGE_KEY = "trailerMuted";
@@ -539,7 +540,7 @@ function useSeekPreview(item: GalleryMediaItem, sources: GalleryVideoSource[]) {
   const skippedRef = useRef(new Set<number>());
   const requestedRef = useRef<number | null>(null);
   const capturingRef = useRef<number | null>(null);
-  const cursorRef = useRef(0);
+  const recentFramesRef = useRef<number[]>([]);
   const timeoutRef = useRef<number>();
   const [active, setActive] = useState(false);
   const [ready, setReady] = useState(false);
@@ -574,12 +575,10 @@ function useSeekPreview(item: GalleryMediaItem, sources: GalleryVideoSource[]) {
     const nextIndex = () => {
       const frames = framesRef.current;
       const requested = requestedRef.current;
-      if (requested !== null && !frames[requested]) return requested;
+      if (requested !== null && !frames[requested] && !skippedRef.current.has(requested)) return requested;
 
-      for (let step = 0; step < STORYBOARD_FRAMES; step++) {
-        const index = (cursorRef.current + step) % STORYBOARD_FRAMES;
-        if (!frames[index] && !skippedRef.current.has(index)) return index;
-      }
+      // Decode only the frame requested by the user. Do not generate the
+      // complete storyboard in the background.
       return null;
     };
 
@@ -601,7 +600,12 @@ function useSeekPreview(item: GalleryMediaItem, sources: GalleryVideoSource[]) {
           .getContext("2d")
           ?.drawImage(video, 0, 0, canvas.width, canvas.height);
         framesRef.current[index] = canvas;
-        cursorRef.current = (index + 1) % STORYBOARD_FRAMES;
+        recentFramesRef.current = recentFramesRef.current.filter(id => id !== index);
+        recentFramesRef.current.push(index);
+        while (recentFramesRef.current.length > MAX_STORED_PREVIEW_FRAMES) {
+          const old = recentFramesRef.current.shift();
+          if (old !== undefined) framesRef.current[old] = undefined;
+        }
 
         if (requestedRef.current !== null) {
           showNearestFrame(requestedRef.current);
@@ -658,7 +662,7 @@ function useSeekPreview(item: GalleryMediaItem, sources: GalleryVideoSource[]) {
       framesRef.current = [];
       skippedRef.current.clear();
       capturingRef.current = null;
-      cursorRef.current = 0;
+      recentFramesRef.current = [];
     };
 
     return { capture, pump, request, reset };
@@ -724,6 +728,13 @@ function useSeekPreview(item: GalleryMediaItem, sources: GalleryVideoSource[]) {
     [storyboard]
   );
 
+  const stop = useCallback(() => {
+    setActive(false);
+    setReady(false);
+    requestedRef.current = null;
+    storyboard.reset();
+  }, [storyboard]);
+
   const sourceHandlers = {
     onLoadedMetadata: storyboard.pump,
     onSeeked: storyboard.capture,
@@ -734,6 +745,7 @@ function useSeekPreview(item: GalleryMediaItem, sources: GalleryVideoSource[]) {
     displayRef,
     ready,
     preview,
+    stop,
     sourceHandlers,
   };
 }
@@ -1291,13 +1303,16 @@ export const GalleryVideoPlayer = forwardRef<
   const volumeSlider = usePointerRatio(setVolumeRatio);
   const seekPreview = useSeekPreview(item, sources);
   const [tooltipRatio, setTooltipRatio] = useState(0);
-  const { preview } = seekPreview;
+  const { preview, stop: stopPreview } = seekPreview;
 
   useEffect(() => {
-    if (hoverRatio === null || !hasDuration(duration)) return;
+    if (hoverRatio === null || !hasDuration(duration)) {
+      stopPreview();
+      return;
+    }
     setTooltipRatio(hoverRatio);
     preview(hoverRatio);
-  }, [hoverRatio, duration, preview]);
+  }, [hoverRatio, duration, preview, stopPreview]);
 
   const updateBuffered = () => {
     const video = videoRef.current;
