@@ -96,7 +96,7 @@ function KrystaCloudPopup({shop,objectId,status,onClose}:{shop:string;objectId:s
       const result=await window.electron.krystaCloudCompare(shop,objectId);
       setComparison(result);
       if(result.state==="same")setNotice(pl?"Zapisy są zgodne z kopią w chmurze.":"Saves match the cloud backup.");
-      else if(result.state==="different")return;
+      else if(result.state==="different"&&provider!=="google")return;
       else if(result.state==="unavailable")setNotice(pl?"Nie udało się zweryfikować kopii. Spróbuj ponownie.":"Could not verify the backup. Retry.");
       else if(!result.localFiles)setNotice(pl?"Nie wykryto lokalnych zapisów. Sprawdź lokalizacje zapisów.":"No local saves found. Check save locations.");
       else if(await window.electron.krystaCloudBackup(shop,objectId)){
@@ -180,7 +180,7 @@ function KrystaCloudPopup({shop,objectId,status,onClose}:{shop:string;objectId:s
                   <span>{syncing?(pl?"Synchronizowanie…":"Synchronizing…"):(pl?"Synchronizuj teraz":"Sync now")}</span>
                 </Button>
                 {notice&&<p className="cloud-save-v2__partial-warning" role="status">{notice}</p>}
-                {comparison?.state==="different"&&<>
+                {provider!=="google"&&comparison?.state==="different"&&<>
                   <p className="cloud-save-v2__partial-warning">{pl?"Wykryto konflikt zapisów. Wybierz właściwą wersję.":"Save conflict. Choose the correct version."}</p>
                   <Button theme="outline" disabled={syncing||!comparison.localFiles} onClick={()=>void resolveConflict(true)}>{pl?"Użyj lokalnych zapisów":"Use local saves"}</Button>
                   {comparison.version&&<Button theme="outline" disabled={syncing} onClick={()=>void resolveConflict(false)}>{pl?"Użyj zapisów z chmury":"Use cloud saves"}</Button>}
