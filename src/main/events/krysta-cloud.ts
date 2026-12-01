@@ -56,7 +56,7 @@ type Config = {
   backupSouvenirs?: boolean;
   backupArtwork?: boolean;
 };
-type Entry = { id: string; createdAt: string; files: number; kind?: string; deviceId?: string; location?: "local" | "cloud" | "both" };
+type Entry = { id: string; createdAt: string; files: number; sizeBytes?:number; kind?: string; deviceId?: string; location?: "local" | "cloud" | "both" };
 function historyMetadata(m: {kind?: unknown; deviceId?: unknown}) {
   return {
     kind: typeof m.kind === "string" && ["manual","automatic","pre-update","before-restore"].includes(m.kind) ? m.kind : undefined,
@@ -262,7 +262,7 @@ async function scanCustomSaveFolder(folder:string,signal?:AbortSignal) {
   return files.sort();
 }
 // Discover nested save folders only under a verified game directory.
-type SavePreview = {count:number;files:string[];at:number};
+type SavePreview = {count:number;files:string[];at:number;details?:{absolutePath:string;sizeBytes:number;lastModifiedAt:string}[]};
 const savePreviews = new Map<string,SavePreview>();
 const storedSavePreviews = db.sublevel<string,SavePreview>("krysta-save-preview-v1",{valueEncoding:"json"});
 const previewRequests = new Map<string,Promise<{folder:string|null;count:number;files:string[]}>>();
@@ -275,7 +275,18 @@ async function discover(shop: GameShop, id: string, signal?: AbortSignal, onSnap
     const oldest = savePreviews.keys().next().value;
     if (oldest !== undefined) savePreviews.delete(oldest);
   }
-  const preview={count:files.length,files:files.slice(0,100),at:Date.now()};
+  const visible=files.slice(0,100);
+  const details:NonNullable<SavePreview["details"]>=[];
+  for(let offset=0;offset<visible.length;offset+=16){
+    signal?.throwIfAborted();
+    const batch=await Promise.all(visible.slice(offset,offset+16).map(async absolutePath=>{
+      const st=await fs.lstat(absolutePath);
+      if(!st.isFile()||st.isSymbolicLink())throw Error("Save file changed during preview");
+      return {absolutePath,sizeBytes:st.size,lastModifiedAt:st.mtime.toISOString()};
+    }));
+    details.push(...batch);
+  }
+  const preview={count:files.length,files:visible,details,at:Date.now()};
   savePreviews.set(key,preview);
   await storedSavePreviews.put(key,preview).catch(()=>{});
   return files;
@@ -363,12 +374,21 @@ ipcMain.handle("krysta:save-folder-scan",async(_e,shop:GameShop,id:string)=>{
       return await locked(key,async()=>{
         const folder=await customSaveFolders.get(key)??null;
         const files=await discover(shop,id,controller.signal);
-        return {folder,count:files.length,files:files.slice(0,100)};
+        return {folder,count:files.length,files:files.slice(0,100),details:savePreviews.get(key)?.details,at:savePreviews.get(key)?.at};
       });
     } finally { if(savePreviewController===controller)savePreviewController=undefined; }
   })();
   previewRequests.set(key,work);
   try{return await work;}finally{if(previewRequests.get(key)===work)previewRequests.delete(key);}
+});
+ipcMain.handle("krysta:save-folder-open",async(_e,shop:GameShop,id:string,folder:unknown)=>{
+  const key=await saveFolderGameKey(shop,id);
+  if(typeof folder!=="string"||!path.isAbsolute(folder))return false;
+  const preview=savePreviews.get(key)??await storedSavePreviews.get(key).catch(()=>undefined);
+  if(!preview?.files.some(file=>comparablePath(path.dirname(file))===comparablePath(folder)))return false;
+  const info=await fs.lstat(folder).catch(()=>null);
+  if(!info?.isDirectory()||info.isSymbolicLink()||comparablePath(await fs.realpath(folder))!==comparablePath(folder))return false;
+  return !(await shell.openPath(folder));
 });
 ipcMain.handle("krysta:save-folder-change",async(_e,shop:GameShop,id:string,action:unknown)=>{
   if(action!=="choose"&&action!=="reset")throw Error("Invalid save folder action");
@@ -466,7 +486,7 @@ ipcMain.handle("krysta:cloud-list", async (_e, shop: GameShop, id: string) => {
   const merge = (e: Entry) => {
     const existing = list.find(item => item.id === e.id);
     if (!existing) list.push(e);
-    else if (existing.location !== e.location) existing.location = "both";
+    else { if (existing.location !== e.location) existing.location = "both"; if(e.sizeBytes!==undefined)existing.sizeBytes=e.sizeBytes; }
   };
   for (const local of await relatedSaveContexts(shop, id, true))
     for (const e of await localEntries(local.base, local.root)) merge(e);
@@ -476,7 +496,7 @@ ipcMain.handle("krysta:cloud-list", async (_e, shop: GameShop, id: string) => {
       if (provider) {
         const remote = await listRemoteCloudSnapshots(provider, identity!, remoteKey);
         for (const m of remote) merge({
-          id: m.id, createdAt: m.createdAt, files: m.files.length,
+          id: m.id, createdAt: m.createdAt, files: m.files.length, sizeBytes:m.files.reduce((sum,file)=>sum+file.size,0),
           ...historyMetadata(m as typeof m & {kind?: unknown; deviceId?: unknown}),
           location: "cloud",
         });
