@@ -8,6 +8,9 @@ import {
 } from "@main/level";
 import { composeAssetsWithArtwork } from "@shared";
 import { resolveEpicDefaultArtwork } from "@main/services/game-artwork";
+import { createCatalogueRefreshCache } from "@main/services/catalogue-refresh-cache";
+
+const assetRequests = createCatalogueRefreshCache<ShopAssets | null>();
 
 const LOCAL_CACHE_EXPIRATION = 1000 * 60 * 60 * 8; // 8 hours
 
@@ -22,7 +25,7 @@ const applyArtworkSelection = async <T extends ShopAssets | null>(
   return composeAssetsWithArtwork(assets, selection);
 };
 
-export const getGameAssets = async (
+const readGameAssets = async (
   objectId: string,
   shop: GameShop,
   options?: GameAssetsOptions
@@ -88,7 +91,22 @@ export const getGameAssets = async (
     });
 
     return applyArtworkSelection(artworkKey, assets);
+  }).catch(error => {
+    if (!options?.forceFresh && cachedAssets) return applyArtworkSelection(artworkKey, cachedAssets);
+    throw error;
   });
+};
+
+export const getGameAssets = async (
+  objectId: string,
+  shop: GameShop,
+  options?: GameAssetsOptions
+): Promise<ShopAssets | null> => {
+  // Cache-only reads and explicit refreshes must not join ordinary requests.
+  // Artwork overrides are specific to the operational library entry.
+  const key = JSON.stringify([shop, objectId, options?.artworkIdentity?.shop ?? shop,
+    options?.artworkIdentity?.objectId ?? objectId, !!options?.cacheOnly, !!options?.forceFresh]);
+  return assetRequests.run(key, () => readGameAssets(objectId, shop, options));
 };
 
 const getGameAssetsEvent = async (
