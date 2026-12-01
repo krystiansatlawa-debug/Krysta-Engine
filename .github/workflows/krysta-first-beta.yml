@@ -45,6 +45,7 @@ jobs:
           src/main/services/download/epic-download-manager.test.ts
           src/main/services/epic-library-artwork.test.ts
           src/main/services/steam-grid-db-cache.test.ts
+      # Exercise all regressions using the updated Electron and process watcher fixtures.
       - name: Run remaining Windows release regressions
         run: >
           node --import ./scripts/register-ts-node.mjs --test
