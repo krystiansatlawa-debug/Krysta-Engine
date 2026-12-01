@@ -12,7 +12,8 @@ import { CatalogueWishlistProvider } from "./catalogue-wishlist";
 import "./catalogue-discover.scss";
 
 export function CatalogueLayout() {
-  const { t } = useTranslation(["home", "sidebar"]);
+  const { t, i18n } = useTranslation(["home", "sidebar"]);
+  const pl = i18n.language.startsWith("pl");
   const dispatch = useAppDispatch();
   const navigate = useNavigate();
   const isSearch = Boolean(useMatch("/catalogue/search"));
@@ -64,8 +65,17 @@ export function CatalogueLayout() {
                   <NavLink onClick={closeMenu} to="/catalogue?view=upcoming">
                     {t("catalogue_upcoming")}
                   </NavLink>
-                  <NavLink onClick={closeMenu} to="/catalogue/search">
+                  <NavLink onClick={closeMenu} to="/catalogue?view=all">
                     {t("store_search", { ns: "catalogue" })}
+                  </NavLink>
+                  <NavLink onClick={closeMenu} to="/catalogue?view=played">
+                    {t("catalogue_most_played", { defaultValue: pl ? "Najczęściej grane" : "Most played" })}
+                  </NavLink>
+                  <NavLink onClick={closeMenu} to="/catalogue?view=rated">
+                    {t("catalogue_top_rated", { defaultValue: pl ? "Najlepiej oceniane" : "Top rated" })}
+                  </NavLink>
+                  <NavLink onClick={closeMenu} to="/catalogue/search">
+                    {t("advanced_search", { defaultValue: pl ? "Wyszukiwanie zaawansowane" : "Advanced search" })}
                   </NavLink>
                   <NavLink onClick={closeMenu} to="/catalogue/releases">
                     {t("catalogue_calendar")}
