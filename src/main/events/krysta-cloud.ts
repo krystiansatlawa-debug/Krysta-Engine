@@ -640,7 +640,7 @@ async function backupGame(
       }
       // A remote version unknown to this PC must not become superseded
       // by an automatic upload from an older local installation.
-      if (remote.length && remote[0]?.id !== comparison.version)
+      if (remote.length && remote[0]?.id !== comparison.version && await privateSyncHeads.get(privateSyncHeadKey(key,identity!)) !== remote[0]?.id)
         throw Error("SAVE_CONFLICT: Wykryto kopię z innego komputera. Wybierz wersję w menu Chmura.");
 
     }
@@ -666,6 +666,12 @@ async function backupGame(
               " detected save files in your selected cloud folder?",
       });
       if (answer.response !== 1) return false;
+    }
+    if (provider && identity && net.isOnline()) {
+      const head = (await listRemoteCloudSnapshots(provider,identity,remoteKey))[0];
+      if (automatic && head && comparison.version !== head.id && await privateSyncHeads.get(privateSyncHeadKey(key,identity)) !== head.id)
+        throw Error("SAVE_CONFLICT: Remote snapshot changed before backup");
+      comparison = {...comparison,version:head?.id};
     }
     if (isTrackedGameKeyRunning(key)) throw Error("Game started before backup");
     await safeDirectory(root, base);
@@ -1068,7 +1074,7 @@ async function restoreGame(shop: GameShop, id: string, version: unknown, automat
           changed.push(i);
         }
       }
-      if (provider && identity && m.native && automatic) {
+      if (provider && identity) {
         await rememberPrivateSyncHead(key,identity,version).catch(error=>console.warn("[Krysta Cloud] Cannot store sync head",error));
         confirmSaveSync(key,identity,version);
       }
@@ -1480,18 +1486,20 @@ ipcMain.handle("krysta:cloud-indicator", async (_e,shop:GameShop,id:string) => {
   let identity:string;
   try { identity = await directCloudIdentity(provider); }
   catch { return {provider,state:"unavailable" as const}; }
-  if (locks.has(key) || launchSyncs.has(key)) return {provider,state:"syncing" as const};
+  const context = await gameContext(shop,id).catch(()=>null);
+  if (locks.has(key) || (context && locks.has(context.remoteKey)) || launchSyncs.has(key)) return {provider,state:"syncing" as const};
   const issue = await cloudIssues.get(identity+":"+key+":Zapisy gry").catch(()=>undefined);
-  if (issue) return {provider,state:"error" as const,reason:issue.reason};
   const job = await deferredGameBackups.get(key).catch(()=>undefined);
   let queued = !!job && c.autoBackup === true && job.identity === identity && job.provider === provider;
   if (!queued) for await (const item of pendingCloudSaves.values()) {
     if (item.shop===shop && item.id===id && item.provider===provider && item.identity===identity && (!item.automatic || c.autoBackup)) { queued=true; break; }
   }
-  if (queued || isTrackedGameKeyRunning(key)) return {provider,state:"waiting" as const};
+  if (isTrackedGameKeyRunning(key)) return {provider,state:"waiting" as const};
   if (!net.isOnline()) return {provider,state:"unavailable" as const};
   const confirmed=confirmedSaveSync.get(key);
-  if (confirmed?.identity===identity) return {provider,state:"synced" as const,at:confirmed.at};
+  if (confirmed?.identity===identity && !issue) return {provider,state:"synced" as const,at:confirmed.at};
+  if (issue) return {provider,state:"error" as const,reason:issue.reason};
+  if (queued) return {provider,state:"waiting" as const};
   if (!c.autoBackup && !c.syncBeforeLaunch) return {provider,state:"disabled" as const};
   return {provider,state:"waiting" as const};
 });
@@ -1973,7 +1981,10 @@ export async function syncKrystaCloudBeforeLaunch(
           ? ""
           : "\nNie wykryto zgodnych lokalnych ścieżek; przywracanie niedostępne."),
     });
-    if (answer.response === 1) return true;
+    if (answer.response === 1) {
+      await rememberPrivateSyncHead(key,identity,latest.remote.id);
+      return true;
+    }
     if (answer.response !== 2 || !latest.canRestore) return false;
     const now = await config();
     if (
