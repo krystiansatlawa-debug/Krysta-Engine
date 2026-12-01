@@ -338,8 +338,9 @@ declare global {
     setWindowsGameBarControllerEnabled: (
       enabled: boolean
     ) => Promise<boolean | null>;
-    krystaSaveFolderStatus: (shop:string,id:string) => Promise<{folder:string|null}>;
-    krystaSaveFolderScan: (shop:string,id:string) => Promise<{folder:string|null;count:number;files:string[]}>;
+    krystaSaveFolderStatus: (shop:string,id:string) => Promise<{folder:string|null;preview?:{count:number;files:string[];at:number;details?:{absolutePath:string;sizeBytes:number;lastModifiedAt:string}[]}|null}>;
+    krystaSaveFolderScan: (shop:string,id:string) => Promise<{folder:string|null;count:number;files:string[];at?:number;details?:{absolutePath:string;sizeBytes:number;lastModifiedAt:string}[]}>;
+    krystaSaveFolderOpen: (shop:string,id:string,folder:string) => Promise<boolean>;
     krystaSaveFolderChange: (shop:string,id:string,action:"choose"|"reset") => Promise<{folder:string|null}>;
     krystaCloudSelection: (shop?: string, id?: string) => Promise<{ global: Record<"backupSaves" | "backupAchievements" | "backupScreenshots" | "backupRecordings" | "backupSouvenirs" | "backupArtwork", boolean>; overrides: Partial<Record<"backupSaves" | "backupAchievements" | "backupScreenshots" | "backupRecordings" | "backupSouvenirs" | "backupArtwork", boolean>>; effective: Record<"backupSaves" | "backupAchievements" | "backupScreenshots" | "backupRecordings" | "backupSouvenirs" | "backupArtwork", boolean> }>;
     krystaCloudGameSelection: (shop: string, id: string, kind: string, value: boolean | null) => Promise<{ global: Record<"backupSaves" | "backupAchievements" | "backupScreenshots" | "backupRecordings" | "backupSouvenirs" | "backupArtwork", boolean>; overrides: Partial<Record<"backupSaves" | "backupAchievements" | "backupScreenshots" | "backupRecordings" | "backupSouvenirs" | "backupArtwork", boolean>>; effective: Record<"backupSaves" | "backupAchievements" | "backupScreenshots" | "backupRecordings" | "backupSouvenirs" | "backupArtwork", boolean> }>;
@@ -646,7 +647,7 @@ declare global {
     krystaCloudList: (
       shop: string,
       id: string
-    ) => Promise<{ id: string; createdAt: string; files: number }[]>;
+    ) => Promise<{ id: string; createdAt: string; files: number; sizeBytes?:number; location?:"cloud"|"local"|"both" }[]>;
     krystaCloudRestore: (
       shop: string,
       id: string,
