@@ -18,9 +18,11 @@ import { exportKrystaCloudBackup } from "./krysta-cloud-backup";
 const wrapInLoop = (
   fn: () => unknown,
   interval: number | (() => number),
-  deferDuringGame = false
+  deferDuringGame = false,
+  initialDelay = 0
 ) => {
   const loop = async () => {
+    if (initialDelay > 0) await sleep(initialDelay);
     // eslint-disable-next-line no-constant-condition
     while (true) {
       if (deferDuringGame && isGameBoostBackgroundSyncPaused()) {
@@ -82,7 +84,8 @@ export const startMainLoop = async () => {
   wrapInLoop(
     () => UpdateManager.checkForUpdates(),
     INTERVALS.updateChecker,
-    true
+    true,
+    5000
   );
 
   wrapInLoop(() => {
