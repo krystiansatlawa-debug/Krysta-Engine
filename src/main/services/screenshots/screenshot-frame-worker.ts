@@ -18,7 +18,9 @@ import {
   whileWindowAlive,
 } from "./window-bound-promise";
 
-const SHOULD_HOLD_STREAM = process.platform === "win32";
+// A held Windows stream keeps the operating-system capture frame visible.
+// Keep the worker warm, but close each media stream after its single frame.
+const SHOULD_HOLD_STREAM = false;
 const RECYCLE_AFTER_IDLE_MS = SHOULD_HOLD_STREAM ? 5 * 60_000 : 10_000;
 const MAX_FRAME_ATTEMPTS = 3;
 const STALE_FRAME_SIZE_TOLERANCE_PX = 16;
@@ -51,6 +53,10 @@ const destroyWorker = () => {
 const createWorker = (): WorkerWindow => {
   const window = new BrowserWindow({
     show: false,
+    frame: false,
+    hasShadow: false,
+    focusable: false,
+    ...(process.platform === "win32" ? { thickFrame: false } : {}),
     skipTaskbar: true,
     webPreferences: {
       backgroundThrottling: false,
