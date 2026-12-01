@@ -1593,6 +1593,8 @@ export class WindowManager {
       minimizable: false,
       fullscreenable: false,
       frame: false,
+      hasShadow: false,
+      ...(process.platform === "win32" ? { thickFrame: false } : {}),
       backgroundColor: "#1c1c1c",
       icon: process.platform === "win32" ? krystaIcon : originalIcon,
       skipTaskbar: false,
