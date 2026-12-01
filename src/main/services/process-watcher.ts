@@ -22,6 +22,7 @@ import { Wine } from "./wine";
 import { NativeAddon } from "./native-addon";
 import { emulatorSessions } from "./emulators/emulator-session-tracker";
 import { launchedGamePids } from "./launched-game-pids";
+import { matchesWindowsGameExecutable } from "./windows-game-window-match";
 import { markGameLauncherGameDetected } from "./game-launcher-status";
 import { queueAutomaticStoryProgress } from "./automatic-story-progress";
 import {
@@ -428,6 +429,15 @@ export const watchProcesses = async () => {
         .toLowerCase();
 
       if (processMap.get(executable)?.has(matchPath)) return true;
+      if (platform === "win32") {
+        const exactName = processMap.get(executable);
+        if (exactName && [...exactName].some(actual => matchesWindowsGameExecutable(actual, matchPath))) return true;
+        // Only inspect shipping executables for the detached bootstrap case.
+        for (const [name, paths] of processMap) {
+          if (!/-win(?:32|64)-(?:shipping|development|test)(?:\.exe)?$/i.test(name)) continue;
+          if ([...paths].some(actual => matchesWindowsGameExecutable(actual, matchPath))) return true;
+        }
+      }
 
       if (platform === "linux") {
         return (
