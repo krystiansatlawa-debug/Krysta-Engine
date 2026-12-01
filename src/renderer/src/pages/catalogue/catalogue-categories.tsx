@@ -1,7 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { clearFilters, setFilters, setMode } from "@renderer/features";
-import { useAppDispatch } from "@renderer/hooks";
 import { useTranslation } from "react-i18next";
 import { Button } from "@renderer/components";
 import { getLocalizedSteamMetadata } from "@renderer/hooks/use-catalogue";
@@ -197,7 +195,6 @@ export function CatalogueCategories({
 
 export function CatalogueTagsPage() {
   const { t } = useTranslation("home");
-  const dispatch = useAppDispatch();
   const navigate = useNavigate();
 
   return (
@@ -206,10 +203,7 @@ export function CatalogueTagsPage() {
         <h1>{t("browse_all_steam_tags")}</h1>
         <SteamTagDirectory
           onChooseTag={(id) => {
-            dispatch(setMode("modern"));
-            dispatch(clearFilters());
-            dispatch(setFilters({ tags: [id] }));
-            navigate("/catalogue/search");
+            navigate("/catalogue?" + new URLSearchParams({view:"all", tag:String(id)}).toString());
           }}
         />
       </section>
