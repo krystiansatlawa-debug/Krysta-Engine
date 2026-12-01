@@ -1,4 +1,5 @@
 name: Krysta Release
+# Retry 1.0.57 after correcting save-root-relative filtering.
 # Release local achievement, save discovery, capture and recording fixes.
 # Publish the stable Windows release only after successful tests and packaging.
 # Restore Hydra-style cloud dialog and automatic Krysta installation on shutdown.
