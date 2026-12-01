@@ -92,7 +92,7 @@ const showOsNotification = (title: string, body: string) => {
 
 const usesCustomNotifications = (userPreferences: UserPreferences | null) =>
   process.platform === "win32" &&
-  userPreferences?.achievementCustomNotificationsEnabled !== false;
+  (hasTrackedGamesRunning() || userPreferences?.achievementCustomNotificationsEnabled !== false);
 
 const presentToast = (
   userPreferences: UserPreferences | null,
