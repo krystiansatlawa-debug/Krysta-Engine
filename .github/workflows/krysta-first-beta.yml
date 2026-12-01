@@ -31,6 +31,7 @@ jobs:
           node-version: "22.21.0"
           cache: yarn
       - uses: dtolnay/rust-toolchain@stable
+      # Legendary downloads refresh expired release redirects and retry transient failures.
       - name: Install dependencies
         run: yarn --frozen-lockfile
       - name: Type-check Krysta 1.0.59 Windows release
