@@ -8,6 +8,7 @@ import { registerEvent } from "../register-event";
 import { ASSETS_PATH } from "@main/constants";
 import { logger } from "@main/services";
 import { parseCoverPosterRemoteUrl } from "./cover-poster-url";
+import { isGameBoostBackgroundSyncPaused } from "@main/services/game-boost-background-sync";
 
 const POSTER_DIR = path.join(ASSETS_PATH, "cover-posters");
 const POSTER_VERSION = "v3";
@@ -22,6 +23,19 @@ const MAX_ACTIVE_POSTERS = 2;
 const MAX_PENDING_POSTERS = 32;
 let activePosters = 0;
 const waitingPosters: (() => void)[] = [];
+const negativePosters = new Map<string, number>();
+const NEGATIVE_TTL_MS = 60_000;
+const MAX_NEGATIVE_POSTERS = 256;
+
+function rememberNegativePoster(key: string) {
+  negativePosters.delete(key);
+  negativePosters.set(key, Date.now() + NEGATIVE_TTL_MS);
+  while (negativePosters.size > MAX_NEGATIVE_POSTERS) {
+    const oldest = negativePosters.keys().next().value;
+    if (oldest === undefined) break;
+    negativePosters.delete(oldest);
+  }
+}
 
 async function withPosterSlot<T>(task: () => Promise<T>): Promise<T> {
   if (activePosters < MAX_ACTIVE_POSTERS) activePosters++;
@@ -29,7 +43,7 @@ async function withPosterSlot<T>(task: () => Promise<T>): Promise<T> {
   try {
     return await task();
   } finally {
-    const next = waitingPosters.pop();
+    const next = waitingPosters.shift();
     if (next) next();
     else activePosters--;
   }
@@ -163,15 +177,9 @@ const isAnimatedSource = async (source: AnimatedSource): Promise<boolean> => {
   return Boolean(metadata.pages && metadata.pages > 1);
 };
 
-const buildCoverPoster = async (url: string): Promise<string | null> => {
-  const posterPath = path.join(
-    POSTER_DIR,
-    `${hashUrl(url)}-${POSTER_VERSION}.webp`
-  );
-
-  if (fs.existsSync(posterPath)) {
-    return `local:${posterPath}`;
-  }
+const buildCoverPoster = async (url: string, posterPath: string): Promise<string | null> => {
+  if (isGameBoostBackgroundSyncPaused()) return null;
+  if ((await fs.promises.stat(posterPath).catch(() => null))?.isFile()) return `local:${posterPath}`;
 
   const source = await loadAnimatedSource(url).catch(() => null);
   if (!source) return null;
@@ -179,10 +187,11 @@ const buildCoverPoster = async (url: string): Promise<string | null> => {
   if (!(await isAnimatedSource(source))) {
     return null;
   }
+  if (isGameBoostBackgroundSyncPaused()) return null;
 
   await fs.promises.mkdir(POSTER_DIR, { recursive: true });
 
-  const poster = await sharp(source.buffer, { pages: 1 })
+  const poster = await sharp(source.buffer, { pages: 1, limitInputPixels: 32_000_000 })
     .resize({
       width: POSTER_MAX_SIZE,
       height: POSTER_MAX_SIZE,
@@ -192,29 +201,53 @@ const buildCoverPoster = async (url: string): Promise<string | null> => {
     .webp({ quality: 82 })
     .toBuffer();
 
-  await fs.promises.writeFile(posterPath, poster);
+  const temp = `${posterPath}.${crypto.randomUUID()}.tmp`;
+  try {
+    await fs.promises.writeFile(temp, poster, { flag: "wx" });
+    await fs.promises.rename(temp, posterPath);
+  } finally {
+    await fs.promises.unlink(temp).catch(() => {});
+  }
 
   return `local:${posterPath}`;
 };
 
 export const getCoverPoster = async (url: string): Promise<string | null> => {
-  if (!url) return null;
+  if (typeof url !== "string" || !url || url.length > 8192) return null;
 
-  const existing = inflightPosters.get(url);
+  // A changed local source must not reuse an old generated poster.
+  let key = url;
+  if (url.startsWith("local:")) {
+    const localPath = path.resolve(url.slice("local:".length));
+    if (!localPath.startsWith(ASSETS_PATH + path.sep)) return null;
+    const stat = await fs.promises.stat(localPath).catch(() => null);
+    if (!stat?.isFile()) return null;
+    key = JSON.stringify([url, stat.size, stat.mtimeMs]);
+  }
+  const posterPath = path.join(POSTER_DIR, `${hashUrl(key)}-${POSTER_VERSION}.webp`);
+  // Existing on-disk posters bypass the conversion queue entirely.
+  if ((await fs.promises.stat(posterPath).catch(() => null))?.isFile()) return `local:${posterPath}`;
+  if (isGameBoostBackgroundSyncPaused()) return null;
+  if ((negativePosters.get(key) ?? 0) > Date.now()) return null;
+  negativePosters.delete(key);
+  const existing = inflightPosters.get(key);
   if (existing !== undefined) return existing;
-
   if (inflightPosters.size >= MAX_PENDING_POSTERS) return null;
 
-  const request = withPosterSlot(() => buildCoverPoster(url))
+  const request = withPosterSlot(() => buildCoverPoster(url, posterPath))
+    .then(result => {
+      if (!result && !isGameBoostBackgroundSyncPaused()) rememberNegativePoster(key);
+      return result;
+    })
     .catch((error) => {
       logger.warn("Failed to build cover poster", error);
       return null;
     })
     .finally(() => {
-      inflightPosters.delete(url);
+      inflightPosters.delete(key);
     });
 
-  inflightPosters.set(url, request);
+  inflightPosters.set(key, request);
   return request;
 };
 
