@@ -53,27 +53,27 @@ export function useCoverPoster(
   url: string | null | undefined,
   enabled: boolean
 ): string | null | undefined {
-  const [poster, setPoster] = useState<string | null | undefined>(() =>
-    url ? readPoster(url) : undefined
+  const [snapshot, setSnapshot] = useState<{ url: string; poster: string | null | undefined } | null>(() =>
+    url && enabled ? { url, poster: readPoster(url) } : null
   );
 
   useEffect(() => {
     if (!enabled || !url) {
-      setPoster(null);
+      setSnapshot(null);
       return;
     }
 
     const cached = readPoster(url);
     if (cached !== undefined) {
-      setPoster(cached);
+      setSnapshot({ url, poster: cached });
       return;
     }
 
-    setPoster(undefined);
+    setSnapshot({ url, poster: undefined });
 
     let cancelled = false;
     requestPoster(url).then((resolved) => {
-      if (!cancelled) setPoster(resolved);
+      if (!cancelled) setSnapshot({ url, poster: resolved });
     });
 
     return () => {
@@ -81,7 +81,8 @@ export function useCoverPoster(
     };
   }, [enabled, url]);
 
-  return enabled ? poster : null;
+  // Never briefly display the previous game's artwork on a recycled tile.
+  return enabled && url ? (snapshot?.url === url ? snapshot.poster : undefined) : null;
 }
 
 const warmedSources = new Set<string>();
