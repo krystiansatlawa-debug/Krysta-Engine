@@ -5,6 +5,8 @@ import {
 } from "./achievement-memory-store.js";
 
 export const UNLOCKED_ACHIEVEMENTS_CACHE_TTL_MS = 30_000;
+export const UNLOCKED_ACHIEVEMENTS_MAX_CACHED_GAMES = 48;
+export const UNLOCKED_ACHIEVEMENTS_MAX_CACHED_ROWS = 12_000;
 export const UNLOCKED_ACHIEVEMENTS_MAX_CONCURRENT_LOADS = 4;
 export const UNLOCKED_ACHIEVEMENTS_LOAD_SLOT_LEASE_MS = 10_000;
 
@@ -29,6 +31,38 @@ interface PendingLoad {
 const gameKey = (shop: GameShop, objectId: string) => `${shop}:${objectId}`;
 
 const cached = new Map<string, CachedAchievements>();
+// Only derived display rows are evicted. The source achievement store and
+// pending writes remain untouched.
+let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+const pruneExpired = () => {
+  const now = Date.now();
+  for (const [key, entry] of cached) {
+    if (entry.expiresAt <= now) cached.delete(key);
+  }
+};
+const scheduleExpiry = () => {
+  if (expiryTimer !== undefined) clearTimeout(expiryTimer);
+  expiryTimer = undefined;
+  if (!cached.size) return;
+  const next = Math.min(...Array.from(cached.values(), entry => entry.expiresAt));
+  expiryTimer = setTimeout(() => {
+    expiryTimer = undefined;
+    pruneExpired();
+    scheduleExpiry();
+  }, Math.max(1, next - Date.now()));
+  expiryTimer.unref?.();
+};
+const limitDisplayCache = () => {
+  let rows = 0;
+  for (const entry of cached.values()) rows += entry.achievements.length;
+  while (cached.size > UNLOCKED_ACHIEVEMENTS_MAX_CACHED_GAMES ||
+    rows > UNLOCKED_ACHIEVEMENTS_MAX_CACHED_ROWS) {
+    const oldest = cached.keys().next().value;
+    if (oldest === undefined) break;
+    rows -= cached.get(oldest)?.achievements.length ?? 0;
+    cached.delete(oldest);
+  }
+};
 const pending = new Map<string, PendingLoad>();
 const combinedMembers = new Map<string, Map<string, [GameShop, string]>>();
 const invalidatedAt = new Map<string, number>();
@@ -138,15 +172,17 @@ const store = (
   if (!valid() || changedSince(since, dependencies.keys())) return;
 
   const now = Date.now();
-  for (const [key, entry] of cached)
-    if (entry.expiresAt <= now) cached.delete(key);
-
-  cached.set(gameKey(shop, objectId), {
+  pruneExpired();
+  const key = gameKey(shop, objectId);
+  cached.delete(key);
+  cached.set(key, {
     achievements,
     expiresAt: now + UNLOCKED_ACHIEVEMENTS_CACHE_TTL_MS,
     valid,
     dependencies,
   });
+  limitDisplayCache();
+  scheduleExpiry();
 };
 
 const invalidate = (shop: GameShop, objectId: string) => {
@@ -168,7 +204,11 @@ const load = (
 ): Promise<UserAchievement[]> => {
   const key = gameKey(shop, objectId);
   const entry = cached.get(key);
-  if (entry && isFresh(entry)) return Promise.resolve(entry.achievements);
+  if (entry && isFresh(entry)) {
+    cached.delete(key);
+    cached.set(key, entry);
+    return Promise.resolve(entry.achievements);
+  }
   if (entry) cached.delete(key);
 
   const inFlight = pending.get(key);
@@ -230,6 +270,8 @@ export const UnlockedAchievementsCache = {
     clearedAt = ++clock;
     invalidatedAt.clear();
     cached.clear();
+    if (expiryTimer !== undefined) clearTimeout(expiryTimer);
+    expiryTimer = undefined;
     pending.clear();
     combinedMembers.clear();
   },
