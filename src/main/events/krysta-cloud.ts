@@ -1881,12 +1881,22 @@ export async function syncKrystaCloudBeforeLaunch(
       await gameContext(shop, id);
     if (!provider || !identity) return true;
     if (isTrackedGameKeyRunning(key)) return false;
+    // Give pre-launch save synchronization priority over automatic preview and
+    // background jobs. Do not start the game while its save lock is held.
+    backgroundController?.abort();
+    savePreviewController?.abort();
+    const deadline=Date.now()+15000;
+    while(locks.has(remoteKey)||locks.has(key)){
+      if(Date.now()>=deadline)throw Error("KRYSTA_CLOUD_BUSY");
+      await new Promise<void>(resolve=>setTimeout(resolve,100));
+    }
+    let uploadBeforeLaunch=false;
     const latest = await locked(remoteKey, async () => {
       const histories = await relatedSaveContexts(shop, id);
       const versions = (await Promise.all(histories.map(async ctx => (await listRemoteCloudSnapshots(provider, identity, ctx.remoteKey)).map(remote => ({remote, remoteKey:ctx.remoteKey}))))).flat().sort((a,b)=>Date.parse(b.remote.createdAt)-Date.parse(a.remote.createdAt));
       const latestVersion = versions[0];
       const remote = latestVersion?.remote;
-      if (!remote) return null;
+      if (!remote) {uploadBeforeLaunch=true;return null;}
       let nativeLocal: LocalGameSnapshotContext | undefined;
       const current = await discover(shop, id, undefined, snapshot => { nativeLocal = snapshot; });
       let nativeDecision: ReturnType<typeof planPrivateNativePreLaunch> | undefined;
@@ -1912,8 +1922,8 @@ export async function syncKrystaCloudBeforeLaunch(
           await clearCloudIssue(identity+":"+key,"Zapisy gry");
           return null;
         }
-        // Local-only progress does not need a restore before launch.
-        if (nativeDecision === "local-ahead" && baseRemote?.id === remote.id) return null;
+        // Publish verified local-only progress before launch, without a conflict prompt.
+        if (nativeDecision === "local-ahead" && baseRemote?.id === remote.id && latestVersion?.remoteKey===remoteKey) {uploadBeforeLaunch=true;return null;}
       }
       await safeDirectory(root, base);
       const dir = path.join(base, remote.id);
@@ -1961,10 +1971,27 @@ export async function syncKrystaCloudBeforeLaunch(
         if (!targetInfo || !targetInfo.isFile() || targetInfo.isSymbolicLink() || (await fileHash(target)) !== (await fileHash(source))) same = false;
       }
       if (same) { await rememberPrivateSyncHead(key,identity,remote.id); confirmSaveSync(key,identity,remote.id); await clearCloudIssue(identity+":"+key,"Zapisy gry"); }
-      else confirmedSaveSync.delete(key);
+      else {
+        confirmedSaveSync.delete(key);
+        if(!remote.native && latestVersion?.remoteKey===remoteKey &&
+          current.length>=remote.files.length &&
+          await privateSyncHeads.get(privateSyncHeadKey(key,identity))===remote.id){
+          uploadBeforeLaunch=true;
+          return null;
+        }
+      }
       return same ? null : { remote, canRestore, title: game.title, automatic: nativeDecision === "restore" && canRestore && local ? {localHash:local.aggregateHash,identity} : undefined };
     });
-    if (!latest) return true;
+    if (!latest) {
+      if(uploadBeforeLaunch&&c.autoBackup){
+        try{
+          await backupGame(shop,id,true,c);
+        }catch(error){
+          if(!String(error).includes("KRYSTA_NO_SAVE_FILES"))throw error;
+        }
+      }
+      return true;
+    }
     if (latest.automatic) return await restoreGame(shop,id,latest.remote.id,latest.automatic);
     const options = latest.canRestore
       ? [
