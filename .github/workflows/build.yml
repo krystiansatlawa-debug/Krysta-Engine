@@ -92,6 +92,7 @@ jobs:
           src/main/services/steam-integration/steam-community-achievements.test.ts
           src/main/services/steam-integration/steam-game-exit-sync.test.ts
           src/main/services/krysta-local-media-and-executable.test.ts
+          src/main/services/steam-live-catalogue.test.ts
 
       # Save before packaging so later failures do not discard compiled dependencies.
       - name: Save vcpkg binary packages
