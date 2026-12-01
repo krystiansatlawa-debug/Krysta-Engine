@@ -119,6 +119,7 @@ export function GameDetailsContextProvider({
 
   const { lastPacket } = useDownload();
   const { userDetails } = useUserDetails();
+  const userDetailsId = userDetails?.id;
   const { isFeatureEnabled, Feature } = useFeature();
   const multipartHosterDownloads = isFeatureEnabled(
     Feature.MultipartHosterDownloads
@@ -236,7 +237,7 @@ export function GameDetailsContextProvider({
           setIsLoading(false);
         }
 
-        if ((userDetails && shop !== "custom") || isUbisoftRoute) {
+        if ((userDetailsId && shop !== "custom") || isUbisoftRoute) {
           const achievementUpdateCount = achievementUpdateCountRef.current;
           const isStaleAchievementResult = () =>
             abortController.signal.aborted ||
@@ -311,6 +312,9 @@ export function GameDetailsContextProvider({
           });
         }
       })
+      .catch(() => {
+        // Keep already loaded local/remote data when an optional request fails.
+      })
       .finally(() => {
         if (abortController.signal.aborted) return;
         setIsLoading(false);
@@ -326,11 +330,16 @@ export function GameDetailsContextProvider({
     achievementShop,
     achievementObjectId,
     setAchievements,
-    userDetails,
+    userDetailsId,
     isUbisoftRoute,
     userPreferences?.disableNsfwAlert,
     userPreferences?.retroAchievementsWebApiKey,
   ]);
+
+  useEffect(() => () => {
+    abortControllerRef.current?.abort();
+    gameRequestId.current += 1;
+  }, []);
 
   const refreshGameDetails = useCallback(async () => {
     await Promise.all([updateGame(), fetchGameDetails()]);
