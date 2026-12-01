@@ -262,7 +262,10 @@ async function scanCustomSaveFolder(folder:string,signal?:AbortSignal) {
   return files.sort();
 }
 // Discover nested save folders only under a verified game directory.
-const savePreviews = new Map<string,{count:number;files:string[];at:number}>();
+type SavePreview = {count:number;files:string[];at:number};
+const savePreviews = new Map<string,SavePreview>();
+const storedSavePreviews = db.sublevel<string,SavePreview>("krysta-save-preview-v1",{valueEncoding:"json"});
+const previewRequests = new Map<string,Promise<{folder:string|null;count:number;files:string[]}>>();
 let savePreviewController:AbortController|undefined;
 async function discover(shop: GameShop, id: string, signal?: AbortSignal, onSnapshot?: (snapshot: LocalGameSnapshotContext) => void) {
   const files = await discoverLocalFiles(shop,id,signal,onSnapshot);
@@ -272,7 +275,9 @@ async function discover(shop: GameShop, id: string, signal?: AbortSignal, onSnap
     const oldest = savePreviews.keys().next().value;
     if (oldest !== undefined) savePreviews.delete(oldest);
   }
-  savePreviews.set(key,{count:files.length,files:files.slice(0,100),at:Date.now()});
+  const preview={count:files.length,files:files.slice(0,100),at:Date.now()};
+  savePreviews.set(key,preview);
+  await storedSavePreviews.put(key,preview).catch(()=>{});
   return files;
 }
 async function discoverLocalFiles(shop: GameShop, id: string, signal?: AbortSignal, onSnapshot?: (snapshot: LocalGameSnapshotContext) => void) {
@@ -326,21 +331,38 @@ async function saveFolderGameKey(shop:GameShop,id:string) {
 }
 ipcMain.handle("krysta:save-folder-status",async(_e,shop:GameShop,id:string)=>{
   const key=await saveFolderGameKey(shop,id);
-  return {folder:await customSaveFolders.get(key)??null,preview:savePreviews.get(key)??null};
+  return {folder:await customSaveFolders.get(key)??null,preview:savePreviews.get(key)??await storedSavePreviews.get(key).catch(()=>undefined)??null};
 });
 ipcMain.handle("krysta:save-folder-scan",async(_e,shop:GameShop,id:string)=>{
   const key=await saveFolderGameKey(shop,id);
+  const existing=previewRequests.get(key);
+  if(existing)return existing;
   if(hasTrackedGamesRunning())throw Error("Close the game before scanning saves");
-  if(backgroundBusy || savePreviewController || isGameBoostBackgroundSyncPaused())throw Error("KRYSTA_CLOUD_BUSY");
+  if(savePreviewController || isGameBoostBackgroundSyncPaused() || launchSyncs.size)throw Error("KRYSTA_CLOUD_BUSY");
   const controller=new AbortController();
   savePreviewController=controller;
-  try {
-    return await locked(key,async()=>{
-      const folder=await customSaveFolders.get(key)??null;
-      const files=await discover(shop,id,controller.signal);
-      return {folder,count:files.length,files:files.slice(0,100)};
-    });
-  } finally { if(savePreviewController===controller)savePreviewController=undefined; }
+  const work=(async()=>{
+    try {
+      // A visible preview takes precedence over library/media background work.
+      // Do not cancel a manually requested upload or restore.
+      backgroundController?.abort();
+      const deadline=Date.now()+10000;
+      while(backgroundBusy){
+        controller.signal.throwIfAborted();
+        if(Date.now()>=deadline)throw Error("KRYSTA_CLOUD_BUSY");
+        await new Promise<void>(resolve=>setTimeout(resolve,100));
+      }
+      const context=await gameContext(shop,id).catch(()=>null);
+      if(context&&locks.has(context.remoteKey))throw Error("KRYSTA_CLOUD_BUSY");
+      return await locked(key,async()=>{
+        const folder=await customSaveFolders.get(key)??null;
+        const files=await discover(shop,id,controller.signal);
+        return {folder,count:files.length,files:files.slice(0,100)};
+      });
+    } finally { if(savePreviewController===controller)savePreviewController=undefined; }
+  })();
+  previewRequests.set(key,work);
+  try{return await work;}finally{if(previewRequests.get(key)===work)previewRequests.delete(key);}
 });
 ipcMain.handle("krysta:save-folder-change",async(_e,shop:GameShop,id:string,action:unknown)=>{
   if(action!=="choose"&&action!=="reset")throw Error("Invalid save folder action");
@@ -362,6 +384,7 @@ ipcMain.handle("krysta:save-folder-change",async(_e,shop:GameShop,id:string,acti
     }
     confirmedSaveSync.delete(key);
     savePreviews.delete(key);
+    await storedSavePreviews.del(key).catch(()=>{});
     initialScanScope=undefined;
     syncSelectionChanged();
     // Recheck just this game when the private cloud is enabled.
@@ -1597,7 +1620,7 @@ ipcMain.handle("krysta:cloud-warning-status", async (_e,shop:GameShop,id:string)
 onTrackedGamesRunningChange(() => {
   const now = new Set(gamesPlaytime.keys());
   if (hasTrackedGamesRunning()) { backgroundController?.abort(); savePreviewController?.abort(); }
-  for (const key of now) { confirmedSaveSync.delete(key); savePreviews.delete(key); }
+  for (const key of now) { confirmedSaveSync.delete(key); }
   const exited = [...previousRunning].filter(key=>!now.has(key));
   const started = [...now].filter(key=>!previousRunning.has(key));
   previousRunning = now;
