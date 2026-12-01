@@ -12,7 +12,6 @@ import {
   useAppSelector,
   useCoverPoster,
   useGameCard,
-  useAnimatedSourceWarmup,
   useCatalogueImage,
   useViewportCatalogueImageUrl,
 } from "@renderer/hooks";
@@ -49,6 +48,7 @@ const LOGO_DISPLAY_WIDTH = 400;
 
 interface LibraryGameCardLargeProps {
   game: LibraryGame;
+  deferDetails?: boolean;
   onContextMenu: (
     game: LibraryGame,
     position: { x: number; y: number }
@@ -96,6 +96,7 @@ function InstalledBadge({ emulatorIcon }: Readonly<InstalledBadgeProps>) {
 export const LibraryGameCardLarge = memo(function LibraryGameCardLarge({
   game,
   onContextMenu,
+  deferDetails = false,
 }: Readonly<LibraryGameCardLargeProps>) {
   const { t } = useTranslation("library");
   const pendingPatch = findKrystaPendingPatch(game, useKrystaPendingPatches());
@@ -281,6 +282,9 @@ export const LibraryGameCardLarge = memo(function LibraryGameCardLarge({
     )
       return;
 
+    // Keep known counts visible; defer only optional catalogue reads.
+    if (deferDetails || hideAchievementProgress) return;
+
     let isStale = false;
 
     const timer = setTimeout(() => {
@@ -318,6 +322,8 @@ export const LibraryGameCardLarge = memo(function LibraryGameCardLarge({
     hasStoreUnion,
     achievementMembersKey,
     achievementGameKey,
+    deferDetails,
+    hideAchievementProgress,
   ]);
 
   const rawHeroSource = heroSources[heroIndex];
@@ -330,7 +336,7 @@ export const LibraryGameCardLarge = memo(function LibraryGameCardLarge({
     if (!currentUrl) return;
 
     const img = new Image();
-    img.src = normalizePathForCss(currentUrl);
+    img.decoding = "async";
 
     img.onload = markHeroLoaded;
     img.onerror = () => {
@@ -340,9 +346,11 @@ export const LibraryGameCardLarge = memo(function LibraryGameCardLarge({
       }
     };
 
+    img.src = normalizePathForCss(currentUrl);
     return () => {
       img.onload = null;
       img.onerror = null;
+      img.removeAttribute("src");
     };
   }, [heroIndex, heroSources, heroVariantUrl, markHeroLoaded, markHeroFailed]);
 
@@ -353,10 +361,7 @@ export const LibraryGameCardLarge = memo(function LibraryGameCardLarge({
     isAnimatedHero && !isCoverHovered && !autoplayAnimatedArtwork;
   const isAwaitingHeroPoster = shouldHoldHeroFrame && heroPoster === undefined;
 
-  useAnimatedSourceWarmup(
-    normalizePathForCss(rawHeroSource),
-    isAnimatedHero && !autoplayAnimatedArtwork && Boolean(heroPoster)
-  );
+  // Animated originals are loaded when actually displayed, not prewarmed for every scrolling tile.
 
   let displayHeroSource: string | null | undefined =
     heroVariantUrl ?? rawHeroSource;
