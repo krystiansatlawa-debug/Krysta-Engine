@@ -51,7 +51,10 @@ async function fixture(t: TestContext) {
     "./screenshot-user-preferences":
       "export const readUserPreferences = async () => null;",
     "@main/helpers/find-game-installer":
-      "export const getDownloadFolderPath = async (directory) => directory;",
+      "export const getDownloadFolderPath = async (download) => download.downloadPath;",
+    "./helpers/get-downloads-path": `
+      import { state } from "test-fixture";
+      export const getDownloadsPath = async () => state.home;`,
     "@main/services/game-executables": `
       export const GameExecutables = {
         ensureLoaded: async () => true,
@@ -103,7 +106,7 @@ async function fixture(t: TestContext) {
     state: {
       home: string;
       game: Pick<Game, "shop" | "objectId" | "title" | "executablePath">;
-      downloads: string | null;
+      downloads: { downloadPath: string } | null;
       screenshots: Map<string, LocalScreenshot>;
     };
     importLegacyScreenshots(): Promise<number>;
@@ -153,7 +156,7 @@ test("detects the game EXE and keeps a manually set path during Windows auto-lin
   const f = await fixture(t);
   const title = "Krysta Fixture " + randomUUID();
   f.state.game = { shop: "custom", objectId: "fixture", title };
-  f.state.downloads = f.root;
+  f.state.downloads = { downloadPath: f.root };
   const executable = path.join(f.root, title + ".exe");
   await fs.writeFile(executable, "");
   await fs.writeFile(path.join(f.root, "setup.exe"), "");
