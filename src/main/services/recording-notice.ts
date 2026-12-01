@@ -33,6 +33,8 @@ export async function showRecordingNotice(
     maximizable: false,
     alwaysOnTop: true,
     hasShadow: false,
+    thickFrame: false,
+    backgroundColor: "#00000000",
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
@@ -42,7 +44,7 @@ export async function showRecordingNotice(
   overlay = win;
   try {
     win.setIgnoreMouseEvents(true);
-    win.setAlwaysOnTop(true, "screen-saver");
+    win.setAlwaysOnTop(true, "screen-saver", 1);
     await win.loadFile(toastHtml, { query: { state, shortcut } });
     if (win.isDestroyed() || overlay !== win) return;
     win.showInactive();
