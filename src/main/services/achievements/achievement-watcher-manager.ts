@@ -1,4 +1,4 @@
-import { isTrackedGameKeyRunning } from "../game-running-state";
+import { getTrackedGameKeys, isTrackedGameKeyRunning } from "../game-running-state";
 import { isGameBoostBackgroundSyncPaused } from "../game-boost-background-sync";
 import { achievementSyncWorker } from "./achievement-sync-worker";
 import { parseAchievementFile } from "./parse-achievement-file";
@@ -96,10 +96,19 @@ const getEnableSteamAchievements = async () => {
 };
 
 const getWatchedGames = async (onlyWithWinePrefix = false) => {
-  const games = await gamesSublevel
-    .values()
-    .all()
-    .then((games) => games.filter((game) => !game.isDeleted));
+  // While Game Boost is active, read only the running games' records.
+  // Avoid rebuilding and sorting the entire library every achievement tick.
+  const games: Game[] = [];
+  if (isGameBoostBackgroundSyncPaused()) {
+    for (const key of getTrackedGameKeys()) {
+      const game = await gamesSublevel.get(key).catch(() => undefined);
+      if (game && !game.isDeleted) games.push(game);
+    }
+  } else {
+    for await (const game of gamesSublevel.values()) {
+      if (!game.isDeleted) games.push(game);
+    }
+  }
 
   if (!onlyWithWinePrefix) return games;
 
