@@ -2,6 +2,7 @@ import { isTrackedGameKeyRunning } from "../game-running-state";
 import { isGameBoostBackgroundSyncPaused } from "../game-boost-background-sync";
 import { achievementSyncWorker } from "./achievement-sync-worker";
 import { parseAchievementFile } from "./parse-achievement-file";
+import { getGameAchievementData } from "./get-game-achievement-data";
 import { mergeAchievements } from "./merge-achievements";
 import fs from "node:fs";
 import { fltObservationKey, hasNewFltMarkers, readFltAchievementMarkers } from "./flt-achievement-markers";
@@ -199,6 +200,24 @@ const hasAchievementFileChanged = (gameKey: string, file: AchievementFile) => {
   }
 };
 
+const sseCatalogueRetryAt = new Map<string, number>();
+async function prepareSmartSteamCatalogue(game: Game, files: AchievementFile[]) {
+  if (!files.some(file => file.type === Cracker.smartSteamEmu)) return;
+  if (AchievementMemoryStore.get(game.shop, game.objectId)?.achievements.length) return;
+  const key = levelKeys.game(game.shop, game.objectId);
+  if ((sseCatalogueRetryAt.get(key) ?? 0) > Date.now()) return;
+  if (sseCatalogueRetryAt.size >= 1000) {
+    const oldest = sseCatalogueRetryAt.keys().next().value;
+    if (oldest !== undefined) sseCatalogueRetryAt.delete(oldest);
+  }
+  sseCatalogueRetryAt.set(key, Date.now() + 60_000);
+  await getGameAchievementData(game.objectId, game.shop, false).catch(() => []);
+}
+
+const parseGameAchievementFile = (game: Game, file: AchievementFile) =>
+  parseAchievementFile(file.filePath, file.type,
+    AchievementMemoryStore.get(game.shop, game.objectId)?.achievements ?? []);
+
 const processChangedAchievementFiles = async (
   game: Game,
   achievementFiles: AchievementFile[]
@@ -209,6 +228,7 @@ const processChangedAchievementFiles = async (
   processingGameKeys.add(gameKey);
 
   try {
+    await prepareSmartSteamCatalogue(game, achievementFiles);
     const changedFiles = achievementFiles.filter((file) => hasAchievementFileChanged(gameKey, file));
     const running = isTrackedGameKeyRunning(gameKey);
     if (running) {
@@ -221,7 +241,7 @@ const processChangedAchievementFiles = async (
     const recoveryInterval = running ? ACTIVE_RECOVERY_INTERVAL_MS : RECOVERY_INTERVAL_MS;
     const recoveryDue = Date.now() - (lastRecoveryScan.get(gameKey) ?? 0) >= recoveryInterval;
     if ((recoveryDue || exitRecoveryDue) && achievementFiles.length) {
-      const recovered = achievementFiles.flatMap((file) => parseAchievementFile(file.filePath, file.type));
+      const recovered = achievementFiles.flatMap((file) => parseGameAchievementFile(game, file));
       const count = await mergeDetectedAchievements(game, recovered);
       lastRecoveryScan.set(gameKey, Date.now());
       if (exitRecoveryDue) pendingExitRecovery.delete(gameKey);
@@ -232,7 +252,7 @@ const processChangedAchievementFiles = async (
     if (!changedFiles.length) return 0;
 
     const unlockedAchievements = changedFiles.flatMap((file) =>
-      parseAchievementFile(file.filePath, file.type)
+      parseGameAchievementFile(game, file)
     );
 
     const count = await mergeDetectedAchievements(game, unlockedAchievements);
@@ -261,7 +281,7 @@ const hasUnmergedUnlocks = (game: Game, files: AchievementFile[]) => {
   );
 
   return files.some((file) =>
-    parseAchievementFile(file.filePath, file.type).some(
+    parseGameAchievementFile(game, file).some(
       (achievement) => !mergedNames.has(achievement.name.toUpperCase())
     )
   );
@@ -345,13 +365,11 @@ export class AchievementWatcherManager {
       awaitGameDirectoryLocations: true,
     });
 
+    await prepareSmartSteamCatalogue(game, gameAchievementFiles);
     const unlockedAchievements: UnlockedAchievement[] = [];
 
     for (const achievementFile of gameAchievementFiles) {
-      const localAchievementFile = parseAchievementFile(
-        achievementFile.filePath,
-        achievementFile.type
-      );
+      const localAchievementFile = parseGameAchievementFile(game, achievementFile);
 
       if (localAchievementFile.length) {
         unlockedAchievements.push(...localAchievementFile);
@@ -530,12 +548,10 @@ export class AchievementWatcherManager {
     game: Game,
     gameAchievementFiles: AchievementFile[]
   ) {
+    await prepareSmartSteamCatalogue(game, gameAchievementFiles);
     const unlockedAchievements: UnlockedAchievement[] = [];
     for (const achievementFile of gameAchievementFiles) {
-      const parsedAchievements = parseAchievementFile(
-        achievementFile.filePath,
-        achievementFile.type
-      );
+      const parsedAchievements = parseGameAchievementFile(game, achievementFile);
 
       try {
         const currentStat = fs.statSync(achievementFile.filePath);
