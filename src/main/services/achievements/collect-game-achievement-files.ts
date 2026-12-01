@@ -4,6 +4,7 @@ import { Wine } from "../wine";
 import {
   findAchievementFileInSteamPath,
   findAchievementFiles,
+  findSmartSteamEmuAchievementFiles,
   getAlternativeObjectIds,
 } from "./find-achievement-files";
 import { findGameDirectoryAchievementFiles } from "./find-game-directory-achievement-files";
@@ -63,7 +64,7 @@ export const collectGameAchievementFiles = async (
     achievementFiles.push(...(nestedFiles.get(objectId) ?? []));
   }
 
-  achievementFiles.push(...gameDirectoryFiles);
+  achievementFiles.push(...gameDirectoryFiles, ...findSmartSteamEmuAchievementFiles(game));
 
   if (includeSteamCache) {
     achievementFiles.push(...await findAchievementFileInSteamPath(game));
