@@ -1586,6 +1586,7 @@ export class WindowManager {
     const gameLauncherWindow = new BrowserWindow({
       width: this.GAME_LAUNCHER_WINDOW_WIDTH,
       height: this.GAME_LAUNCHER_WINDOW_HEIGHT,
+      useContentSize: true,
       x,
       y,
       resizable: false,
@@ -1593,6 +1594,7 @@ export class WindowManager {
       minimizable: false,
       fullscreenable: false,
       frame: false,
+      autoHideMenuBar: true,
       hasShadow: false,
       ...(process.platform === "win32" ? { thickFrame: false } : {}),
       transparent: process.platform === "win32",
@@ -1608,6 +1610,7 @@ export class WindowManager {
     this.gameLauncherWindowInstance = gameLauncherWindow;
 
     gameLauncherWindow.removeMenu();
+    gameLauncherWindow.setMenuBarVisibility(false);
 
     this.loadWindowURL(
       gameLauncherWindow,
@@ -1619,7 +1622,7 @@ export class WindowManager {
     });
 
     if (!app.isPackaged || isStaging) {
-      gameLauncherWindow.webContents.openDevTools();
+      gameLauncherWindow.webContents.openDevTools({ mode: "detach" });
     }
   }
 
