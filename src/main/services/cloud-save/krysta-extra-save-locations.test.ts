@@ -39,3 +39,19 @@ test("classic and Definitive Edition save locations stay separate",async()=>{
     assert.deepEqual(await discoverExtraSaveLocations({title:"Grand Theft Auto: Vice City – The Definitive Edition",documentsDir:root}),[newSave]);
   }finally{await fs.rm(root,{recursive:true,force:true});}
 });
+
+test("temporary ancestor does not hide saves, but internal cache and logs remain excluded", async () => {
+  const temp=await fs.mkdtemp(path.join(os.tmpdir(),"krysta-root-scope-"));
+  const root=await fs.realpath(temp);
+  try {
+    const documents=path.join(root,"Temp");
+    const saves=path.join(documents,"Rockstar Games","GTA Vice City Definitive Edition","SaveGames");
+    await fs.mkdir(path.join(saves,"cache"),{recursive:true});
+    await fs.mkdir(path.join(saves,"logs"),{recursive:true});
+    const save=path.join(saves,"slot.sav");
+    await fs.writeFile(save,"save");
+    await fs.writeFile(path.join(saves,"cache","slot.sav"),"cache");
+    await fs.writeFile(path.join(saves,"logs","slot.sav"),"log");
+    assert.deepEqual(await discoverExtraSaveLocations({title:"GTA Vice City Definitive Edition",documentsDir:documents}),[save]);
+  } finally { await fs.rm(root,{recursive:true,force:true}); }
+});
