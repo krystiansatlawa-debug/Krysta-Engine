@@ -24,6 +24,7 @@ import { isKrystaSaveCandidate, mapRelocatedSaveFiles, compareSaveFormats } from
 import { waitForGameBoostBackgroundSync, isGameBoostBackgroundSyncPaused } from "@main/services/game-boost-background-sync";
 import {
   gamesPlaytime,
+  getTrackedGameKeys,
   hasTrackedGamesRunning,
   onTrackedGamesRunningChange,
   isTrackedGameKeyRunning,
@@ -360,9 +361,8 @@ ipcMain.handle("krysta:save-folder-scan",async(_e,shop:GameShop,id:string)=>{
   savePreviewController=controller;
   const work=(async()=>{
     try {
-      // A visible preview takes precedence over library/media background work.
-      // Do not cancel a manually requested upload or restore.
-      backgroundController?.abort();
+      // Never interrupt a save upload just to refresh the read-only preview.
+      // A busy preview uses its cached paths and retries later.
       const deadline=Date.now()+10000;
       while(backgroundBusy){
         controller.signal.throwIfAborted();
@@ -1426,12 +1426,12 @@ async function clearCloudIssue(scope:string, category:string) {
 }
 
 const autoResults = new Map<string, AutoResult>();
-type DeferredGameBackup = {provider:Provider; folder?:string; identity?:string; generation:string; attempts:number; nextAttemptAt:number};
+type DeferredGameBackup = {provider:Provider; folder?:string; identity?:string; generation:string; attempts:number; nextAttemptAt:number; priority?:number};
 const deferredGameBackups = db.sublevel<string,DeferredGameBackup>("krysta-deferred-game-backups-v1",{valueEncoding:"json"});
 const initialSaveChecks = db.sublevel<string,boolean>("krysta-auto-initial-save-checks-v2",{valueEncoding:"json"});
 let initialScanScope: string | undefined;
 let nextLibrarySeedAt = 0;
-let previousRunning = new Set(gamesPlaytime.keys());
+let previousRunning = getTrackedGameKeys();
 let shuttingDown = false;
 let backgroundController: AbortController | undefined;
 let backgroundBusy = false;
@@ -1443,14 +1443,15 @@ const paused = () => shuttingDown || hasTrackedGamesRunning() || isGameBoostBack
 function wakeBackgroundSync() {
   if (!paused()) void runBackgroundSync().catch(()=>{});
 }
-async function enqueueExitedGames(keys:string[]) {
+async function enqueueExitedGames(keys:string[], priority = 1) {
+  if (!keys.length) return;
   const c = await config();
   if (!c.autoBackup || c.provider === "hydra" || (c.provider === "local" && !c.folder)) return;
   const identity = c.provider === "google" || c.provider === "synology" ? await directCloudIdentity(c.provider) : undefined;
   for (const key of keys) {
     confirmedSaveSync.delete(key);
     if (!await selected(c,"backupSaves",key)) continue;
-    await deferredGameBackups.put(key,{provider:c.provider,folder:c.folder,identity,generation:randomUUID(),attempts:0,nextAttemptAt:Date.now()+2000});
+    await deferredGameBackups.put(key,{provider:c.provider,folder:c.folder,identity,generation:randomUUID(),attempts:0,nextAttemptAt:Date.now()+2000,priority});
   }
   metadataDue = 0;
 }
@@ -1488,9 +1489,12 @@ async function runBackgroundSync() {
     // A failed upload already owns a persistent snapshot ID. Flush it before
     // creating another snapshot so an offline retry cannot fork the history.
     await flushPendingCloudSaves();
-    if (c.provider==="google" && identity) await seedInitialSaveChecks(c,identity,signal);
+    // Recent game exits take precedence over library seeding and old jobs.
+    const queuedJobs: [string,DeferredGameBackup][] = [];
+    for await (const entry of deferredGameBackups.iterator()) queuedJobs.push(entry);
+    queuedJobs.sort((a,b)=>(b[1].priority??0)-(a[1].priority??0)||a[1].nextAttemptAt-b[1].nextAttemptAt);
     let processed=0;
-    for await (const [key,job] of deferredGameBackups.iterator()) {
+    for (const [key,job] of queuedJobs) {
       if (paused() || signal.aborted) return;
       if (job.nextAttemptAt > Date.now() || job.provider !== c.provider || job.folder !== c.folder || job.identity !== identity) continue;
       // Bound work per pass so a large initial queue cannot starve media sync.
@@ -1512,7 +1516,7 @@ async function runBackgroundSync() {
         const attempts = job.attempts + 1;
         if (message.includes("KRYSTA_NO_SAVE_FILES")) {
           if ((await deferredGameBackups.get(key))?.generation === job.generation)
-            await deferredGameBackups.put(key,{...job,attempts,nextAttemptAt:Date.now()+Math.max(10*60_000,retryDelay(attempts))});
+            await deferredGameBackups.put(key,{...job,attempts,nextAttemptAt:Date.now()+(job.priority ? Math.min(60_000,5000*attempts) : Math.max(10*60_000,retryDelay(attempts)))});
           autoResults.set(key,{state:"skipped",at:new Date().toISOString(),message});
           continue;
         }
@@ -1522,6 +1526,7 @@ async function runBackgroundSync() {
         if (identity && net.isOnline()) await reportCloudIssue(identity+":"+key,"Zapisy gry",error,game.title).catch(()=>{});
       }
     }
+    if (c.provider==="google" && identity && !paused() && !signal.aborted) await seedInitialSaveChecks(c,identity,signal);
     // Each metadata/media category runs independently even if a save has failed.
     // Content hashes prevent repeated uploads; after restart the scan resumes.
     if (c.provider !== "google" || !net.isOnline() || Date.now() < metadataDue || paused() || signal.aborted) return;
@@ -1680,7 +1685,7 @@ ipcMain.handle("krysta:cloud-warning-status", async (_e,shop:GameShop,id:string)
   return {provider:"google",enabled:true,achievementVerified:!!unlocked.length && stored===digest(JSON.stringify(unlocked)),issues};
 });
 onTrackedGamesRunningChange(() => {
-  const now = new Set(gamesPlaytime.keys());
+  const now = getTrackedGameKeys();
   if (hasTrackedGamesRunning()) { backgroundController?.abort(); savePreviewController?.abort(); }
   for (const key of now) { confirmedSaveSync.delete(key); }
   const exited = [...previousRunning].filter(key=>!now.has(key));
@@ -1690,11 +1695,11 @@ onTrackedGamesRunningChange(() => {
   // the game exits, the next idle startup can still capture its saves.
   const changed=[...new Set([...started,...exited])];
   if (changed.length && !shuttingDown) {
-    enqueueChain = enqueueChain.then(()=>enqueueExitedGames(changed)).catch(error=>{ console.warn("[Krysta Cloud] Cannot persist game backup job",error); });
-    if (!hasTrackedGamesRunning()) void enqueueChain.then(()=>{const timer=setTimeout(wakeBackgroundSync,2100);timer.unref();});
+    enqueueChain = enqueueChain.then(async()=>{ await enqueueExitedGames(started,1); await enqueueExitedGames(exited,2); }).catch(error=>{ console.warn("[Krysta Cloud] Cannot persist game backup job",error); });
   }
+  if (!hasTrackedGamesRunning() && !shuttingDown) void enqueueChain.then(()=>{const timer=setTimeout(wakeBackgroundSync,2200);timer.unref();});
 });
-const automaticCloudTimer = setInterval(wakeBackgroundSync,15000);
+const automaticCloudTimer = setInterval(wakeBackgroundSync,5000);
 automaticCloudTimer.unref();
 app.once("before-quit",()=> {
   shuttingDown = true;
