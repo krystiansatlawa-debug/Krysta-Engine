@@ -1,5 +1,5 @@
 name: Krysta Release
-# Retry 1.0.57 after correcting save-root-relative filtering.
+# Release auxiliary-window viewport and foreground-game fixes.
 # Release local achievement, save discovery, capture and recording fixes.
 # Publish the stable Windows release only after successful tests and packaging.
 # Restore Hydra-style cloud dialog and automatic Krysta installation on shutdown.
@@ -16,7 +16,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: krysta-release-1-0-57
+  group: krysta-release-1-0-58
   cancel-in-progress: false
 
 jobs:
@@ -33,7 +33,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install dependencies
         run: yarn --frozen-lockfile
-      - name: Type-check Krysta 1.0.57 Windows release
+      - name: Type-check Krysta 1.0.58 Windows release
         run: yarn typecheck
       - name: Run Windows release regressions
         run: >
@@ -62,6 +62,7 @@ jobs:
           src/shared/game-update-patch-history.test.ts
           scripts/krysta-recording.test.mjs
           src/main/services/windows-game-window-match.test.ts
+          src/main/services/screenshots/foreground-game-match.test.ts
           src/main/services/xbox-guide-window-toggle.test.ts
           src/main/services/presentmon-fps.test.ts
           src/main/events/krysta-fps.test.ts
@@ -117,8 +118,8 @@ jobs:
           $base = (Get-Content package.json -Raw | ConvertFrom-Json).version
           if ($base -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid Hydra base package version' }
           "MAIN_VITE_KRYSTA_HYDRA_BASE=$base" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      - name: Set Krysta 1.0.57 version
-        run: npm version 1.0.57 --no-git-tag-version --ignore-scripts
+      - name: Set Krysta 1.0.58 version
+        run: npm version 1.0.58 --no-git-tag-version --ignore-scripts
       - name: Check optional desktop Google OAuth configuration
         shell: pwsh
         env:
@@ -141,25 +142,25 @@ jobs:
       - name: Upload test installers
         uses: actions/upload-artifact@v4
         with:
-          name: Krysta-1.0.57-windows
+          name: Krysta-1.0.58-windows
           path: dist/*.exe
           if-no-files-found: error
           retention-days: 7
 
-      - name: Publish Krysta 1.0.57 stable release
+      - name: Publish Krysta 1.0.58 stable release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = 'v1.0.57'
-          $files = @('dist/krysta-launcher-1.0.57-setup.exe', 'dist/krysta-launcher-1.0.57-portable.exe')
+          $tag = 'v1.0.58'
+          $files = @('dist/krysta-launcher-1.0.58-setup.exe', 'dist/krysta-launcher-1.0.58-portable.exe')
           foreach ($file in $files) { if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing release installer: $file" } }
           gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null
           if ($LASTEXITCODE -eq 0) { throw 'Release already exists; refusing to overwrite' }
           $hashes = $files | ForEach-Object { $h = Get-FileHash -LiteralPath $_ -Algorithm SHA256; "$($h.Hash.ToLowerInvariant())  $(Split-Path $_ -Leaf)" }
-          $hashes | Set-Content -LiteralPath 'dist/krysta-launcher-1.0.57-sha256.txt' -Encoding ascii
-          $files += 'dist/krysta-launcher-1.0.57-sha256.txt'
+          $hashes | Set-Content -LiteralPath 'dist/krysta-launcher-1.0.58-sha256.txt' -Encoding ascii
+          $files += 'dist/krysta-launcher-1.0.58-sha256.txt'
           if (Test-Path -LiteralPath 'dist/latest.yml') { $files += 'dist/latest.yml' }
           $files += @(Get-ChildItem -Path 'dist/*.blockmap' -File | ForEach-Object { $_.FullName })
-          gh release create $tag @files --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'Krysta Launcher 1.0.57 - Zapisy, osiagniecia i nagrywanie' --latest --notes 'Ulepszone wykrywanie folderow Save Games, w tym GTA Vice City, priorytet synchronizacji po zamknieciu gry, poprawki okien i powiadomien podczas gry, preferowany enkoder sprzetowy z trybem awaryjnym oraz lokalny odczyt osiagniec FLT i SmartSteamEmu. Zachowano kontrole integralnosci kopii i testy regresyjne. Instalator i portable dla Windows x64.'
+          gh release create $tag @files --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'Krysta Launcher 1.0.58 - Okna i przechwytywanie gry' --latest --notes 'Niezalezny reset stylow okien pomocniczych, brak paskow przewijania i bialych marginesow, dopasowanie karty uruchamiania do obszaru okna, wspolna nakladka powiadomien zrzutow i nagran oraz rozszerzone dopasowanie aktywnego procesu gry i plikow Unreal Win64 Shipping. Zachowano testy regresyjne i kontrole integralnosci zapisow. Instalator i portable Windows x64.'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
