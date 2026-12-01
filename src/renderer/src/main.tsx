@@ -12,6 +12,7 @@ import "@fontsource/noto-sans/700.css";
 
 import "react-loading-skeleton/dist/skeleton.css";
 import "react-tooltip/dist/react-tooltip.css";
+import "./auxiliary-window.css";
 
 import { CollectionContextMenuProvider } from "@renderer/context";
 import { GameOptionsModalProvider } from "@renderer/context/game-options-modal/game-options-modal.context";
@@ -65,6 +66,19 @@ const BigPictureLibrary = React.lazy(() => import("../../big-picture/src/pages/l
 const BigPictureGame = React.lazy(() => import("../../big-picture/src/pages/game/game"));
 const BigPictureGameAchievements = React.lazy(() => import("../../big-picture/src/pages/game-achievements/game-achievements"));
 const BigPictureProfile = React.lazy(() => import("../../big-picture/src/pages/profile/profile"));
+
+// Detached routes do not load the lazy main App stylesheet. Apply a scoped
+// document reset before React mounts or the auxiliary window is revealed.
+const syncAuxiliaryWindow = () => {
+  const route = location.hash.replace(/^#\/?/, "").split("?")[0];
+  if (route === "game-launcher" || route === "achievement-notification") {
+    document.documentElement.setAttribute("data-krysta-auxiliary", route);
+  } else {
+    document.documentElement.removeAttribute("data-krysta-auxiliary");
+  }
+};
+syncAuxiliaryWindow();
+window.addEventListener("hashchange", syncAuxiliaryWindow);
 
 console.log = logger.log;
 
