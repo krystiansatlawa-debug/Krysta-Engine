@@ -1,4 +1,4 @@
-export const steamCatalogueModes = ["featured", "trending", "new", "upcoming", "top", "played", "all"] as const;
+export const steamCatalogueModes = ["featured", "trending", "new", "upcoming", "top", "played", "rated", "alphabetical", "all"] as const;
 export type SteamCatalogueMode = typeof steamCatalogueModes[number];
 export type SteamCatalogueGame = { id: string; title: string; image: string; release: string; review: string; players?: string };
 export type SteamCataloguePage = { games: SteamCatalogueGame[]; total: number; offset: number; checkedAt: number };
@@ -8,6 +8,11 @@ export function makeSteamCatalogueURL(mode: SteamCatalogueMode, query: string, o
   if (!steamCatalogueModes.includes(mode)) throw new Error("Invalid catalogue category");
   const url = new URL(mode === "featured" ? "https://store.steampowered.com/api/featured/" : mode === "played" ? "https://store.steampowered.com/charts/mostplayed" : "https://store.steampowered.com/search/results/");
   if (mode === "played") { url.searchParams.set("l", language === "polish" ? "polish" : "english"); return url; }
+  if (mode === "featured") {
+    url.searchParams.set("cc", "PL");
+    url.searchParams.set("l", language === "polish" ? "polish" : "english");
+    return url;
+  }
   const p = url.searchParams;
   p.set("query", "");
   p.set("start", String(offset));
@@ -22,6 +27,8 @@ export function makeSteamCatalogueURL(mode: SteamCatalogueMode, query: string, o
   if (mode === "new") { p.set("filter", "released"); p.set("sort_by", "Released_DESC"); }
   if (mode === "upcoming") p.set("filter", "popularcomingsoon");
   if (mode === "top") p.set("filter", "topsellers");
+  if (mode === "rated") p.set("sort_by", "Reviews_DESC");
+  if (mode === "alphabetical") p.set("sort_by", "Name_ASC");
 
   return url;
 }
