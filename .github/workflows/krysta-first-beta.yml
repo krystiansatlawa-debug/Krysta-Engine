@@ -16,7 +16,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: krysta-release-1-0-61
+  group: krysta-release-1-0-62
   cancel-in-progress: false
 
 jobs:
@@ -35,7 +35,7 @@ jobs:
       - name: Install dependencies
         run: yarn --frozen-lockfile
       # Validate the game-details effect cleanup fix before packaging.
-      - name: Type-check Krysta 1.0.61 Windows release
+      - name: Type-check Krysta 1.0.62 Windows release
         run: yarn typecheck
       - name: Run Windows release regressions
         run: >
@@ -124,8 +124,8 @@ jobs:
           $base = (Get-Content package.json -Raw | ConvertFrom-Json).version
           if ($base -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid Hydra base package version' }
           "MAIN_VITE_KRYSTA_HYDRA_BASE=$base" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      - name: Set Krysta 1.0.61 version
-        run: npm version 1.0.61 --no-git-tag-version --ignore-scripts
+      - name: Set Krysta 1.0.62 version
+        run: npm version 1.0.62 --no-git-tag-version --ignore-scripts
       - name: Check optional desktop Google OAuth configuration
         shell: pwsh
         env:
@@ -148,25 +148,25 @@ jobs:
       - name: Upload test installers
         uses: actions/upload-artifact@v4
         with:
-          name: Krysta-1.0.61-windows
+          name: Krysta-1.0.62-windows
           path: dist/*.exe
           if-no-files-found: error
           retention-days: 7
 
-      - name: Publish Krysta 1.0.61 stable release
+      - name: Publish Krysta 1.0.62 stable release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = 'v1.0.61'
-          $files = @('dist/krysta-launcher-1.0.61-setup.exe', 'dist/krysta-launcher-1.0.61-portable.exe')
+          $tag = 'v1.0.62'
+          $files = @('dist/krysta-launcher-1.0.62-setup.exe', 'dist/krysta-launcher-1.0.62-portable.exe')
           foreach ($file in $files) { if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing release installer: $file" } }
           gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null
           if ($LASTEXITCODE -eq 0) { throw 'Release already exists; refusing to overwrite' }
           $hashes = $files | ForEach-Object { $h = Get-FileHash -LiteralPath $_ -Algorithm SHA256; "$($h.Hash.ToLowerInvariant())  $(Split-Path $_ -Leaf)" }
-          $hashes | Set-Content -LiteralPath 'dist/krysta-launcher-1.0.61-sha256.txt' -Encoding ascii
-          $files += 'dist/krysta-launcher-1.0.61-sha256.txt'
+          $hashes | Set-Content -LiteralPath 'dist/krysta-launcher-1.0.62-sha256.txt' -Encoding ascii
+          $files += 'dist/krysta-launcher-1.0.62-sha256.txt'
           if (Test-Path -LiteralPath 'dist/latest.yml') { $files += 'dist/latest.yml' }
           $files += @(Get-ChildItem -Path 'dist/*.blockmap' -File | ForEach-Object { $_.FullName })
-          gh release create $tag @files --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'Krysta Launcher 1.0.61 - Grafiki katalogu i Game Boost' --latest --notes 'Naprawiono adresy grafik Steam: katalog korzysta z rzeczywistych adresow CDN, takze z wersjonowanych sciezek nowych gier, z zapasowymi adresami i bez ikon uszkodzonych obrazow. Podczas gry katalog wstrzymuje pobieranie i odswiezanie danych oraz odmontowuje interfejs, grafiki i wyszukiwarke. Po zakonczeniu gry katalog wznawia dzialanie. Zachowano wszystkie poprzednie testy oraz dodano testy adresow grafik. Instalator i portable Windows x64.'
+          gh release create $tag @files --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'Krysta Launcher 1.0.62 - Nagrywanie, powiadomienia i zapisy Sledders' --latest --notes 'Poprawiono wyswietlanie powiadomien o rozpoczeciu i zakonczeniu nagrywania oraz zapisaniu zrzutu ekranu na monitorze gry, bez przejmowania fokusu. Zmieniono domyslne FPS na 60, ustawienia przechwytywania i kodowania oraz dodano diagnostyke liczby klatek. Rozszerzono wykrywanie zapisow o AppData/LocalLow i foldery SaveFiles oraz Save gry Sledders, z zachowaniem filtrowania ustawien i plikow tymczasowych. Dodano test regresji. Instalator i portable Windows x64.'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
