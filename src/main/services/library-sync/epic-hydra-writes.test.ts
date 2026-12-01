@@ -7,6 +7,7 @@ import * as queue from "./library-write-queue.js";
 import * as requests from "./game-request-queue.js";
 import * as playtime from "../../../shared/playtime.js";
 import * as running from "../game-running-state.js";
+import * as windowsGameMatch from "../windows-game-window-match.js";
 import { createGameRecordUpdater } from "../game-record-updater-core.js";
 import type { Game } from "@types";
 
@@ -177,6 +178,7 @@ function fixture() {
           trackGamePlaytime: sync.track,
         },
         "./game-running-state": running,
+        "./windows-game-window-match": windowsGameMatch,
         "./game-record-updater": {
           updateGameRecord: (...args: Parameters<typeof update>) =>
             queue.libraryWriteQueue.run(() => update(...args)),
@@ -207,7 +209,7 @@ function fixture() {
           runWithHydraSaveGuard: (task: () => Promise<unknown>) => task(),
         },
         "./window-manager": {
-          WindowManager: { closeGameLauncherWindow: () => {} },
+          WindowManager: { closeGameLauncherWindow: () => {}, sendToAppWindows: () => {} },
         },
         "./logger": {
           networkLogger: { info: () => {} },
