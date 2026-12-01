@@ -109,7 +109,7 @@ it("refreshes grouped progress on member changes and preserves known offline tot
     availableShops: ["steam", "epic"],
     members: [member],
   };
-  const mount = (value: typeof game) =>
+  const mount = (value: typeof game, deferDetails = false) =>
     act(async () => {
       root.render(
         React.createElement(
@@ -117,6 +117,7 @@ it("refreshes grouped progress on member changes and preserves known offline tot
           null,
           React.createElement(exported.LibraryGameCardLarge, {
             game: value,
+            deferDetails,
             onContextMenu: () => {},
           })
         )
@@ -154,6 +155,9 @@ it("refreshes grouped progress on member changes and preserves known offline tot
     await act(async () => root.render(React.createElement("div")));
     calls = 0;
     response = [];
+    await mount(game, true);
+    await act(async () => mock.timers.tick(1_000));
+    assert.equal(calls, 0, "scrolling must not request achievement details");
     const first = await render(game);
     assert.equal(calls, 1);
     assert.equal(first.achievementCount, 3);
