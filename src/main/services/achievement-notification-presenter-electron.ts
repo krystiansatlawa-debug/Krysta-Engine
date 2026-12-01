@@ -105,6 +105,7 @@ export const achievementNotificationPresenter =
         ...(process.platform === "win32" ? { thickFrame: false } : {}),
         width: NOTIFICATION_WINDOW_WIDTH,
         height: NOTIFICATION_WINDOW_HEIGHT,
+        useContentSize: true,
         x,
         y,
         webPreferences: {
@@ -114,6 +115,8 @@ export const achievementNotificationPresenter =
         },
       });
 
+      notificationWindow.removeMenu();
+      notificationWindow.setMenuBarVisibility(false);
       notificationWindow.setIgnoreMouseEvents(true);
       notificationWindow.setAlwaysOnTop(true, "screen-saver", 1);
 
