@@ -117,9 +117,9 @@ export const resetHydraPlaytimeTicks = (
 };
 
 export const clearGamesPlaytimeState = () => {
-  const hadGamesRunning = hasTrackedGamesRunning();
+  const hadGamesRunning = mutableGamesPlaytime.size > 0;
   mutableGamesPlaytime.clear();
-  if (hadGamesRunning !== hasTrackedGamesRunning()) {
+  if (hadGamesRunning) {
     notifyTrackedGamesRunningChange();
   }
 };
@@ -162,6 +162,13 @@ const isRecompilationBaseGameRunning = (gameKey: string) =>
   Array.from(recompilationGameSessions.values()).some(
     (session) => session.gameKey === gameKey
   );
+
+// Include non-playtime sessions for lifecycle consumers such as private saves.
+export const getTrackedGameKeys = (): Set<string> => new Set([
+  ...mutableGamesPlaytime.keys(),
+  ...emulatorGamesRunning,
+  ...Array.from(recompilationGameSessions.values(), (session) => session.gameKey),
+]);
 
 export const getTrackedGamesRunning = (now = performance.now()) =>
   Array.from(gamesPlaytime.entries()).map(
