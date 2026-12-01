@@ -70,7 +70,7 @@ const BigPictureProfile = React.lazy(() => import("../../big-picture/src/pages/p
 // Detached routes do not load the lazy main App stylesheet. Apply a scoped
 // document reset before React mounts or the auxiliary window is revealed.
 const syncAuxiliaryWindow = () => {
-  const route = location.hash.replace(/^#\/?/, "").split("?")[0];
+  const route = location.hash.slice(1).replace(/^[/]/, "").split("?")[0];
   if (route === "game-launcher" || route === "achievement-notification") {
     document.documentElement.setAttribute("data-krysta-auxiliary", route);
   } else {
