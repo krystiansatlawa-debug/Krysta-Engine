@@ -333,6 +333,7 @@ async function discoverLocalFiles(shop: GameShop, id: string, signal?: AbortSign
       executablePath:context.game.executablePath,
       documentsDir:app.getPath("documents"),
       localAppDataDir:process.env.LOCALAPPDATA,
+      localLowAppDataDir:path.join(app.getPath("home"),"AppData","LocalLow"),
       roamingAppDataDir:app.getPath("appData"),
       homeDir:app.getPath("home"),
       excludedRoots:[app.getPath("home"),app.getPath("documents"),app.getPath("appData"),app.getPath("userData"),app.getPath("desktop"),app.getPath("downloads"),process.env.LOCALAPPDATA??"",process.env.ProgramFiles??"",process.env["ProgramFiles(x86)"]??"",process.env.SystemRoot??""],

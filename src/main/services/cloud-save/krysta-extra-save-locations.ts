@@ -3,8 +3,8 @@ import path from "node:path";
 import { isKrystaSaveCandidate, isProfileSaveDirectory, profileGameFolderMatches } from "./krysta-save-discovery.js";
 import { nativePathKey } from "./krysta-native-path.js";
 
-type LocationInput = { title: string; executablePath?: string | null; documentsDir?: string; localAppDataDir?: string; roamingAppDataDir?:string; homeDir?:string; excludedRoots?:readonly string[] };
-type Candidate = { root: string; classic?: boolean; vice?: boolean };
+type LocationInput = { title: string; executablePath?: string | null; documentsDir?: string; localAppDataDir?: string; localLowAppDataDir?: string; roamingAppDataDir?:string; homeDir?:string; excludedRoots?:readonly string[] };
+type Candidate = { root: string; classic?: boolean; vice?: boolean; jsonOnly?: boolean };
 
 const titleKey = (title: string) => title.normalize("NFKC").toLowerCase().replace(/[^a-z0-9]/g, "");
 const classicVice = (title: string) => /^(?:gta|grandtheftauto)vicecity$/.test(titleKey(title));
@@ -50,6 +50,7 @@ async function collect(root: string, candidate: Candidate, signal?: AbortSignal)
         continue;
       }
       if(!entry.isFile() || !isKrystaSaveCandidate(relative,true)) continue;
+      if(candidate.jsonOnly && !/\.json$/i.test(entry.name)) continue;
       if(candidate.classic && !/^GTAVCsf[0-9]+\.b$/i.test(entry.name)) continue;
       if(candidate.vice && !/^(?:GTAVCsf[0-9]+\.b|SGTA[0-9]+(?:\.[a-z0-9]+)?|[^.]+\.(?:sav|save|savegame|b))$/i.test(entry.name) && !isKrystaSaveCandidate(relative,false)) continue;
       const resolved=await fs.realpath(file);
@@ -61,7 +62,8 @@ async function collect(root: string, candidate: Candidate, signal?: AbortSignal)
 }
 
 /** Supplemental local-only discovery. Only explicitly named save folders next
- * to an installed executable and exact Vice City user locations are considered.
+ * to an installed executable, matched game profile directories, and explicit
+ * game-specific user locations are considered.
  * No disk-wide or arbitrary user-profile scan. */
 export async function discoverExtraSaveLocations(input: LocationInput, signal?: AbortSignal):Promise<string[]> {
   const candidates:Candidate[]=[];
@@ -95,7 +97,7 @@ export async function discoverExtraSaveLocations(input: LocationInput, signal?: 
     }
   }
   // Match exact game-specific profile directories before inspecting named save folders.
-  const profileRoots=[input.documentsDir,input.localAppDataDir,input.roamingAppDataDir,input.homeDir?path.join(input.homeDir,"Saved Games"):undefined].filter((p):p is string=>!!p);
+  const profileRoots=[input.documentsDir,input.localAppDataDir,input.localLowAppDataDir,input.roamingAppDataDir,input.homeDir?path.join(input.homeDir,"Saved Games"):undefined].filter((p):p is string=>!!p);
   for(const root of profileRoots){
     for(const base of [root,path.join(root,"Rockstar Games")]){
       for(const entry of await entries(base)){
@@ -104,6 +106,14 @@ export async function discoverExtraSaveLocations(input: LocationInput, signal?: 
         if(profileGameFolderMatches(input.title,entry.name))await addNamedFolders(path.join(base,entry.name));
       }
     }
+  }
+  // Unity stores saves under LocalLow/<publisher>/<game>, not Local or Roaming.
+  // Sledders' Steam Cloud rule is Hanki Games/Sledders/SaveFiles/**/*.json.
+  // Older releases used Save instead. Never scan the whole publisher directory.
+  if(titleKey(input.title)==="sledders" && input.localLowAppDataDir){
+    const gameRoot=path.join(input.localLowAppDataDir,"Hanki Games","Sledders");
+    add(path.join(gameRoot,"SaveFiles"),{jsonOnly:true});
+    add(path.join(gameRoot,"Save"),{jsonOnly:true});
   }
   if(classicVice(input.title)&&input.documentsDir) add(path.join(input.documentsDir,"GTA Vice City User Files"),{classic:true});
   if(definitiveVice(input.title)){

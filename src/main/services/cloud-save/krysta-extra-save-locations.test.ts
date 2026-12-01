@@ -55,3 +55,30 @@ test("temporary ancestor does not hide saves, but internal cache and logs remain
     assert.deepEqual(await discoverExtraSaveLocations({title:"GTA Vice City Definitive Edition",documentsDir:documents}),[save]);
   } finally { await fs.rm(root,{recursive:true,force:true}); }
 });
+
+test("Sledders discovers nested LocalLow JSON saves without unrelated game files", async () => {
+  const temp=await fs.mkdtemp(path.join(os.tmpdir(),"krysta-sledders-"));
+  const root=await fs.realpath(temp);
+  try {
+    const localLow=path.join(root,"AppData","LocalLow");
+    const game=path.join(localLow,"Hanki Games","Sledders");
+    const saves=path.join(game,"SaveFiles");
+    const legacy=path.join(game,"Save");
+    await fs.mkdir(path.join(saves,"Profile1"),{recursive:true});
+    await fs.mkdir(path.join(saves,"cache"),{recursive:true});
+    await fs.mkdir(legacy,{recursive:true});
+    const progress=path.join(saves,"Profile1","Progress.json");
+    const old=path.join(legacy,"slot.json");
+    await fs.writeFile(progress,"{}");
+    await fs.writeFile(old,"{}");
+    await fs.writeFile(path.join(saves,"settings.json"),"{}");
+    await fs.writeFile(path.join(saves,"cache","slot.json"),"{}");
+    await fs.writeFile(path.join(saves,"unrelated.txt"),"ignore");
+    await fs.writeFile(path.join(game,"outside.json"),"{}");
+    const other=path.join(localLow,"Hanki Games","Other Game","SaveFiles");
+    await fs.mkdir(other,{recursive:true});
+    await fs.writeFile(path.join(other,"progress.json"),"{}");
+    assert.deepEqual(await discoverExtraSaveLocations({title:"Sledders",localLowAppDataDir:localLow}),[old,progress].sort());
+    assert.deepEqual(await discoverExtraSaveLocations({title:"Sledders Demo",localLowAppDataDir:localLow}),[]);
+  } finally { await fs.rm(root,{recursive:true,force:true}); }
+});
