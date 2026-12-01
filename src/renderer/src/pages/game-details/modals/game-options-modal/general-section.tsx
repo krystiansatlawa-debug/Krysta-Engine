@@ -631,7 +631,7 @@ function AutoExecutableDiscovery({
       binding.current = false;
     }
   };
-  const discover = async (folder?: string, automatic = false) => {
+  const discover = async (folder?: string, automatic = false, openFolder = false) => {
     if ((busy && !automatic) || binding.current || game.executablePath) return;
     const counter = ++scanCounter.current;
     setBusy(true);
@@ -651,6 +651,7 @@ function AutoExecutableDiscovery({
         !game.hasActiveEpicImport
       ) {
         await setExecutable(result.automaticPath);
+        if (openFolder && active.current) window.electron.showItemInFolder(result.automaticPath);
         return;
       }
       setSuggestions(result.candidates);
@@ -721,12 +722,20 @@ function AutoExecutableDiscovery({
         <Button
           type="button"
           theme="outline"
-          disabled={busy || Boolean(game.executablePath)}
-          onClick={() => void chooseFolder()}
+          disabled={busy}
+          onClick={() => {
+            if (game.executablePath) window.electron.showItemInFolder(game.executablePath);
+            else void discover(undefined, true, true);
+          }}
         >
           <FolderOpen size={16} />
-          {pl ? "Wybierz folder gry" : "Choose game folder"}
+          {pl ? "Znajdź folder gry" : "Find game folder"}
         </Button>
+        {!game.executablePath && (
+          <Button type="button" theme="outline" disabled={busy} onClick={() => void chooseFolder()}>
+            {pl ? "Wybierz ręcznie" : "Choose manually"}
+          </Button>
+        )}
       </div>
       {message && <small role="status">{message}</small>}
       {suggestions.length > 0 && !game.executablePath && (
