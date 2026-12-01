@@ -6,6 +6,7 @@ import { achievementsLogger } from "../logger";
 import { SystemPath } from "../system-path";
 import { getSteamLocation, getSteamUsersIds } from "../steam";
 import { Wine } from "../wine";
+import { findSmartSteamEmuStats } from "./smart-steam-emu-achievements";
 import { refreshAchievementCatalogue, getRemoteAchievementAliases } from "./achievement-catalogue-update";
 
 const getAppDataPath = () => {
@@ -201,12 +202,8 @@ const getPathFromCracker = (cracker: Cracker) => {
   }
 
   if (cracker === Cracker.smartSteamEmu) {
-    return [
-      {
-        folderPath: path.join(appData, "SmartSteamEmu"),
-        fileLocation: ["<objectId>", "User", "Achievements.ini"],
-      },
-    ];
+    // Binary stats need a bounded game-ID-scoped search, not an INI parser.
+    return [];
   }
 
   if (cracker === Cracker.flt) {
@@ -255,6 +252,17 @@ export const getAlternativeObjectIds = (objectId: string) => {
   refreshAchievementCatalogue();
   const builtIn = objectId === "205100" ? ["217980", "31292"] : [];
   return [...new Set([objectId, ...builtIn, ...getRemoteAchievementAliases(objectId)])];
+};
+
+export const findSmartSteamEmuAchievementFiles = (game: Game): AchievementFile[] => {
+  const prefix = Wine.getEffectivePrefixPath(game.winePrefixPath, game.objectId) ?? "";
+  try {
+    return findSmartSteamEmuStats(path.join(prefix, appData, "SmartSteamEmu"), getAlternativeObjectIds(game.objectId))
+      .map(filePath => ({ type: Cracker.smartSteamEmu, filePath }));
+  } catch (error) {
+    achievementsLogger.error("SmartSteamEmu achievement discovery failed", error);
+    return [];
+  }
 };
 
 const isDiscoveredAchievementPath = (filePath: string, type: Cracker) => {
