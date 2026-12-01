@@ -199,7 +199,7 @@ function KrystaCloudPopup({shop,objectId,status,onClose}:{shop:string;objectId:s
           </div>
         </div>
         {folder?.folder&&<p style={{overflowWrap:"anywhere",userSelect:"text"}}>{folder.folder}</p>}
-        {!!files.length&&(scanning||scanWaiting)&&<small>{pl?"Ostatnio wykryte pliki – odświeżanie w tle.":"Last detected files – refreshing in background."}</small>
+        {!!files.length&&(scanning||scanWaiting)&&<small>{pl?"Ostatnio wykryte pliki – odświeżanie w tle.":"Last detected files – refreshing in background."}</small>}
         {scanError&&files.length>0&&<div className="cloud-save-v2__browser-inline-error"><WarningCircleIcon size={16}/><span>{scanError}</span></div>}
         {localRoots.length>0?<div className="cloud-save-v2__browser-local-tree"><CloudSaveV2FileTreeView roots={localRoots} mode="local" onOpenFolder={folderPath=>void openFolder(folderPath)} onRebindCustomPath={()=>void changeFolder("choose")} onRemoveCustomPath={()=>void changeFolder("reset")} customPathActionsDisabled={syncing||scanning||folderBusy}/></div>:files.length>0?<div className="cloud-save-v2__browser-local-tree">
           {files.map(file=><div key={file} className="cloud-save-v2__browser-local-row">
