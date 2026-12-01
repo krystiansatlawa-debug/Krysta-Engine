@@ -4,13 +4,15 @@ import { useEffect, useState } from "react";
 // Unmount them while any tracked game is running or this window is hidden.
 // Returning to the launcher must not implicitly start playback.
 export function useGalleryPlaybackSuspended() {
-  const [hidden, setHidden] = useState(() => document.hidden);
+  const [hidden, setHidden] = useState(() => document.hidden || !document.hasFocus());
   const [running, setRunning] = useState(true);
   useEffect(() => {
     let active = true;
     let revision = 0;
-    const visibility = () => setHidden(document.hidden);
+    const visibility = () => setHidden(document.hidden || !document.hasFocus());
     document.addEventListener("visibilitychange", visibility);
+    window.addEventListener("blur", visibility);
+    window.addEventListener("focus", visibility);
     visibility();
     const update = (games: readonly unknown[]) => {
       revision++;
@@ -25,6 +27,8 @@ export function useGalleryPlaybackSuspended() {
       active = false;
       unsubscribe();
       document.removeEventListener("visibilitychange", visibility);
+      window.removeEventListener("blur", visibility);
+      window.removeEventListener("focus", visibility);
     };
   }, []);
   return hidden || running;
