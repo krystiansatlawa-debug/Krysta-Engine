@@ -17,6 +17,7 @@ import type {
 import { achievementNotificationPresenter } from "../achievement-notification-presenter-electron";
 import { hasTrackedGamesRunning } from "../game-running-state";
 import { logger } from "../logger";
+import { showRecordingNotice } from "../recording-notice";
 import { readUserPreferences } from "./screenshot-user-preferences";
 
 const DEFAULT_CAPTURE_SOUND_VOLUME = 0.15;
@@ -100,6 +101,12 @@ const presentToast = (
   description: string,
   variant: AchievementNotificationInfo["variant"]
 ) => {
+  if (process.platform === "win32") {
+    void showRecordingNotice(variant === "screenshot-error" ? "screenshot-failed" : "screenshot-saved", description, title)
+      .then(shown => { if (!shown) showOsNotification(title, description); })
+      .catch(() => showOsNotification(title, description));
+    return;
+  }
   if (!usesCustomNotifications(userPreferences)) {
     showOsNotification(title, description);
     return;
@@ -138,7 +145,7 @@ export class ScreenshotFeedback {
 
   public static async prepareToast() {
     const userPreferences = await readUserPreferences();
-    if (!usesCustomNotifications(userPreferences)) return;
+    if (process.platform === "win32" || !usesCustomNotifications(userPreferences)) return;
 
     await achievementNotificationPresenter.keepWarm(
       userPreferences?.achievementCustomNotificationPosition ??
