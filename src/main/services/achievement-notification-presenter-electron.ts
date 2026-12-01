@@ -12,7 +12,7 @@ const NOTIFICATION_WINDOW_HEIGHT = 180;
 const getNotificationWindowPosition = (
   position: AchievementCustomNotificationPosition
 ) => {
-  const { x, y, width, height } = screen.getPrimaryDisplay().bounds;
+  const { x, y, width, height } = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).bounds;
 
   let horizontal = x;
   if (position.endsWith("center")) {
@@ -55,6 +55,7 @@ class ElectronAchievementNotificationHost {
   }
 
   public showInactive(): void {
+    this.window.setAlwaysOnTop(true, "screen-saver", 1);
     this.window.showInactive();
   }
 
@@ -99,6 +100,9 @@ export const achievementNotificationPresenter =
         focusable: false,
         skipTaskbar: true,
         frame: false,
+        hasShadow: false,
+        resizable: false,
+        ...(process.platform === "win32" ? { thickFrame: false } : {}),
         width: NOTIFICATION_WINDOW_WIDTH,
         height: NOTIFICATION_WINDOW_HEIGHT,
         x,
