@@ -380,6 +380,7 @@ export function ScreenshotCarousel({
 
   const handleSelectItem = useCallback(
     (index: number, startPlayback = true) => {
+      if (suspended) return;
       emblaApi?.scrollTo(index);
       const target = mediaItems[index];
 
@@ -398,7 +399,7 @@ export function ScreenshotCarousel({
       setVideoHoldsChrome(true);
       setViewerIndex(index);
     },
-    [emblaApi, mediaItems]
+    [emblaApi, mediaItems, suspended]
   );
 
   const handleViewerClose = useCallback(
