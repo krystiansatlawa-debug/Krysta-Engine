@@ -49,10 +49,25 @@ import "./hero.scss";
 
 // Keep the hero and launch controls on the critical path. Optional sections
 // load their code only once the relevant tab is opened.
-const KrystaGameUpdates = lazy(() => import("./krysta-game-updates").then(m => ({ default: m.KrystaGameUpdates })));
-const KrystaGameMedia = lazy(() => import("./krysta-game-media").then(m => ({ default: m.KrystaGameMedia })));
-const KrystaUbisoftAchievements = lazy(() => import("./krysta-ubisoft-achievements").then(m => ({ default: m.KrystaUbisoftAchievements })));
-const KrystaRockstarAchievements = lazy(() => import("./krysta-rockstar-achievements").then(m => ({ default: m.KrystaRockstarAchievements })));
+const loadUpdates = () => import("./krysta-game-updates").then(m => ({ default: m.KrystaGameUpdates }));
+const loadMedia = () => import("./krysta-game-media").then(m => ({ default: m.KrystaGameMedia }));
+const loadUbisoftAchievements = () => import("./krysta-ubisoft-achievements").then(m => ({ default: m.KrystaUbisoftAchievements }));
+const loadRockstarAchievements = () => import("./krysta-rockstar-achievements").then(m => ({ default: m.KrystaRockstarAchievements }));
+const KrystaGameUpdates = lazy(loadUpdates);
+const KrystaGameMedia = lazy(loadMedia);
+const KrystaUbisoftAchievements = lazy(loadUbisoftAchievements);
+const KrystaRockstarAchievements = lazy(loadRockstarAchievements);
+
+// Warm code only when the user shows intent to open a tab. No data fetching,
+// timers, or hidden media playback is started by this operation.
+function preloadDetailsTab(tab: string) {
+  switch (tab) {
+    case "updates": void loadUpdates().catch(() => {}); break;
+    case "ubisoft-achievements": void loadUbisoftAchievements().catch(() => {}); break;
+    case "rockstar-achievements": void loadRockstarAchievements().catch(() => {}); break;
+    case "description": void loadMedia().catch(() => {}); break;
+  }
+}
 const GallerySlider = lazy(() => import("./gallery-slider/gallery-slider").then(m => ({ default: m.GallerySlider })));
 const GameReviews = lazy(() => import("./game-reviews").then(m => ({ default: m.GameReviews })));
 const SimilarGames = lazy(() => import("./similar-games/similar-games").then(m => ({ default: m.SimilarGames })));
@@ -129,7 +144,6 @@ export function GameDetailsContent() {
   }, [initialTab, shop, objectId]);
 
   const aboutTheGame = useMemo(() => {
-    if (detailTab !== "description") return "";
     const aboutTheGame = shopDetails?.about_the_game;
     if (aboutTheGame) {
       const document = new DOMParser().parseFromString(
@@ -147,7 +161,7 @@ export function GameDetailsContent() {
     }
 
     return t("no_shop_details");
-  }, [shopDetails?.about_the_game, t, game?.shop, detailTab]);
+  }, [shopDetails?.about_the_game, t, game?.shop]);
 
   const ubisoftGame =
     presentation?.members.find(
@@ -306,9 +320,10 @@ export function GameDetailsContent() {
   useEffect(() => {
     const shouldScrollToReviews = searchParams.get("reviews") === "true";
     if (shouldScrollToReviews && reviewsRef.current) {
-      setTimeout(() => {
+      const timer = setTimeout(() => {
         reviewsRef.current?.scrollIntoView({ behavior: "smooth" });
       }, 500);
+      return () => clearTimeout(timer);
     }
   }, [searchParams, objectId]);
 
@@ -589,6 +604,8 @@ export function GameDetailsContent() {
               type="button"
               key={id}
               aria-pressed={detailTab === id}
+              onPointerEnter={() => preloadDetailsTab(id)}
+              onFocus={() => preloadDetailsTab(id)}
               onClick={() => setDetailTab(id)}
             >
               {document.documentElement.lang.startsWith("pl") ? pl : en}
