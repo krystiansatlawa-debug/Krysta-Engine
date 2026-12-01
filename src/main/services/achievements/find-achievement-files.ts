@@ -210,11 +210,13 @@ const getPathFromCracker = (cracker: Cracker) => {
   }
 
   if (cracker === Cracker.flt) {
+    // Only consider a game-ID-scoped marker directory. A shared FLT/stats
+    // folder has no reliable ownership and must not be assigned to every game.
     return [
-      // {
-      //   folderPath: path.join(appData, "FLT"),
-      //   fileLocation: ["stats"],
-      // },
+      {
+        folderPath: path.join(appData, "FLT"),
+        fileLocation: ["<objectId>", "stats"],
+      },
     ];
   }
 
@@ -255,6 +257,16 @@ export const getAlternativeObjectIds = (objectId: string) => {
   return [...new Set([objectId, ...builtIn, ...getRemoteAchievementAliases(objectId)])];
 };
 
+const isDiscoveredAchievementPath = (filePath: string, type: Cracker) => {
+  if (type !== Cracker.flt) return fs.existsSync(filePath);
+  try {
+    const stat = fs.lstatSync(filePath);
+    return stat.isDirectory() && !stat.isSymbolicLink();
+  } catch {
+    return false;
+  }
+};
+
 export const findAchievementFiles = (game: Game) => {
   const achievementFiles: AchievementFile[] = [];
   const effectiveWinePrefixPath =
@@ -263,13 +275,14 @@ export const findAchievementFiles = (game: Game) => {
   for (const cracker of crackers) {
     for (const { folderPath, fileLocation } of getPathFromCracker(cracker)) {
       for (const objectId of getAlternativeObjectIds(game.objectId)) {
+        if (cracker === Cracker.flt && !/^\d+$/.test(objectId)) continue;
         const filePath = path.join(
           effectiveWinePrefixPath,
           folderPath,
           ...mapFileLocationWithObjectId(fileLocation, objectId)
         );
 
-        if (fs.existsSync(filePath)) {
+        if (isDiscoveredAchievementPath(filePath, cracker)) {
           achievementFiles.push({
             type: cracker,
             filePath,
@@ -346,12 +359,13 @@ export const findAllAchievementFiles = () => {
       const objectIds = fs.readdirSync(folderPath);
 
       for (const objectId of objectIds) {
+        if (cracker === Cracker.flt && !/^\d+$/.test(objectId)) continue;
         const filePath = path.join(
           folderPath,
           ...mapFileLocationWithObjectId(fileLocation, objectId)
         );
 
-        if (!fs.existsSync(filePath)) continue;
+        if (!isDiscoveredAchievementPath(filePath, cracker)) continue;
 
         const achivementFile = {
           type: cracker,
