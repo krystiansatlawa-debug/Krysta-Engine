@@ -2,6 +2,7 @@ import { Cracker } from "@shared";
 import { UnlockedAchievement } from "@types";
 import { existsSync } from "node:fs";
 import { readFltAchievementMarkers } from "./flt-achievement-markers";
+import { readSmartSteamEmuStats } from "./smart-steam-emu-achievements";
 import { achievementsLogger } from "../logger";
 import {
   iniParse,
@@ -68,9 +69,19 @@ const ACHIEVEMENT_PARSERS: Partial<
 
 export const parseAchievementFile = (
   filePath: string,
-  type: Cracker
+  type: Cracker,
+  catalogue: readonly { name: string }[] = []
 ): UnlockedAchievement[] => {
   if (!existsSync(filePath)) return [];
+
+  if (type === Cracker.smartSteamEmu) {
+    try {
+      return readSmartSteamEmuStats(filePath, catalogue);
+    } catch (error) {
+      achievementsLogger.error(`Error reading SmartSteamEmu stats - ${filePath}`, error);
+      return [];
+    }
+  }
 
   const parseAchievements = ACHIEVEMENT_PARSERS[type];
 
