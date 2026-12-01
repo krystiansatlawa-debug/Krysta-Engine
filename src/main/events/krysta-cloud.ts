@@ -636,7 +636,7 @@ async function backupGame(
     if (automatic && "cloudFiles" in comparison && typeof comparison.cloudFiles === "number" && comparison.cloudFiles > files.length)
       throw Error("SAVE_CONFLICT: Wykryto mniej plików zapisów niż w poprzedniej kopii. Sprawdź historię w menu Chmura.");
     if (automatic && comparison.state === "same" && !provider) return false;
-    if (provider && automatic && net.isOnline()) {
+    if (provider && (automatic || provider==="google") && net.isOnline()) {
       const remote = await listRemoteCloudSnapshots(
         provider,
         identity!,
@@ -678,6 +678,24 @@ async function backupGame(
       }
       if (head && head.files.length > files.length)
         throw Error("SAVE_CONFLICT: Brakuje lokalnych plików zapisów. Poprzednia kopia w chmurze została zachowana.");
+      // Legacy Google snapshots already carry SHA-256 values. Avoid a new
+      // upload when the verified current files match the remote manifest.
+      if(provider==="google" && head && head.files.length===files.length){
+        const localPaths=new Map(files.map(file=>[comparablePath(file),file]));
+        let same=true;
+        const seen=new Set<string>();
+        for(const entry of head.files){
+          const file=localPaths.get(comparablePath(entry.original));
+          if(!file||seen.has(file)||!entry.sha256||await fileHash(file)!==entry.sha256){same=false;break;}
+          seen.add(file);
+        }
+        if(same){
+          await rememberPrivateSyncHead(key,identity!,head.id).catch(()=>{});
+          confirmSaveSync(key,identity!,head.id);
+          await clearCloudIssue(identity!+":"+key,"Zapisy gry");
+          return false;
+        }
+      }
       if (comparison.state === "same" && remote[0] && remote[0].id === comparison.version) {
         await rememberPrivateSyncHead(key,identity!,remote[0].id).catch(error=>console.warn("[Krysta Cloud] Cannot store sync head",error));
         confirmSaveSync(key,identity!,remote[0].id);
