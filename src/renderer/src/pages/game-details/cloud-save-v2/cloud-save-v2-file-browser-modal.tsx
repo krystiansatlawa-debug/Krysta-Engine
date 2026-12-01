@@ -290,6 +290,16 @@ function CloudSaveV2FileContent({
   );
 }
 
+export function CloudSaveFileBrowserFrame({visible,title,description,comparison=false,onClose,children}: Readonly<{
+  visible:boolean;title:string;description:string;comparison?:boolean;onClose:()=>void;children:ReactNode;
+}>) {
+  return <Modal visible={visible} title={title} description={description}
+    className={`cloud-save-v2__file-browser-modal ${comparison?"cloud-save-v2__file-browser-modal--comparison":""}`}
+    onClose={onClose}>
+    <div className="cloud-save-v2__file-browser">{children}</div>
+  </Modal>;
+}
+
 export function CloudSaveV2FileBrowserModal({
   visible,
   objectId,
@@ -692,7 +702,7 @@ export function CloudSaveV2FileBrowserModal({
 
   return (
     <>
-      <Modal
+      <CloudSaveFileBrowserFrame
         visible={visible}
         title={
           titleIsConflict
@@ -704,12 +714,11 @@ export function CloudSaveV2FileBrowserModal({
             ? t("cloud_save_v2_conflicts_modal_description")
             : t("cloud_save_v2_files_modal_description")
         }
-        className={`cloud-save-v2__file-browser-modal ${titleIsConflict ? "cloud-save-v2__file-browser-modal--comparison" : ""}`}
+        comparison={titleIsConflict}
         onClose={() => {
           if (!closeIsBlocked) onClose();
         }}
       >
-        <div className="cloud-save-v2__file-browser">
           {loadingState && (
             <div className="cloud-save-v2__browser-state">
               <CircleNotchIcon className="cloud-save-v2__spinner" size={20} />
@@ -914,8 +923,7 @@ export function CloudSaveV2FileBrowserModal({
               />
             </>
           )}
-        </div>
-      </Modal>
+      </CloudSaveFileBrowserFrame>
 
       <CloudSaveCustomPathApprovalModal
         approval={null}
