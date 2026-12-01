@@ -1,9 +1,9 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { isKrystaSaveCandidate, isProfileSaveDirectory } from "./krysta-save-discovery.js";
+import { isKrystaSaveCandidate, isProfileSaveDirectory, profileGameFolderMatches } from "./krysta-save-discovery.js";
 import { nativePathKey } from "./krysta-native-path.js";
 
-type LocationInput = { title: string; executablePath?: string | null; documentsDir?: string; localAppDataDir?: string };
+type LocationInput = { title: string; executablePath?: string | null; documentsDir?: string; localAppDataDir?: string; roamingAppDataDir?:string; homeDir?:string; excludedRoots?:readonly string[] };
 type Candidate = { root: string; classic?: boolean; vice?: boolean };
 
 const titleKey = (title: string) => title.normalize("NFKC").toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -63,6 +63,21 @@ async function collect(root: string, candidate: Candidate, signal?: AbortSignal)
 export async function discoverExtraSaveLocations(input: LocationInput, signal?: AbortSignal):Promise<string[]> {
   const candidates:Candidate[]=[];
   const add=(root:string, flags:Omit<Candidate,"root">={})=>{ if(path.isAbsolute(root)) candidates.push({root,...flags}); };
+  const excluded=new Set((input.excludedRoots??[]).filter(Boolean).map(root=>nativePathKey(root)));
+  async function addNamedFolders(folder:string){
+    if(!path.isAbsolute(folder)||folder===path.parse(folder).root||excluded.has(nativePathKey(folder)))return;
+    const info=await fs.lstat(folder).catch(()=>null);
+    if(!info?.isDirectory()||info.isSymbolicLink()||nativePathKey(await fs.realpath(folder))!==nativePathKey(folder))return;
+    for(const entry of await entries(folder)){
+      signal?.throwIfAborted();
+      if(entry.isDirectory()&&!entry.isSymbolicLink()&&isProfileSaveDirectory(entry.name))add(path.join(folder,entry.name));
+      if(entry.isDirectory()&&!entry.isSymbolicLink()&&/^saved$/i.test(entry.name)){
+        for(const child of await entries(path.join(folder,entry.name))){
+          if(child.isDirectory()&&!child.isSymbolicLink()&&isProfileSaveDirectory(child.name))add(path.join(folder,entry.name,child.name));
+        }
+      }
+    }
+  }
   if(input.executablePath && path.isAbsolute(input.executablePath)){
     const exe=await fs.lstat(input.executablePath).catch(()=>null);
     if(exe?.isFile()&&!exe.isSymbolicLink()){
@@ -73,17 +88,17 @@ export async function discoverExtraSaveLocations(input: LocationInput, signal?: 
         if(parent!==base)bases.push(parent);
         if(/^(?:binaries|bin)$/i.test(path.basename(parent)))bases.push(path.dirname(parent));
       }
-      for(const folder of new Set(bases)){
-        if(folder===path.parse(folder).root)continue;
-        for(const entry of await entries(folder)){
-          signal?.throwIfAborted();
-          if(entry.isDirectory()&&!entry.isSymbolicLink()&&isProfileSaveDirectory(entry.name))add(path.join(folder,entry.name));
-          if(entry.isDirectory()&&!entry.isSymbolicLink()&&/^saved$/i.test(entry.name)){
-            for(const child of await entries(path.join(folder,entry.name))){
-              if(child.isDirectory()&&!child.isSymbolicLink()&&isProfileSaveDirectory(child.name))add(path.join(folder,entry.name,child.name));
-            }
-          }
-        }
+      for(const folder of new Set(bases))await addNamedFolders(folder);
+    }
+  }
+  // Match exact game-specific profile directories before inspecting named save folders.
+  const profileRoots=[input.documentsDir,input.localAppDataDir,input.roamingAppDataDir,input.homeDir?path.join(input.homeDir,"Saved Games"):undefined].filter((p):p is string=>!!p);
+  for(const root of profileRoots){
+    for(const base of [root,path.join(root,"Rockstar Games")]){
+      for(const entry of await entries(base)){
+        signal?.throwIfAborted();
+        if(!entry.isDirectory()||entry.isSymbolicLink())continue;
+        if(profileGameFolderMatches(input.title,entry.name))await addNamedFolders(path.join(base,entry.name));
       }
     }
   }
