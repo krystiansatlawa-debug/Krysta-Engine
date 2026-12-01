@@ -710,3 +710,31 @@
 @media (max-width: 720px) {
   .steam-live__hero { grid-template-columns: 1fr; }
 }
+
+.steam-live__collection {
+  display: grid;
+  gap: 12px;
+}
+.steam-live__collection-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 12px;
+  article {
+    position: relative;
+    min-width: 0;
+    background: #101b26;
+    box-shadow: 0 3px 8px #0004;
+    &:hover { background: #21374a; }
+    > a {
+      display: grid;
+      gap: 6px;
+      padding-bottom: 10px;
+      color: inherit;
+      text-decoration: none;
+    }
+    img { display: block; width: 100%; aspect-ratio: 460 / 215; object-fit: cover; }
+    strong, small { padding-inline: 9px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    small { color: #b7c8cb; }
+    > .catalogue-wishlist-button { position: absolute; top: 5px; right: 5px; }
+  }
+}
