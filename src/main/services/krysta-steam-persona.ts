@@ -93,7 +93,7 @@ export function replacePersonaOnly(
     // Require a known, name-independent identity; unknown modes are left alone.
     if (mode === "manual") {
       if (!/^[1-9]\d{16}$/.test(value("manualsteamid"))) return null;
-    } else if (mode !== "static" && mode !== "generaterandom") {
+    } else {
       return null;
     }
   } else {
