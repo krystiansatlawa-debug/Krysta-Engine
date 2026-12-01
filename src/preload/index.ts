@@ -362,8 +362,8 @@ contextBridge.exposeInMainWorld("electron", {
     ipcRenderer.invoke("krysta:news-translate", title, content),
   krystaGameWatchHistory: () => ipcRenderer.invoke("krysta:game-watch-history"),
   getKrystaSteamCatalogue: () => ipcRenderer.invoke("krysta:steam-catalogue"),
-  getKrystaSteamLiveCatalogue: (mode: string, query: string, offset: number, tag: number | null, language: string) =>
-    ipcRenderer.invoke("krysta:steam-live-catalogue", mode, query, offset, tag, language),
+  getKrystaSteamLiveCatalogue: (mode: string, query: string, offset: number, tag: number | null, language: string, force = false) =>
+    ipcRenderer.invoke("krysta:steam-live-catalogue", mode, query, offset, tag, language, force),
   getKrystaGameNews: (id: string, title: string) =>
     ipcRenderer.invoke("krysta:game-news", id, title),
   scanUbisoft: () => ipcRenderer.invoke("krysta:ubisoft-scan"),
