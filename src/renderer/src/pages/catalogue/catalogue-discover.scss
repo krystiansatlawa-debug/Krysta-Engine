@@ -686,3 +686,27 @@
   + .catalogue-discover {
   filter: brightness(0.57);
 }
+
+/* Native storefront, with no commerce UI or autoplay. */
+.steam-live {
+  background: linear-gradient(180deg, #1c344b 0, #182631 420px, #151d22 100%);
+  &__featured { display: grid; gap: 12px; padding-top: 24px; }
+  &__featured > h2 { font-size: 15px; text-transform: uppercase; letter-spacing: 1.3px; }
+  &__hero {
+    display: grid; grid-template-columns: minmax(0, 2.2fr) minmax(0, 1fr);
+    min-height: 200px; color: #edf5ff; background: #101b26;
+    text-decoration: none; box-shadow: 0 8px 24px #0005;
+  }
+  &__hero img { display: block; width: 100%; aspect-ratio: 460 / 215; object-fit: cover; }
+  &__hero > div { display: flex; flex-direction: column; justify-content: center; gap: 16px; padding: 22px; background: linear-gradient(135deg,#20364a,#0c151d); }
+  &__hero h2 { font-size: clamp(20px, 2.4vw, 32px); line-height: 1.15; overflow-wrap: anywhere; }
+  &__hero span { color: #a7bdd3; }
+  &__controls { display: flex; align-items: center; gap: 12px; justify-content: center; margin: 8px 0 14px; flex-wrap: wrap; }
+  .catalogue-discover__shelf-picker { border-color: #376489; }
+  .catalogue-discover__shelf-picker button[aria-pressed="true"] { background: #315779; }
+  .catalogue-discover__game[data-highlighted="true"] { background: linear-gradient(90deg, #30475c, #527a99); }
+  .catalogue-discover__preview { background: linear-gradient(140deg, #385c7d,#1c344b); position: sticky; top: 8px; }
+}
+@media (max-width: 720px) {
+  .steam-live__hero { grid-template-columns: 1fr; }
+}
