@@ -12,7 +12,7 @@ import { INTERVALS } from "@main/constants";
 import { PowerSaveBlockerManager } from "./power-save-blocker";
 import { logger } from "./logger";
 import { DownloadOrchestrator } from "./download-orchestrator";
-import { refreshQueuedStoryProgress } from "./automatic-story-progress";
+import { hasTrackedGamesRunning } from "./game-running-state";
 import { exportKrystaCloudBackup } from "./krysta-cloud-backup";
 
 const wrapInLoop = (
@@ -61,10 +61,10 @@ export const startMainLoop = async () => {
   if (mainLoopStarted) return;
   mainLoopStarted = true;
   if (process.env.KRYSTA_BACKUP_FOLDER) wrapInLoop(() => exportKrystaCloudBackup(), 60_000, true);
-  wrapInLoop(async () => {
-    await watchProcesses();
-    if (!isGameBoostBackgroundSyncPaused()) refreshQueuedStoryProgress();
-  }, () => isGameBoostBackgroundSyncPaused() ? 15_000 : INTERVALS.processWatcher);
+  // Keep the lifecycle watcher responsive enough for exit/save sync, even
+  // with Game Boost active. Removed obsolete story-progress polling.
+  wrapInLoop(() => watchProcesses(),
+    () => isGameBoostBackgroundSyncPaused() ? 5_000 : INTERVALS.processWatcher);
   wrapInLoop(() => DownloadManager.watchDownloads(), INTERVALS.downloadWatcher, true);
   wrapInLoop(
     () => DownloadOrchestrator.pollAwaitingDebridDownloads(),
@@ -73,8 +73,7 @@ export const startMainLoop = async () => {
   );
   wrapInLoop(
     () => AchievementWatcherManager.watchAchievements(),
-    INTERVALS.achievementWatcher,
-    true
+    () => hasTrackedGamesRunning() ? INTERVALS.achievementWatcher : 10_000
   );
   wrapInLoop(
     () => DownloadManager.getSeedStatus(),
@@ -96,5 +95,5 @@ export const startMainLoop = async () => {
           gamesPlaytime.keys()
         ),
     });
-  }, INTERVALS.powerSaveBlockerSync, true);
+  }, INTERVALS.powerSaveBlockerSync);
 };
