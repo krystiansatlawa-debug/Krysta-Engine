@@ -7,6 +7,7 @@ import { WindowManager } from "../window-manager";
 import { refreshSteamGameExecutable } from "./link-imported-steam-executables";
 import { steamAppIdFromManifestFileName } from "./steam-installation-core";
 import { getInstalledSteamApps } from "./steam-launch-executables";
+import { isGameBoostBackgroundSyncPaused, onGameBoostBackgroundSyncChange } from "../game-boost-background-sync";
 
 const MANIFEST_CHECK_DELAY_MS = 3000;
 const MANIFEST_RECHECK_DELAY_MS = 30000;
@@ -17,6 +18,8 @@ const directoryWatchers = new Map<string, fs.FSWatcher>();
 const LIBRARY_FOLDERS_FILE_NAME = "libraryfolders.vdf";
 let libraryRewatchTimer: NodeJS.Timeout | undefined;
 const reconcileTimers: NodeJS.Timeout[] = [];
+let deferredReconcile = false;
+let deferredRewatch = false;
 
 const isImportedSteamGame = async (steamAppId: string) => {
   const game = await gamesSublevel.get(levelKeys.game("steam", steamAppId));
@@ -24,7 +27,9 @@ const isImportedSteamGame = async (steamAppId: string) => {
 };
 
 const refreshInstalledState = async (steamAppId: string) => {
+  if (isGameBoostBackgroundSyncPaused()) { deferredReconcile = true; return; }
   if (!(await isImportedSteamGame(steamAppId))) return;
+  if (isGameBoostBackgroundSyncPaused()) { deferredReconcile = true; return; }
   if (!(await refreshSteamGameExecutable(steamAppId))) return;
 
   steamSyncLogger.log(`Steam install state changed for ${steamAppId}`);
@@ -41,12 +46,13 @@ const scheduleRefresh = (
     steamAppId,
     setTimeout(() => {
       timers.delete(steamAppId);
-      void refreshInstalledState(steamAppId);
+      void refreshInstalledState(steamAppId).catch(error => steamSyncLogger.error("Failed to refresh Steam installation", error));
     }, delayMs)
   );
 };
 
 const reconcileImportedSteamGames = async () => {
+  if (isGameBoostBackgroundSyncPaused()) { deferredReconcile = true; return; }
   const installedAppIds = new Set(
     (await getInstalledSteamApps()).map((app) => app.appId)
   );
@@ -58,6 +64,7 @@ const reconcileImportedSteamGames = async () => {
   );
 
   for (const game of importedGames) {
+    if (isGameBoostBackgroundSyncPaused()) { deferredReconcile = true; return; }
     if (!game.executablePath && !installedAppIds.has(game.objectId)) continue;
 
     await refreshInstalledState(game.objectId);
@@ -87,6 +94,15 @@ const scheduleLibraryRewatch = () => {
 };
 
 const handleSteamAppsChange = (fileName: string | Buffer | null) => {
+  if (isGameBoostBackgroundSyncPaused()) {
+    if (!fileName || fileName.toString() === LIBRARY_FOLDERS_FILE_NAME) {
+      deferredRewatch = true;
+      deferredReconcile = true;
+    } else if (steamAppIdFromManifestFileName(fileName.toString())) {
+      deferredReconcile = true;
+    }
+    return;
+  }
   if (!fileName) {
     scheduleLibraryRewatch();
     scheduleReconcile();
@@ -106,6 +122,7 @@ const handleSteamAppsChange = (fileName: string | Buffer | null) => {
 };
 
 export const watchSteamLibraries = async () => {
+  if (isGameBoostBackgroundSyncPaused()) { deferredRewatch = true; return; }
   const libraryFolders = await getSteamLibraryFolders().catch(() => []);
   const steamLocation = await getSteamLocation().catch(() => null);
   const watchedDirectories = [
@@ -144,3 +161,15 @@ export const watchSteamAppInstall = async (steamAppId: string) => {
   await watchSteamLibraries();
   scheduleRefresh(checkTimers, steamAppId, MANIFEST_CHECK_DELAY_MS);
 };
+
+// Coalesce changes received during gameplay into a single reconciliation after
+// Game Boost releases its background-work gate. No polling timer is needed.
+onGameBoostBackgroundSyncChange(() => {
+  if (isGameBoostBackgroundSyncPaused()) return;
+  const rewatch = deferredRewatch;
+  const reconcile = deferredReconcile;
+  deferredRewatch = false;
+  deferredReconcile = false;
+  if (rewatch) scheduleLibraryRewatch();
+  if (reconcile) scheduleReconcile();
+});
