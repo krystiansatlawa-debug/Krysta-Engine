@@ -1,16 +1,17 @@
 import { app, BrowserWindow, screen } from "electron";
 import toastHtml from "@resources/krysta-recording-toast.html?asset";
 
-export type RecordingNotice = "started" | "saved" | "failed";
+export type RecordingNotice = "started" | "saved" | "failed" | "screenshot-saved" | "screenshot-failed";
 let overlay: BrowserWindow | null = null;
 let dismiss: ReturnType<typeof setTimeout> | null = null;
 
 /** Temporary, click-through Windows toast. It never activates or focuses. */
 export async function showRecordingNotice(
   state: RecordingNotice,
-  shortcut = ""
+  shortcut = "",
+  title = ""
 ) {
-  if (process.platform !== "win32" || !app.isReady()) return;
+  if (process.platform !== "win32" || !app.isReady()) return false;
   if (dismiss) clearTimeout(dismiss);
   dismiss = null;
   if (overlay && !overlay.isDestroyed()) overlay.destroy();
@@ -45,8 +46,8 @@ export async function showRecordingNotice(
   try {
     win.setIgnoreMouseEvents(true);
     win.setAlwaysOnTop(true, "screen-saver", 1);
-    await win.loadFile(toastHtml, { query: { state, shortcut } });
-    if (win.isDestroyed() || overlay !== win) return;
+    await win.loadFile(toastHtml, { query: { state, shortcut, title } });
+    if (win.isDestroyed() || overlay !== win) return false;
     win.showInactive();
     dismiss = setTimeout(() => {
       if (!win.isDestroyed()) win.destroy();
@@ -54,9 +55,11 @@ export async function showRecordingNotice(
       dismiss = null;
     }, 3000);
     dismiss.unref?.();
+    return true;
   } catch {
     if (!win.isDestroyed()) win.destroy();
     if (overlay === win) overlay = null;
+    return false;
   }
 }
 
