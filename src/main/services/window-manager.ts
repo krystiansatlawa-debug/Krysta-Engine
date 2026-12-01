@@ -357,14 +357,15 @@ export class WindowManager {
   public static async createMainWindow(options?: CreateMainWindowOptions) {
     if (this.mainWindow) return;
 
-    const userPreferences = await db
-      .get<string, UserPreferences | null>(levelKeys.userPreferences, {
+    const [userPreferences, screenConfig] = await Promise.all([
+      db.get<string, UserPreferences | null>(levelKeys.userPreferences, {
         valueEncoding: "json",
-      })
-      .catch(() => null);
-
-    const { isMaximized = false, ...configWithoutMaximized } =
-      await this.loadScreenConfig();
+      }).catch(() => null),
+      this.loadScreenConfig(),
+    ]);
+    // A second-instance request may have created the window while reading.
+    if (this.mainWindow) return;
+    const { isMaximized = false, ...configWithoutMaximized } = screenConfig;
 
     this.updateInitialConfig(this.fitToWorkArea(configWithoutMaximized));
 
@@ -585,10 +586,11 @@ export class WindowManager {
 
     const initialHash = userPreferences?.launchToLibraryPage ? "library" : "";
 
-    this.loadMainWindowURL(initialHash);
     mainWindow.removeMenu();
 
+    const rendererStartedAt = performance.now();
     mainWindow.on("ready-to-show", () => {
+      logger.info("[Krysta Startup] Window ready", { ms: Math.round(performance.now() - rendererStartedAt) });
       if (!app.isPackaged || isStaging)
         WindowManager.mainWindow?.webContents.openDevTools();
       if (shouldLaunchInBigPicture) {
@@ -599,6 +601,9 @@ export class WindowManager {
         WindowManager.notifyMainWindowShown(true);
       }
     });
+
+    // Attach ready listener before beginning navigation.
+    void this.loadMainWindowURL(initialHash);
 
     mainWindow.on("close", async () => {
       this.mainWindowInstance = null;
