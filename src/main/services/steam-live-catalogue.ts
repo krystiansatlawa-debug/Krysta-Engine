@@ -8,7 +8,7 @@ export const STEAM_CATALOGUE_PAGE_SIZE = 24;
 
 export function makeSteamCatalogueURL(mode: SteamCatalogueMode, query: string, offset: number, tag: number | null, language: string) {
   if (!steamCatalogueModes.includes(mode)) throw new Error("Invalid catalogue category");
-  const url = new URL("https://store.steampowered.com/search/results/");
+  const url = new URL(mode === "featured" ? "https://store.steampowered.com/api/featured/" : "https://store.steampowered.com/search/results/");
   const p = url.searchParams;
   p.set("query", "");
   p.set("start", String(offset));
@@ -23,7 +23,7 @@ export function makeSteamCatalogueURL(mode: SteamCatalogueMode, query: string, o
   if (mode === "new") { p.set("filter", "released"); p.set("sort_by", "Released_DESC"); }
   if (mode === "upcoming") p.set("filter", "popularcomingsoon");
   if (mode === "top") p.set("filter", "topsellers");
-  if (mode === "featured") p.set("filter", "popularnew");
+
   return url;
 }
 
@@ -49,4 +49,17 @@ export function parseSteamCatalogueRows(html: string): SteamCatalogueGame[] {
     }
     return [...games.values()].slice(0, STEAM_CATALOGUE_PAGE_SIZE);
   } finally { dom.window.close(); }
+}
+
+export function parseSteamFeatured(data: unknown): SteamCatalogueGame[] {
+  const featured = data as { featured_win?: unknown; large_capsules?: unknown } | null;
+  if (!featured || !Array.isArray(featured.featured_win)) throw new Error("Invalid featured catalogue");
+  const games = new Map<string, SteamCatalogueGame>();
+  for (const raw of [...featured.featured_win, ...(Array.isArray(featured.large_capsules) ? featured.large_capsules : [])]) {
+    const id = String(raw?.id ?? "");
+    if (!/^\d{1,10}$/.test(id) || typeof raw?.name !== "string" ||
+        (raw.type !== undefined && raw.type !== 0) || games.has(id)) continue;
+    games.set(id, { id, title: raw.name.slice(0,250), image: "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/" + id + "/header.jpg", release: "", review: "" });
+  }
+  return [...games.values()].slice(0, STEAM_CATALOGUE_PAGE_SIZE);
 }
