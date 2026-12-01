@@ -10,6 +10,7 @@ import type {
 
 import { emulatorSessions } from "../emulators/emulator-session-tracker";
 import { gamesPlaytime } from "../game-running-state";
+import { levelKeys } from "@main/level";
 import { launchedGamePids } from "../launched-game-pids";
 import { isWaylandSession } from "../linux-game-capture-session";
 import { logger } from "../logger";
@@ -125,11 +126,11 @@ const getEmulatorCandidates = () =>
 
 const getTrackedCandidates = () =>
   Promise.all(
-    [...gamesPlaytime.keys()]
+    [...new Set([...gamesPlaytime.keys(), ...launchedGamePids.keys()])]
       .filter((gameKey) => !emulatorSessions.has(gameKey))
       .map(async (gameKey): Promise<ScreenshotGameCandidate | null> => {
         const game = await readGame(gameKey);
-        return game
+        return game && !game.isDeleted
           ? { game, target: getTrackedGameTarget(gameKey, game) }
           : null;
       })
@@ -174,10 +175,9 @@ const resolveWindowsForegroundWindow =
   async (): Promise<ForegroundWindowInfo | null> => {
     const nativeWindow = NativeAddon.getWindowsForegroundWindow();
     if (nativeWindow) return nativeWindow;
-    if (nativeWindow === null) return null;
-
+    // A native null can be transient or caused by a missing native field.
     const fallback = await getForegroundWindow();
-    if (!fallback || !Number.isFinite(fallback.processId)) return null;
+    if (!fallback || !Number.isInteger(fallback.processId) || fallback.processId <= 0 || !fallback.windowHandle) return null;
 
     return {
       processId: fallback.processId,
@@ -288,7 +288,15 @@ const rememberForegroundProcess = (
 export const resolveForegroundGame = async (
   source: ScreenshotTriggerSource
 ): Promise<ResolvedForegroundGame | UnresolvedForegroundGame> => {
-  const candidates = await getScreenshotGameTargets();
+  let candidates = await getScreenshotGameTargets();
+  // Windows may replace a launcher process before its first tracking tick.
+  // Consider only configured library executables, still requiring a proven
+  // foreground process match. Never capture an arbitrary desktop/window.
+  if (process.platform === "win32") {
+    const known = new Set(candidates.map(candidate => candidate.target.gameKey));
+    const library = await gamesSublevel.values().all();
+    candidates = [...candidates, ...library.filter(game => !game.isDeleted && game.executablePath && !known.has(levelKeys.game(game.shop, game.objectId)) && game.shop !== "launchbox").map(game => ({game, target:getTrackedGameTarget(levelKeys.game(game.shop, game.objectId), game)}))];
+  }
   if (!candidates.length) {
     logger.debug("Screenshot hotkey ignored: no running game", { source });
     return { status: "unresolved", candidates, foreground: null };
