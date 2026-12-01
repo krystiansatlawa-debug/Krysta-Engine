@@ -33,7 +33,6 @@ const Catalogue = React.lazy(() => import("./pages/catalogue/catalogue"));
 const CatalogueDiscover = React.lazy(() => import("./pages/catalogue/catalogue-discover"));
 const CatalogueLayout = React.lazy(() => import("./pages/catalogue/catalogue-layout").then(m => ({ default: m.CatalogueLayout })));
 const CatalogueTagsPage = React.lazy(() => import("./pages/catalogue/catalogue-categories").then(m => ({ default: m.CatalogueTagsPage })));
-const CatalogueTopPage = React.lazy(() => import("./pages/catalogue/catalogue-wishlist-and-top").then(m => ({ default: m.CatalogueTopPage })));
 const CatalogueWishlistPage = React.lazy(() => import("./pages/catalogue/catalogue-wishlist-and-top").then(m => ({ default: m.CatalogueWishlistPage })));
 const CatalogueCalendarPage = React.lazy(() => import("./pages/catalogue/catalogue-calendar").then(m => ({ default: m.CatalogueCalendarPage })));
 const Home = React.lazy(() => import("./pages/home/home"));
@@ -173,7 +172,7 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
                       path="wishlist"
                       element={<CatalogueWishlistPage />}
                     />
-                    <Route path="top" element={<CatalogueTopPage />} />
+                    <Route path="top" element={<Navigate to="/catalogue?view=top" replace />} />
                     <Route
                       path="releases"
                       element={<CatalogueCalendarPage />}
