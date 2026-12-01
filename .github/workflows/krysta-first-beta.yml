@@ -1,5 +1,6 @@
 name: Krysta Release
 # Retry 1.0.56 after fixing the missing JSX closing brace.
+# Publish following the successful Windows and Linux build run 46634834698.
 # Publish the stable Windows release only after successful tests and packaging.
 # Restore Hydra-style cloud dialog and automatic Krysta installation on shutdown.
 # Validate native save manifests and conflict planning before publishing.
@@ -16,7 +17,7 @@ permissions:
 
 concurrency:
   group: krysta-release-1-0-56
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   windows:
