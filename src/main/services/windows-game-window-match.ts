@@ -8,6 +8,25 @@ const normalizeWindowsExecutablePath = (value: string) =>
     .replace(/\/{2,}/g, "/")
     .toLowerCase();
 
+// Unreal's bootstrap can exit after spawning the actual Win64 Shipping EXE.
+ // Require the matching project name and the exact Binaries subdirectory layout.
+export const matchesWindowsGameExecutable = (actual: string, configured: string): boolean => {
+  const running = normalizeWindowsExecutablePath(actual);
+  const expected = normalizeWindowsExecutablePath(configured);
+  if (running === expected) return true;
+  const match = /^(.*)\/([^/]+)\/binaries\/win(?:32|64)\/([^/]+)-win(?:32|64)-(?:shipping|development|test)\.exe$/.exec(running);
+  if (!match) return false;
+  const [, root, project, binary] = match;
+  const key = (name: string) => name.replace(/[^a-z0-9]/g, "");
+  const projectKey = key(project);
+  if (projectKey.length < 3 || key(binary) !== projectKey) return false;
+  return expected === root + "/" + project + ".exe" ||
+    (expected.startsWith(root + "/") &&
+      expected.slice(root.length + 1).split("/").length === 1 &&
+      expected.endsWith(".exe") &&
+      key(expected.slice(root.length + 1, -4)) === projectKey);
+};
+
 export const isWindowsGameForegroundProcess = (
   processes: Pick<ProcessPayload, "exe" | "pid" | "parentPid">[],
   foregroundProcessId: number,
@@ -17,9 +36,7 @@ export const isWindowsGameForegroundProcess = (
   const processById = new Map(
     processes.map((candidate) => [candidate.pid, candidate])
   );
-  const normalizedExecutablePaths = new Set(
-    executablePaths.map(normalizeWindowsExecutablePath)
-  );
+
   const visited = new Set<number>();
   let currentProcessId: number | null | undefined = foregroundProcessId;
 
@@ -32,9 +49,7 @@ export const isWindowsGameForegroundProcess = (
 
     if (
       currentProcess.exe &&
-      normalizedExecutablePaths.has(
-        normalizeWindowsExecutablePath(currentProcess.exe)
-      )
+      executablePaths.some(executable => matchesWindowsGameExecutable(currentProcess.exe!, executable))
     ) {
       return true;
     }
