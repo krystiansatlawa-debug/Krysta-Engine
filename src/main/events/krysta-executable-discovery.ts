@@ -16,9 +16,11 @@ import { canAutoLinkKrystaExecutable } from "@main/helpers/krysta-executable-aut
 import { getSteamLibraryFolders } from "@main/services/steam";
 import { findInstalledSteamApp } from "@main/services/steam-integration/steam-installation-core";
 import { scanUbisoft } from "./krysta-ubisoft";
+import { getDownloadsPath } from "./helpers/get-downloads-path";
+import { hasTrackedGamesRunning } from "@main/services/game-running-state";
 
 const MAX_FILES = 2800,
-  MAX_DEPTH = 4,
+  MAX_DEPTH = 7,
   MAX_MS = 12000;
 const normalize = (v: string) =>
   v
@@ -26,12 +28,6 @@ const normalize = (v: string) =>
     .toLowerCase()
     .replace(/[\u0300-\u036f]/g, "")
     .replace(/[^a-z0-9]/g, "");
-const folderNameSafe = (v: string) =>
-  v
-    .trim()
-    .replace(/[\\/<>:"|?*]/g, "")
-    .replace(/\.+$/, "")
-    .slice(0, 100);
 async function listExe(root: string, budgetMs = MAX_MS): Promise<string[]> {
   const files: string[] = [],
     pending: [string, number][] = [[root, 0]];
@@ -39,6 +35,7 @@ async function listExe(root: string, budgetMs = MAX_MS): Promise<string[]> {
   let visited = 0;
   while (
     pending.length > 0 &&
+    !hasTrackedGamesRunning() &&
     visited < MAX_FILES &&
     Date.now() - started < budgetMs
   ) {
@@ -47,7 +44,7 @@ async function listExe(root: string, budgetMs = MAX_MS): Promise<string[]> {
       .readdir(dir, { withFileTypes: true })
       .catch(() => []);
     for (const entry of entries) {
-      if (++visited >= MAX_FILES || Date.now() - started >= budgetMs) break;
+      if (hasTrackedGamesRunning() || ++visited >= MAX_FILES || Date.now() - started >= budgetMs) break;
       if (entry.isSymbolicLink()) continue;
       const relative = path.relative(root, path.join(dir, entry.name));
       if (
@@ -63,6 +60,52 @@ async function listExe(root: string, budgetMs = MAX_MS): Promise<string[]> {
   }
   return files;
 }
+// Compare folder names independently of punctuation, edition suffixes and spacing.
+// Only inspect plausible install containers, not the contents of unrelated games.
+function gameFolderScore(folder: string, title: string): number {
+  const name = normalize(folder), target = normalize(title);
+  if (target.length < 4) return name === target ? 100 : 0;
+  if (name === target) return 100;
+  const strip = (value: string) => value.replace(/(?:gameoftheyearedition|definitiveedition|completeedition|deluxeedition|ultimateedition|standardedition|goty|repack|portable|build\d+|v\d+)$/i, "");
+  if (strip(name) === strip(target)) return 96;
+  if (target.length >= 5 && name.startsWith(target) &&
+      /^(?:gameoftheyear|definitive|complete|deluxe|ultimate|standard|edition|repack|portable|build|v\d)/.test(name.slice(target.length))) return 90;
+  const acronym = title.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).map(word => word[0]).join("");
+  if (acronym.length >= 4 && name === acronym) return 85;
+  return 0;
+}
+const isInstallContainer = (name: string) =>
+  /^(?:games?|gry|gaming|installed|installations?|steam(?:library|apps)?|common|gog(?: games)?|epic(?: games)?|ubisoft(?: games| connect)?|rockstar(?: games)?|program files(?: \(x86\))?|downloads?|pobrane|library|biblioteka|pc games|video games)$/i.test(name.trim());
+
+async function findNamedInstallFolders(title: string, initialParents: string[], deadline: number): Promise<string[]> {
+  const seen = new Set<string>();
+  const pending = initialParents.map((root) => ({ root, depth: 0 }));
+  const matches: { root: string; score: number }[] = [];
+  let visited = 0;
+  while (pending.length && visited < 180 && Date.now() < deadline && !hasTrackedGamesRunning()) {
+    const {root, depth} = pending.shift()!;
+    const key = root.toLowerCase();
+    if (seen.has(key) || !path.isAbsolute(root)) continue;
+    seen.add(key);
+    const st = await fs.lstat(root).catch(() => null);
+    if (!st?.isDirectory() || st.isSymbolicLink()) continue;
+    visited++;
+    const entries = await fs.readdir(root, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries.slice(0, 2500)) {
+      if (Date.now() >= deadline || hasTrackedGamesRunning()) break;
+      if (!entry.isDirectory() || entry.isSymbolicLink() ||
+          /^\.|^\$|^(?:windows|windowsapps|system volume information|appdata|programdata|users|node_modules)$/i.test(entry.name) ||
+          isRedistributableDirectory(entry.name)) continue;
+      const child = path.join(root, entry.name);
+      const score = gameFolderScore(entry.name, title);
+      if (score) matches.push({root: child, score});
+      else if (depth < 3 && isInstallContainer(entry.name)) pending.unshift({root: child, depth: depth + 1});
+      else if (depth === 0 && path.parse(root).root === root && !/^program files|^recovery$|^documents and settings$/i.test(entry.name)) pending.push({root: child, depth: depth + 1});
+    }
+  }
+  return matches.sort((a,b) => b.score - a.score).slice(0, 24).map(item => item.root);
+}
+
 async function detectedRoots(
   game: {
     shop: string;
@@ -136,29 +179,29 @@ async function detectedRoots(
         }
       }
     }
-    const safe = folderNameSafe(game.title);
-    if (safe.length >= 4) {
-      const drives = new Set([
-        "C:",
-        "D:",
-        "E:",
-        "F:",
-        process.env.SystemDrive ?? "C:",
-      ]);
-      for (const drive of drives) {
-        if (!/^[a-z]:$/i.test(drive)) continue;
-        for (const dir of [
-          "Games",
-          "GOG Games",
-          "Epic Games",
-          "Ubisoft Games",
-          "Rockstar Games",
-          "Program Files",
-          "Program Files (x86)",
-        ])
-          add(path.win32.join(drive + "\\", dir, safe));
+    const parents = new Set<string>();
+    const addParent = (root: unknown) => {
+      if (typeof root === "string" && path.isAbsolute(root) && parents.size < 70) parents.add(root);
+    };
+    addParent(download?.downloadPath);
+    addParent(await getDownloadsPath().catch(() => null));
+    if (process.env.USERPROFILE) addParent(path.join(process.env.USERPROFILE, "Games"));
+    for (const root of out) addParent(path.dirname(root));
+    // Include all drive letters before applying the library-parent cap.
+    for (let i = 2; i < 26; i++) addParent(String.fromCharCode(65 + i) + ":\\");
+    // Reuse locations already known from the local game library.
+    for (const [, other] of await gamesSublevel.iterator().all()) {
+      if (other.isDeleted || !other.executablePath || !path.isAbsolute(other.executablePath)) continue;
+      let parent = path.dirname(other.executablePath);
+      for (let depth = 0; depth < 3; depth++) {
+        const next = path.dirname(parent);
+        if (next === parent) break;
+        addParent(next);
+        parent = next;
       }
     }
+    for (const root of await findNamedInstallFolders(game.title, [...parents], Date.now() + 4500)) add(root);
+
   }
   return out;
 }
@@ -184,6 +227,7 @@ export async function discoverKrystaGameExecutable(
     (typeof folder !== "string" || !path.isAbsolute(folder))
   )
     throw Error("Invalid folder");
+  if (hasTrackedGamesRunning()) return { automaticPath: null, candidates: [], searchedFolders: 0 };
   // The official executable catalogue helps identify games whose EXE differs from their display title.
   await GameExecutables.ensureLoaded().catch(() => false);
   const download = await downloadsSublevel
@@ -193,16 +237,20 @@ export async function discoverKrystaGameExecutable(
   const found: Candidate[] = [],
     seen = new Set<string>();
   const scanStarted = Date.now();
-  for (const root of roots.slice(0, 24)) {
+  let validRoots = 0;
+  const knownExecutables = GameExecutables.getExecutablesForGame(game.catalogueGame?.shop === "steam" ? game.catalogueGame.objectId ?? game.objectId : game.objectId) ?? [];
+  for (const root of roots) {
+    if (validRoots >= 24 || hasTrackedGamesRunning()) break;
     const remaining = MAX_MS - (Date.now() - scanStarted);
     if (remaining < 1000) break;
     if (!path.isAbsolute(root) || path.parse(root).root === root) continue;
     const st = await fs.lstat(root).catch(() => null);
     if (!st?.isDirectory() || st.isSymbolicLink()) continue;
+    validRoots++;
     const candidates = rankKrystaExecutableSuggestions(
       await listExe(root, remaining),
       game.title,
-      GameExecutables.getExecutablesForGame(game.objectId) ?? []
+      knownExecutables
     );
     for (const item of candidates) {
       const file = path.join(root, item.relativePath),
@@ -222,7 +270,7 @@ export async function discoverKrystaGameExecutable(
       a.path.length - b.path.length ||
       a.path.localeCompare(b.path)
   );
-  const safe = chooseKrystaAutomaticExecutable(
+  const safe = hasTrackedGamesRunning() ? null : chooseKrystaAutomaticExecutable(
     found.map((v) => ({ ...v, relativePath: v.path }))
   );
   return {
@@ -230,7 +278,7 @@ export async function discoverKrystaGameExecutable(
     candidates: found
       .slice(0, 10)
       .map(({ path, highConfidence }) => ({ path, highConfidence })),
-    searchedFolders: roots.length,
+    searchedFolders: validRoots,
   };
 }
 
@@ -303,7 +351,7 @@ export function autoLinkKrystaGameExecutable(
 ipcMain.handle(
   "krysta:discover-game-exe",
   (_e, shop: unknown, id: unknown, folder?: unknown) =>
-    discoverKrystaGameExecutable(shop, id, folder)
+    withAutoScanSlot(() => discoverKrystaGameExecutable(shop, id, folder))
 );
 ipcMain.handle(
   "krysta:auto-link-game-exe",

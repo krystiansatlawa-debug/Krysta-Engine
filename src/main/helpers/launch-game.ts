@@ -1045,6 +1045,19 @@ const launchGameWithCloudSaveChecks = async (
     return dispatchResult.value;
   }
 
+  // Update only a known local display-name setting before direct Windows launch.
+  // Never block a game launch or alter its account ID if detection fails.
+  if (process.platform === "win32") {
+    try {
+      const { syncSteamPersonaBeforeLaunch } = await import(
+        "@main/services/krysta-steam-persona"
+      );
+      await syncSteamPersonaBeforeLaunch(parsedPath);
+    } catch {
+      logger.warn("[Krysta Steam Persona] Local display name sync skipped");
+    }
+  }
+
   return launchResolvedGame(
     gameKey,
     shop,

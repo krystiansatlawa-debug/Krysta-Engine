@@ -594,6 +594,7 @@ function AutoExecutableDiscovery({
   const active = useRef(true);
   const scanCounter = useRef(0);
   const binding = useRef(false);
+  const openFolderOnSelection = useRef(false);
   const setExecutable = async (filePath: string) => {
     if (binding.current || game.executablePath) return;
     binding.current = true;
@@ -617,6 +618,7 @@ function AutoExecutableDiscovery({
         filePath
       );
       if (active.current) {
+        if (openFolderOnSelection.current) window.electron.showItemInFolder(filePath);
         await updateGame();
         setMessage(
           pl
@@ -631,9 +633,10 @@ function AutoExecutableDiscovery({
       binding.current = false;
     }
   };
-  const discover = async (folder?: string, automatic = false) => {
+  const discover = async (folder?: string, automatic = false, openFolder = false) => {
     if ((busy && !automatic) || binding.current || game.executablePath) return;
     const counter = ++scanCounter.current;
+    openFolderOnSelection.current = openFolder;
     setBusy(true);
     setMessage("");
     setSuggestions([]);
@@ -660,8 +663,8 @@ function AutoExecutableDiscovery({
             ? "Wybierz właściwy plik z proponowanych:"
             : "Choose an executable from these suggestions:"
           : pl
-            ? "Nie znaleziono pewnego pliku EXE. Wskaż folder instalacji gry."
-            : "No likely EXE found. Select the game's installation folder."
+            ? "Nie znaleziono pewnego pliku EXE. Zamknij uruchomione gry lub wybierz folder ręcznie."
+            : "No likely EXE found. Close running games or choose the folder manually."
       );
     } catch (error) {
       if (active.current && counter === scanCounter.current)
@@ -721,12 +724,20 @@ function AutoExecutableDiscovery({
         <Button
           type="button"
           theme="outline"
-          disabled={busy || Boolean(game.executablePath)}
-          onClick={() => void chooseFolder()}
+          disabled={busy}
+          onClick={() => {
+            if (game.executablePath) window.electron.showItemInFolder(game.executablePath);
+            else void discover(undefined, true, true);
+          }}
         >
           <FolderOpen size={16} />
-          {pl ? "Wybierz folder gry" : "Choose game folder"}
+          {pl ? "Znajdź folder gry" : "Find game folder"}
         </Button>
+        {!game.executablePath && (
+          <Button type="button" theme="outline" disabled={busy} onClick={() => void chooseFolder()}>
+            {pl ? "Wybierz ręcznie" : "Choose manually"}
+          </Button>
+        )}
       </div>
       {message && <small role="status">{message}</small>}
       {suggestions.length > 0 && !game.executablePath && (
