@@ -288,16 +288,8 @@ const rememberForegroundProcess = (
 export const resolveForegroundGame = async (
   source: ScreenshotTriggerSource
 ): Promise<ResolvedForegroundGame | UnresolvedForegroundGame> => {
-  let candidates = await getScreenshotGameTargets();
-  // Windows may replace a launcher process before its first tracking tick.
-  // Consider only configured library executables, still requiring a proven
-  // foreground process match. Never capture an arbitrary desktop/window.
-  if (process.platform === "win32") {
-    const known = new Set(candidates.map(candidate => candidate.target.gameKey));
-    const library = await gamesSublevel.values().all();
-    candidates = [...candidates, ...library.filter(game => !game.isDeleted && game.executablePath && !known.has(levelKeys.game(game.shop, game.objectId)) && game.shop !== "launchbox").map(game => ({game, target:getTrackedGameTarget(levelKeys.game(game.shop, game.objectId), game)}))];
-  }
-  if (!candidates.length) {
+  const candidates = await getScreenshotGameTargets();
+  if (!candidates.length && process.platform !== "win32") {
     logger.debug("Screenshot hotkey ignored: no running game", { source });
     return { status: "unresolved", candidates, foreground: null };
   }
@@ -344,6 +336,23 @@ export const resolveForegroundGame = async (
         )?.game ?? null;
       logForegroundMatch(source, "process_tree", target.gameKey, foreground);
       return { status: "resolved", target, game, foreground };
+    }
+
+    // Only consult the library after the fast tracked-process match fails.
+    // The fallback still requires a verified executable or process-tree match.
+    if (process.platform === "win32" && foreground.processId !== null && foreground.windowHandle) {
+      const known = new Set(candidates.map(candidate => candidate.target.gameKey));
+      const library = await gamesSublevel.values().all();
+      const additional = library
+        .filter(game => !game.isDeleted && game.executablePath &&
+          !known.has(levelKeys.game(game.shop, game.objectId)) && game.shop !== "launchbox")
+        .map(game => ({game, target:getTrackedGameTarget(levelKeys.game(game.shop, game.objectId), game)}));
+      const match = await findProcessTreeTarget(additional, foreground);
+      const candidate = additional.find(item => item.target === match);
+      if (candidate) {
+        logForegroundMatch(source, "library_executable", candidate.target.gameKey, foreground);
+        return { status: "resolved", ...candidate, foreground };
+      }
     }
 
     if (foreground.processId !== null || !isWaylandSession()) {
