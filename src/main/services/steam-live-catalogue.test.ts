@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { makeSteamCatalogueURL, parseSteamCatalogueRows, parseSteamFeatured } from "./steam-live-catalogue.js";
+import { makeSteamCatalogueURL, parseSteamCatalogueRows, parseSteamFeatured, parseSteamMostPlayed } from "./steam-live-catalogue.js";
 
 test("search delegates filtering and pagination to Steam", () => {
   const url = makeSteamCatalogueURL("top", "test & demo", 24, 1695, "polish");
@@ -24,4 +24,10 @@ test("featured feed strips purchases, prices and duplicate apps", () => {
   assert.equal(items.length,1);
   assert.equal(items[0].title,"Game");
   assert.ok(!("final_price" in items[0]));
+});
+
+test("most played rows retain player counts and omit price", async () => {
+  const games = await parseSteamMostPlayed('<table><tr><td>1</td><td><a href="https://store.steampowered.com/app/123/Game/">Game</a></td><td>999 zł</td><td>1234</td><td>2000</td></tr></table>');
+  assert.equal(games[0].players,"1234");
+  assert.ok(!JSON.stringify(games).includes("999"));
 });
