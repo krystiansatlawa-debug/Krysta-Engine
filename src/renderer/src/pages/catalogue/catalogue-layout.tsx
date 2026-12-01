@@ -5,7 +5,7 @@ import { ChevronDownIcon } from "@primer/octicons-react";
 import {
   setHeaderTitle,
 } from "@renderer/features";
-import { useAppDispatch } from "@renderer/hooks";
+import { useAppDispatch, useAppSelector } from "@renderer/hooks";
 import { CatalogueCategoriesMenu } from "./catalogue-categories-menu";
 import { CatalogueStoreSearch } from "./catalogue-store-search";
 import { CatalogueWishlistProvider } from "./catalogue-wishlist";
@@ -14,6 +14,7 @@ import "./catalogue-discover.scss";
 export function CatalogueLayout() {
   const { t, i18n } = useTranslation(["home", "sidebar"]);
   const pl = i18n.language.startsWith("pl");
+  const playing = useAppSelector(state => Boolean(state.gameRunning.gameRunning));
   const dispatch = useAppDispatch();
   const navigate = useNavigate();
   const isSearch = Boolean(useMatch("/catalogue/search"));
@@ -30,6 +31,8 @@ export function CatalogueLayout() {
 
   const closeMenu = (event: MouseEvent<HTMLAnchorElement>) =>
     event.currentTarget.closest("details")?.removeAttribute("open");
+
+  if (playing) return <div className="catalogue-layout"><section className="catalogue-discover steam-live"><div className="catalogue-store-width steam-live__featured" role="status">{pl ? "Katalog wstrzymany na czas gry. Wznowi się automatycznie po jej zakończeniu." : "Catalogue paused during gameplay. It will resume automatically when the game closes."}</div></section></div>;
 
   return (
     <div className="catalogue-layout">
