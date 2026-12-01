@@ -14,7 +14,7 @@ import {
 export function CatalogueStoreSearch({
   inline = false,
 }: Readonly<{ inline?: boolean }>) {
-  const { t } = useTranslation("catalogue");
+  const { t, i18n } = useTranslation("catalogue");
   const dispatch = useAppDispatch();
   const navigate = useNavigate();
   const isResults = Boolean(useMatch("/catalogue/search"));
@@ -31,12 +31,28 @@ export function CatalogueStoreSearch({
 
   const [query, setQuery] = useState(isResults ? title : liveTerm);
   const [open, setOpen] = useState(false);
-  const { suggestions } = useSearchSuggestions(
+  const [live, setLive] = useState<{term: string; language: string; games: Awaited<ReturnType<typeof window.electron.getKrystaSteamLiveCatalogue>>["games"]} | null>(null);
+  const language = i18n.language.startsWith("pl") ? "polish" : "english";
+  const term = query.trim().slice(0, 200);
+  const { suggestions: legacySuggestions } = useSearchSuggestions(
     query.trim(),
     false,
-    open,
+    open && isResults,
     isResults && mode === "classics" ? "launchbox" : "steam"
   );
+
+  useEffect(() => {
+    if (isResults || !open || term.length < 2) return;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      void window.electron.getKrystaSteamLiveCatalogue("all", term, 0, null, language)
+        .then(page => { if (active) setLive({term, language, games: page.games.slice(0, 6)}); })
+        .catch(() => { if (active) setLive({term, language, games: []}); });
+    }, 400);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [term, open, isResults, language]);
+  const suggestions = isResults ? legacySuggestions :
+    live?.term === term && live.language === language ? live.games.map(game => ({shop: "steam" as const, objectId: game.id, title: game.title, iconUrl: game.image})) : [];
 
   useEffect(() => {
     setQuery(isResults ? title : liveTerm);
