@@ -4,6 +4,8 @@ import type { UserAchievement } from "@types";
 import { AchievementMemoryStore } from "./achievement-memory-store.js";
 import {
   UNLOCKED_ACHIEVEMENTS_CACHE_TTL_MS,
+  UNLOCKED_ACHIEVEMENTS_MAX_CACHED_GAMES,
+  UNLOCKED_ACHIEVEMENTS_MAX_CACHED_ROWS,
   UNLOCKED_ACHIEVEMENTS_LOAD_SLOT_LEASE_MS,
   UNLOCKED_ACHIEVEMENTS_MAX_CONCURRENT_LOADS,
   UnlockedAchievementsCache,
@@ -343,5 +345,38 @@ describe("UnlockedAchievementsCache", () => {
 
     for (const release of releases) release();
     await Promise.all(loads);
+  });
+});
+
+describe("Bounded achievement display cache", () => {
+  afterEach(() => {
+    UnlockedAchievementsCache.clear();
+    AchievementMemoryStore.clear();
+  });
+
+  it("evicts least recently used display rows without deleting original achievements", async () => {
+    const source = memory();
+    AchievementMemoryStore.set("steam", "0", source);
+    let reads = 0;
+    const load = (id: string) => UnlockedAchievementsCache.load(
+      "steam", id, () => true, async () => {}, async () => { reads++; return [row(id)]; }
+    );
+    for (let i = 0; i < UNLOCKED_ACHIEVEMENTS_MAX_CACHED_GAMES; i++) await load(String(i));
+    await load("0");
+    await load("overflow");
+    assert.equal(reads, UNLOCKED_ACHIEVEMENTS_MAX_CACHED_GAMES + 1);
+    await load("0");
+    assert.equal(reads, UNLOCKED_ACHIEVEMENTS_MAX_CACHED_GAMES + 1);
+    await load("1");
+    assert.equal(reads, UNLOCKED_ACHIEVEMENTS_MAX_CACHED_GAMES + 2);
+    assert.equal(AchievementMemoryStore.get("steam", "0"), source);
+  });
+
+  it("does not keep oversized display results in memory", async () => {
+    const rows = Array.from({length: UNLOCKED_ACHIEVEMENTS_MAX_CACHED_ROWS + 1}, (_, i) => row(String(i)));
+    const { counts, load } = loader(() => rows);
+    assert.equal((await load()).length, rows.length);
+    await load();
+    assert.equal(counts.read, 2);
   });
 });
