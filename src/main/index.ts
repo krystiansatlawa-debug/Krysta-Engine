@@ -218,6 +218,9 @@ const initializeApp = async () => {
     await loadState();
   } catch (error) {
     logger.error("Failed to load app state during startup", error);
+    // Preserve the original recovery path if core initialization failed.
+    const { initializeEpicIntegration } = await import("./services/epic");
+    await initializeEpicIntegration().catch((err) => logger.warn("Epic integration initialization unavailable", err));
   }
   // loadState already initializes Epic. Avoid repeating its startup work.
   logger.info("[Krysta Startup] Core services ready", { ms: Math.round(performance.now() - startupStartedAt) });
