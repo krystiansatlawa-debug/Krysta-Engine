@@ -32,6 +32,9 @@ import {
   sanitizeEpicHtml,
 } from "@main/services/store-shop-details";
 import { resolveEpicDefaultArtwork } from "@main/services/game-artwork";
+import { createCatalogueRefreshCache } from "@main/services/catalogue-refresh-cache";
+
+const detailsRefresh = createCatalogueRefreshCache<ShopDetailsWithAssets | null>();
 
 const applyArtworkToAssets = async (
   shop: GameShop,
@@ -282,11 +285,13 @@ const getGameShopDetails = async (
       gamesShopAssetsSublevel.get(levelKeys.game(shop, objectId)),
     ]);
 
-    const appDetails = getSteamAppDetails(objectId, language).then((result) => {
+    const appDetails = detailsRefresh.run(
+      levelKeys.gameShopCacheItem(shop, objectId, steamLanguage),
+      () => getSteamAppDetails(objectId, language).then(async (result) => {
       if (result) {
         result.name = cachedAssets?.title ?? result.name;
 
-        gamesShopCacheSublevel
+        await gamesShopCacheSublevel
           .put(
             levelKeys.gameShopCacheItem(shop, objectId, steamLanguage),
             result
@@ -301,6 +306,9 @@ const getGameShopDetails = async (
         };
       }
 
+      return null;
+    }), Boolean(cachedData)).catch(error => {
+      logger.error("Could not refresh Steam game details", error);
       return null;
     });
 
@@ -331,7 +339,9 @@ const getGameShopDetails = async (
       gamesShopAssetsSublevel.get(levelKeys.game(shop, objectId)),
     ]);
 
-    const appDetails = (async () => {
+    const appDetails = detailsRefresh.run(
+      levelKeys.gameShopCacheItem(shop, objectId, cacheLanguage),
+      async () => {
       const details = await getStoreDetailsWithFallback<ShopDetailsWithAssets>(
         async () => {
           const data = await getEpicStoreDetails(objectId, language).catch(
@@ -392,14 +402,14 @@ const getGameShopDetails = async (
         : (cachedAssets ?? null);
       if (assets)
         assets = await resolveEpicDefaultArtwork(assets, cachedAssets);
-      gamesShopCacheSublevel
+      await gamesShopCacheSublevel
         .put(
           levelKeys.gameShopCacheItem(shop, objectId, cacheLanguage),
           payload
         )
         .catch((error) => logger.error("Could not cache game details", error));
       if (assets)
-        gamesShopAssetsSublevel
+        await gamesShopAssetsSublevel
           .put(levelKeys.game(shop, objectId), {
             ...assets,
             updatedAt: Date.now(),
@@ -410,7 +420,10 @@ const getGameShopDetails = async (
         ...details,
         assets,
       };
-    })();
+    }, Boolean(cachedData)).catch(error => {
+      logger.error("Could not refresh Epic game details", error);
+      return null;
+    });
     const selected = cachedData
       ? { ...cachedData, assets: cachedAssets ?? null }
       : await appDetails;
