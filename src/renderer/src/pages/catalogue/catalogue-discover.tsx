@@ -15,7 +15,15 @@ const tabs = [
   ["top", "Bestsellery", "Top sellers"],
   ["played", "Najczęściej grane", "Most played"],
   ["upcoming", "Popularne nadchodzące", "Popular upcoming"],
+  ["rated", "Najlepiej oceniane", "Top rated"],
+  ["alphabetical", "Alfabetycznie", "Alphabetical"],
   ["all", "Wszystkie gry", "All games"],
+] as const;
+const homeShelves = [
+  ["new", "Najnowsze premiery", "New releases"],
+  ["top", "Bestsellery", "Top sellers"],
+  ["upcoming", "Popularne nadchodzące", "Popular upcoming"],
+  ["rated", "Najlepiej oceniane", "Top rated"],
 ] as const;
 const genreTags: Record<string, number> = {
   Action: 19, Adventure: 21, RPG: 122, Strategy: 9, Simulation: 599, Racing: 699, Sports: 701, Indie: 492,
@@ -47,26 +55,28 @@ export default function CatalogueDiscover() {
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
   const [featured, setFeatured] = useState<Page | null>(null);
+  const [shelves, setShelves] = useState<{language: string; pages: Partial<Record<string, Page>>}>({language, pages: {}});
   const [slide, setSlide] = useState(0);
   const [hover, setHover] = useState<string | null>(null);
   const scroll = useRef<HTMLElement>(null);
   useEffect(() => {
     let active = true;
     let busy = false;
-    const refresh = async () => {
+    const refresh = async (force = false) => {
       if (!active || busy || document.hidden) return;
       busy = true;
       setLoading(true);
       try {
-        const page = await window.electron.getKrystaSteamLiveCatalogue(mode, query, offset, tag, language);
+        const page = await window.electron.getKrystaSteamLiveCatalogue(mode, query, offset, tag, language, force);
         if (active) { setSnapshot({key, page}); setFailed(false); }
       } catch { if (active) setFailed(true); }
       finally { busy = false; if (active) setLoading(false); }
     };
-    void refresh();
-    const timer = window.setInterval(refresh, 5 * 60_000);
-    document.addEventListener("visibilitychange", refresh);
-    return () => { active = false; window.clearInterval(timer); document.removeEventListener("visibilitychange", refresh); };
+    const onVisible = () => { void refresh(); };
+    void refresh(retry > 0);
+    const timer = window.setInterval(onVisible, 5 * 60_000);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => { active = false; window.clearInterval(timer); document.removeEventListener("visibilitychange", onVisible); };
   }, [key, mode, query, offset, tag, language, retry]);
   useEffect(() => {
     if (!home) return;
@@ -79,6 +89,29 @@ export default function CatalogueDiscover() {
         if (active) { setFeatured(page); setSlide(n => Math.min(n, Math.max(0,page.games.length-1))); }
       } catch { /* Leave the last successful featured list visible. */ }
       finally { busy = false; }
+    };
+    void refresh();
+    const timer = window.setInterval(refresh, 5 * 60_000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => { active = false; window.clearInterval(timer); document.removeEventListener("visibilitychange", refresh); };
+  }, [home, language, retry]);
+  useEffect(() => {
+    if (!home) return;
+    let active = true;
+    let busy = false;
+    const refresh = async () => {
+      if (!active || busy || document.hidden) return;
+      busy = true;
+      try {
+        // Request one shelf at a time; the main process also coalesces requests.
+        for (const [view] of homeShelves) {
+          if (!active || document.hidden) break;
+          try {
+            const page = await window.electron.getKrystaSteamLiveCatalogue(view, "", 0, null, language);
+            if (active) setShelves(current => ({language, pages: {...(current.language === language ? current.pages : {}), [view]: page}}));
+          } catch { /* Preserve the previous shelf and let the next refresh retry. */ }
+        }
+      } finally { busy = false; }
     };
     void refresh();
     const timer = window.setInterval(refresh, 5 * 60_000);
@@ -136,6 +169,17 @@ export default function CatalogueDiscover() {
         <Button theme="outline" disabled={offset+PAGE_SIZE >= page.total || loading} onClick={() => update(mode,tag,query,offset+PAGE_SIZE)}>{pl ? "Następna" : "Next"}</Button>
       </nav>}
     </section>
+    {home && shelves.language === language && homeShelves.map(([id,label,en]) => {
+      const items = shelves.pages[id]?.games.slice(0, 6) ?? [];
+      if (!items.length) return null;
+      return <section key={id} className="catalogue-store-width steam-live__collection">
+        <div className="catalogue-discover__heading"><h2>{pl ? label : en}</h2><Button size="small" theme="outline" onClick={() => update(id,null,"")}>{pl ? "Zobacz wszystkie" : "See all"}</Button></div>
+        <div className="steam-live__collection-grid">{items.map(game => <article key={game.id}>
+          <Link to={buildGameDetailsPath(asGame(game))}><Cover game={game}/><strong>{game.title}</strong><small>{game.release || game.review}</small></Link>
+          <CatalogueWishlistButton game={asGame(game)}/>
+        </article>)}</div>
+      </section>;
+    })}
     {home && <section className="catalogue-store-width catalogue-discover__browse"><h2>{t("browse_games")}</h2>
       <CatalogueCategories artworkForGenre={() => null} onChooseGenre={genre => update("all",genreTags[genre] ?? null,"")} onChooseTag={id => update("all",id,"")}/>
     </section>}
