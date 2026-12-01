@@ -493,8 +493,8 @@ async function flushPendingCloudSaves() {
         await locked(ctx.remoteKey,async () => {
           if (hasTrackedGamesRunning()) return;
           const remote = await listRemoteCloudSnapshots(item.provider,item.identity,ctx.remoteKey);
-          if (remote.some(m=>m.id===item.version)) { await pendingCloudSaves.del(queueKey); if (remote[0]?.id===item.version) { await rememberPrivateSyncHead(ctx.key,item.identity,item.version).catch(error=>console.warn("[Krysta Cloud] Cannot store sync head",error)); confirmSaveSync(ctx.key,item.identity,item.version); } await clearCloudIssue(item.identity+":"+ctx.key,"Zapisy gry"); return; }
-          if ((remote[0]?.id ?? null) !== item.expectedRemote) {
+          if (item.provider !== "google" && remote.some(m=>m.id===item.version)) { await pendingCloudSaves.del(queueKey); if (remote[0]?.id===item.version) { await rememberPrivateSyncHead(ctx.key,item.identity,item.version).catch(error=>console.warn("[Krysta Cloud] Cannot store sync head",error)); confirmSaveSync(ctx.key,item.identity,item.version); } await clearCloudIssue(item.identity+":"+ctx.key,"Zapisy gry"); return; }
+          if ((remote[0]?.id ?? null) !== item.expectedRemote && remote[0]?.id !== item.version) {
             await reportCloudIssue(item.identity+":"+ctx.key,"Zapisy gry","SAVE_CONFLICT",ctx.game.title);
             await pendingCloudSaves.put(queueKey,{...item,nextAttemptAt:Date.now()+15*60_000});
             return;
@@ -741,6 +741,7 @@ async function backupGame(
         const destination = path.join(base,uuid);
         await fs.rename(temp,destination);
         await pendingCloudSaves.put(queueKey,item);
+        confirmedSaveSync.delete(key);
         if (net.isOnline()) {
           try {
             await uploadCloudSnapshot(provider,identity!,remoteKey,uuid,destination,entries.map(e=>e.name), () => !!signal?.aborted || (automatic && (hasTrackedGamesRunning() || isGameBoostBackgroundSyncPaused())),game.title);
@@ -1075,8 +1076,12 @@ async function restoreGame(shop: GameShop, id: string, version: unknown, automat
         }
       }
       if (provider && identity) {
-        await rememberPrivateSyncHead(key,identity,version).catch(error=>console.warn("[Krysta Cloud] Cannot store sync head",error));
-        confirmSaveSync(key,identity,version);
+        const head = await listRemoteCloudSnapshots(provider,identity,remoteKey).then(items=>items[0]).catch(()=>undefined);
+        if(head?.id===version){
+          await rememberPrivateSyncHead(key,identity,version).catch(error=>console.warn("[Krysta Cloud] Cannot store sync head",error));
+          confirmSaveSync(key,identity,version);
+          await clearCloudIssue(identity+":"+key,"Zapisy gry").catch(()=>{});
+        }else confirmedSaveSync.delete(key);
       }
       return true;
     } catch (e) {
@@ -1360,7 +1365,7 @@ async function enqueueExitedGames(keys:string[]) {
   for (const key of keys) {
     confirmedSaveSync.delete(key);
     if (!await selected(c,"backupSaves",key)) continue;
-    await deferredGameBackups.put(key,{provider:c.provider,folder:c.folder,identity,generation:randomUUID(),attempts:0,nextAttemptAt:Date.now()+15000});
+    await deferredGameBackups.put(key,{provider:c.provider,folder:c.folder,identity,generation:randomUUID(),attempts:0,nextAttemptAt:Date.now()+2000});
   }
   metadataDue = 0;
 }
@@ -1601,7 +1606,7 @@ onTrackedGamesRunningChange(() => {
   const changed=[...new Set([...started,...exited])];
   if (changed.length && !shuttingDown) {
     enqueueChain = enqueueChain.then(()=>enqueueExitedGames(changed)).catch(error=>{ console.warn("[Krysta Cloud] Cannot persist game backup job",error); });
-    if (!hasTrackedGamesRunning()) void enqueueChain.then(wakeBackgroundSync);
+    if (!hasTrackedGamesRunning()) void enqueueChain.then(()=>{const timer=setTimeout(wakeBackgroundSync,2100);timer.unref();});
   }
 });
 const automaticCloudTimer = setInterval(wakeBackgroundSync,15000);
