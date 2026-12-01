@@ -42,13 +42,16 @@ async function collect(root: string, candidate: Candidate, signal?: AbortSignal)
       if(entry.isSymbolicLink()) continue;
       const file=path.join(dir,entry.name);
       if(!isInside(canonicalRoot,file)) continue;
+      // Classify only paths within the approved game root. An ancestor named
+      // Temp (or Cache) must not hide valid saves inside this explicit location.
+      const relative=path.relative(canonicalRoot,file);
       if(entry.isDirectory()){
-        if(!candidate.classic && isKrystaSaveCandidate(path.join(file,"slot.sav"),true)) await walk(file,depth+1);
+        if(!candidate.classic && isKrystaSaveCandidate(path.join(relative,"slot.sav"),true)) await walk(file,depth+1);
         continue;
       }
-      if(!entry.isFile() || !isKrystaSaveCandidate(file,true)) continue;
+      if(!entry.isFile() || !isKrystaSaveCandidate(relative,true)) continue;
       if(candidate.classic && !/^GTAVCsf[0-9]+\.b$/i.test(entry.name)) continue;
-      if(candidate.vice && !/^(?:GTAVCsf[0-9]+\.b|SGTA[0-9]+(?:\.[a-z0-9]+)?|[^.]+\.(?:sav|save|savegame|b))$/i.test(entry.name) && !isKrystaSaveCandidate(file,false)) continue;
+      if(candidate.vice && !/^(?:GTAVCsf[0-9]+\.b|SGTA[0-9]+(?:\.[a-z0-9]+)?|[^.]+\.(?:sav|save|savegame|b))$/i.test(entry.name) && !isKrystaSaveCandidate(relative,false)) continue;
       const resolved=await fs.realpath(file);
       if(nativePathKey(resolved)===nativePathKey(file)) result.push(resolved);
     }
