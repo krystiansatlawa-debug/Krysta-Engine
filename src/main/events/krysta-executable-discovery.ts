@@ -99,7 +99,8 @@ async function findNamedInstallFolders(title: string, initialParents: string[], 
       const child = path.join(root, entry.name);
       const score = gameFolderScore(entry.name, title);
       if (score) matches.push({root: child, score});
-      else if (depth < 3 && isInstallContainer(entry.name)) pending.push({root: child, depth: depth + 1});
+      else if (depth < 3 && isInstallContainer(entry.name)) pending.unshift({root: child, depth: depth + 1});
+      else if (depth === 0 && path.parse(root).root === root && !/^program files|^recovery$|^documents and settings$/i.test(entry.name)) pending.push({root: child, depth: depth + 1});
     }
   }
   return matches.sort((a,b) => b.score - a.score).slice(0, 24).map(item => item.root);
@@ -186,6 +187,8 @@ async function detectedRoots(
     addParent(await getDownloadsPath().catch(() => null));
     if (process.env.USERPROFILE) addParent(path.join(process.env.USERPROFILE, "Games"));
     for (const root of out) addParent(path.dirname(root));
+    // Include all drive letters before applying the library-parent cap.
+    for (let i = 2; i < 26; i++) addParent(String.fromCharCode(65 + i) + ":\\");
     // Reuse locations already known from the local game library.
     for (const [, other] of await gamesSublevel.iterator().all()) {
       if (other.isDeleted || !other.executablePath || !path.isAbsolute(other.executablePath)) continue;
@@ -197,8 +200,6 @@ async function detectedRoots(
         parent = next;
       }
     }
-    // Windows drive letters are not limited to C–F.
-    for (let i = 2; i < 26; i++) addParent(String.fromCharCode(65 + i) + ":\\");
     for (const root of await findNamedInstallFolders(game.title, [...parents], Date.now() + 4500)) add(root);
 
   }
@@ -269,7 +270,7 @@ export async function discoverKrystaGameExecutable(
       a.path.length - b.path.length ||
       a.path.localeCompare(b.path)
   );
-  const safe = chooseKrystaAutomaticExecutable(
+  const safe = hasTrackedGamesRunning() ? null : chooseKrystaAutomaticExecutable(
     found.map((v) => ({ ...v, relativePath: v.path }))
   );
   return {
@@ -350,7 +351,7 @@ export function autoLinkKrystaGameExecutable(
 ipcMain.handle(
   "krysta:discover-game-exe",
   (_e, shop: unknown, id: unknown, folder?: unknown) =>
-    discoverKrystaGameExecutable(shop, id, folder)
+    withAutoScanSlot(() => discoverKrystaGameExecutable(shop, id, folder))
 );
 ipcMain.handle(
   "krysta:auto-link-game-exe",
