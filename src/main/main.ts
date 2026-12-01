@@ -12,6 +12,7 @@ import { syncRetroAchievementsEmulatorCredentials } from "@main/services/retro-a
 import { reconcileRecompilationDiscs } from "@main/events/recompilation/recompilation-disc";
 import { type Download, type UserPreferences } from "../types";
 import path from "node:path";
+import { app } from "electron";
 import fs from "node:fs";
 import {
   SystemPath,
@@ -161,9 +162,6 @@ export const loadState = async () => {
 
     if (HydraApi.isLoggedIn()) {
       SSEClient.connect();
-      void groupedSouvenirWorker.trigger();
-      void startSteamSyncOnStartup();
-      void startEpicSyncOnStartup();
     }
   });
 
@@ -250,9 +248,20 @@ export const loadState = async () => {
 
   startMainLoop();
 
-  if (process.platform === "win32") {
-    CommonRedistManager.downloadCommonRedist();
-  }
-
-  SystemPath.checkIfPathsAreAvailable();
+  // Maintenance and account catalogue refresh are not required to paint the
+  // local library. Start them after the critical download/session recovery.
+  // Keep the existing authentication check and do not start after shutdown.
+  const optionalStartupTimer = setTimeout(() => {
+    if (HydraApi.isLoggedIn()) {
+      void groupedSouvenirWorker.trigger();
+      void startSteamSyncOnStartup();
+      void startEpicSyncOnStartup();
+    }
+    if (process.platform === "win32") {
+      CommonRedistManager.downloadCommonRedist();
+    }
+    SystemPath.checkIfPathsAreAvailable();
+  }, 3500);
+  optionalStartupTimer.unref();
+  app.once("before-quit", () => clearTimeout(optionalStartupTimer));
 };
