@@ -206,6 +206,10 @@ export function GallerySlider() {
 
   const videoHosts = useMemo(() => {
     const hosts = videoHostsRef.current;
+    const activeIds = new Set(mediaItems.filter(item => item.type === "video").map(item => item.id));
+    // Keep host identity for current videos only; old game pages must not
+    // retain detached DOM nodes and media references.
+    for (const id of hosts.keys()) if (!activeIds.has(id)) hosts.delete(id);
     mediaItems.forEach((item) => {
       if (item.type === "video" && !hosts.has(item.id)) {
         hosts.set(item.id, new GalleryVideoHost());
