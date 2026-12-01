@@ -371,7 +371,7 @@ async function serviceFixture(
     JSON.stringify({ enabled: true, ...savedSettings })
   );
   const muxerFile = path.join(directory, "muxer.cjs");
-  await fs.writeFile(muxerFile, "var Mediabunny = {};");
+  await fs.writeFile(muxerFile, "module.exports = { canEncodeVideo: async () => true };");
   const hotkeys = new Map();
   const notices = [];
   const calls = [];
@@ -424,7 +424,7 @@ async function serviceFixture(
           mainFrame: {},
           executeJavaScript: async (script) => {
             calls.push(script);
-            if (script.includes("krystaRecordingMuxer = Mediabunny"))
+            if (script.includes("globalThis.krystaRecordingMuxer = api"))
               assert.equal(runInNewContext(script, {}), undefined);
             if (script.includes("krystaStart")) {
               const details = { isMainFrame: true, mediaTypes: [] };
@@ -598,7 +598,7 @@ test("in a NVIDIA-only system F9 loads the muxer and saves an MP4", async (t) =>
   await waitFor(() => f.notices.includes("started"));
   assert.ok(
     f.calls.some((script) =>
-      script.includes("krystaRecordingMuxer = Mediabunny")
+      script.includes("globalThis.krystaRecordingMuxer = api")
     )
   );
   assert.ok(f.calls.some((script) => script.includes('"preferNvidia":true')));
