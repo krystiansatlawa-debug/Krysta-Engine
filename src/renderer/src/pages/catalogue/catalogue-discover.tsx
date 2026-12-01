@@ -13,6 +13,7 @@ const tabs = [
   ["trending", "Nowe i popularne", "New & trending"],
   ["new", "Najnowsze premiery", "New releases"],
   ["top", "Bestsellery", "Top sellers"],
+  ["played", "Najczęściej grane", "Most played"],
   ["upcoming", "Popularne nadchodzące", "Popular upcoming"],
   ["all", "Wszystkie gry", "All games"],
 ] as const;
@@ -48,7 +49,7 @@ export default function CatalogueDiscover() {
   const [featured, setFeatured] = useState<Page | null>(null);
   const [slide, setSlide] = useState(0);
   const [hover, setHover] = useState<string | null>(null);
-  const scroll = useRef<HTMLDivElement>(null);
+  const scroll = useRef<HTMLElement>(null);
   useEffect(() => {
     let active = true;
     let busy = false;
@@ -114,7 +115,7 @@ export default function CatalogueDiscover() {
         <Button theme="outline" size="small" disabled={loading} onClick={() => setRetry(n => n+1)}>{pl ? "Odśwież" : "Refresh"}</Button>
       </div>
       <div className="catalogue-discover__shelf-picker">
-        {tabs.map(([id,label,en]) => <button key={id} type="button" aria-pressed={mode === id} onClick={() => update(id)}>{pl ? label : en}</button>)}
+        {tabs.map(([id,label,en]) => <button key={id} type="button" aria-pressed={mode === id} onClick={() => id === "played" ? update(id,null,"") : update(id)}>{pl ? label : en}</button>)}
       </div>
       {(query || tag) && <div className="steam-live__controls"><span>{query || (pl ? "Kategoria Steam" : "Steam category")}</span><Button theme="outline" size="small" onClick={() => update("all",null,"")}>{pl ? "Wyczyść filtry" : "Clear filters"}</Button></div>}
       {page && <small>{pl ? "Dane Steam: " : "Steam data: "}{new Date(page.checkedAt).toLocaleString(i18n.language)} · {page.total.toLocaleString(i18n.language)} {pl ? "wyników" : "results"}</small>}
@@ -124,10 +125,10 @@ export default function CatalogueDiscover() {
       {games.length > 0 && <div className="catalogue-discover__shelf-body">
         <div className="catalogue-discover__games">{games.map(game => <article key={game.id} className="catalogue-discover__game" data-highlighted={preview?.id === game.id}>
           <Link to={buildGameDetailsPath(asGame(game))} onPointerEnter={() => setHover(game.id)} onFocus={() => setHover(game.id)}>
-            <Cover game={game}/><span><strong>{game.title}</strong><small>{game.release}</small></span>
+            <Cover game={game}/><span><strong>{game.title}</strong><small>{game.players ? game.players + (pl ? " graczy teraz" : " players now") : game.release}</small></span>
           </Link><CatalogueWishlistButton game={asGame(game)}/>
         </article>)}</div>
-        {preview && <aside className="catalogue-discover__preview"><Link to={buildGameDetailsPath(asGame(preview))}><strong>{preview.title}</strong><Cover game={preview}/><small>{preview.release}</small><small>{preview.review}</small></Link></aside>}
+        {preview && <aside className="catalogue-discover__preview"><Link to={buildGameDetailsPath(asGame(preview))}><strong>{preview.title}</strong><Cover game={preview}/><small>{preview.players ? preview.players + (pl ? " graczy teraz" : " players now") : preview.release}</small><small>{preview.review}</small></Link></aside>}
       </div>}
       {page && <nav className="steam-live__controls">
         <Button theme="outline" disabled={offset === 0 || loading} onClick={() => update(mode,tag,query,Math.max(0,offset-PAGE_SIZE))}>{pl ? "Poprzednia" : "Previous"}</Button>
