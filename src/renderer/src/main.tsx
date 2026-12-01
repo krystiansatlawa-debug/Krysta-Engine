@@ -82,6 +82,13 @@ window.addEventListener("hashchange", syncAuxiliaryWindow);
 
 console.log = logger.log;
 
+// Start independent IPC reads together instead of blocking the first render
+// on each request in turn.
+const versionPromise = globalThis.electron.getVersion();
+const stagingPromise = globalThis.electron.isStaging();
+const preferencesPromise = levelDBService.get("userPreferences", null, "json");
+const sessionResetPromise = clearStateFromPreviousSession();
+
 Sentry.init({
   dsn: import.meta.env.RENDERER_VITE_SENTRY_DSN,
   integrations: [
@@ -90,7 +97,7 @@ Sentry.init({
   tracesSampleRate: 0.05,
   replaysSessionSampleRate: 0,
   replaysOnErrorSampleRate: 0,
-  release: "hydra-launcher@" + (await globalThis.electron.getVersion()),
+  release: "hydra-launcher@" + (await versionPromise),
 });
 
 globalThis.addEventListener("unhandledrejection", (event) => {
@@ -101,10 +108,10 @@ globalThis.addEventListener("error", (event) => {
   logger.error("Uncaught error", event.error ?? event.message);
 });
 
-const isStaging = await globalThis.electron.isStaging();
+const isStaging = await stagingPromise;
 addCookieInterceptor(isStaging);
 
-await clearStateFromPreviousSession();
+// Session reset must complete before React mounts.
 
 const syncDocumentLanguage = (language: string) => {
   document.documentElement.lang = language;
@@ -122,11 +129,8 @@ await i18n
     },
   });
 
-const userPreferences = (await levelDBService.get(
-  "userPreferences",
-  null,
-  "json"
-)) as { language?: string } | null;
+const [rawPreferences] = await Promise.all([preferencesPromise, sessionResetPromise]);
+const userPreferences = rawPreferences as { language?: string } | null;
 
 if (userPreferences?.language) {
   await i18n.changeLanguage(userPreferences.language);
