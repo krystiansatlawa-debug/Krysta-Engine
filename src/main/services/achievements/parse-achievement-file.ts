@@ -1,6 +1,7 @@
 import { Cracker } from "@shared";
 import { UnlockedAchievement } from "@types";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { readFltAchievementMarkers } from "./flt-achievement-markers";
 import { achievementsLogger } from "../logger";
 import {
   iniParse,
@@ -17,11 +18,7 @@ import {
   processUserStats,
 } from "./parse-achievement-formats";
 
-const processFltFolder = (filePath: string): UnlockedAchievement[] =>
-  readdirSync(filePath).map((achievement) => ({
-    name: achievement,
-    unlockTime: Date.now(),
-  }));
+const processFltFolder = readFltAchievementMarkers;
 
 export const processSteamCacheAchievement = (input: unknown): UnlockedAchievement[] => {
   const blocks = Array.isArray(input)
