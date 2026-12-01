@@ -233,9 +233,9 @@ export function GameDetailsContextProvider({
           setHasNSFWContentBlocked(true);
         }
 
-        if (result?.assets) {
-          setIsLoading(false);
-        }
+        // The game page is usable once details arrive; optional artwork,
+        // statistics and achievement requests do not gate the initial render.
+        setIsLoading(false);
 
         if ((userDetailsId && shop !== "custom") || isUbisoftRoute) {
           const achievementUpdateCount = achievementUpdateCountRef.current;
@@ -273,6 +273,9 @@ export function GameDetailsContextProvider({
               });
           }
         }
+      })
+      .catch(() => {
+        if (!abortController.signal.aborted) setIsLoading(false);
       });
 
     if (shop !== "custom") {
@@ -299,7 +302,7 @@ export function GameDetailsContextProvider({
       }
     );
 
-    Promise.all([shopDetailsPromise, assetsPromise])
+    return Promise.all([shopDetailsPromise, assetsPromise])
       .then(([_, assets]) => {
         if (assets) {
           if (abortController.signal.aborted) return;
@@ -408,7 +411,10 @@ export function GameDetailsContextProvider({
     };
   }, [game]);
 
+  // Reset only on actual navigation. A library sync or metadata identity update
+  // must not replace the visible page with its full loading skeleton.
   useEffect(() => {
+    abortControllerRef.current?.abort();
     gameRequestId.current += 1;
     setShopDetails(null);
     setGame(null);
@@ -416,16 +422,15 @@ export function GameDetailsContextProvider({
     setIsGameRunning(false);
     setAchievementSnapshot(null);
     setGameOptionsInitialCategory("general");
+  }, [objectId, shop]);
+
+  useEffect(() => {
     if (syncHeaderTitle) dispatch(setHeaderTitle(gameTitle));
+  }, [gameTitle, syncHeaderTitle, dispatch]);
+
+  useEffect(() => {
     refreshGameDetails().catch(() => {});
-  }, [
-    objectId,
-    shop,
-    gameTitle,
-    syncHeaderTitle,
-    dispatch,
-    refreshGameDetails,
-  ]);
+  }, [objectId, shop, refreshGameDetails]);
 
   useEffect(() => {
     const state =
