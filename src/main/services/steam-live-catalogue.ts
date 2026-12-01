@@ -1,5 +1,3 @@
-import { JSDOM } from "jsdom";
-
 export const steamCatalogueModes = ["featured", "trending", "new", "upcoming", "top", "all"] as const;
 export type SteamCatalogueMode = typeof steamCatalogueModes[number];
 export type SteamCatalogueGame = { id: string; title: string; image: string; release: string; review: string };
@@ -28,7 +26,8 @@ export function makeSteamCatalogueURL(mode: SteamCatalogueMode, query: string, o
 }
 
 // Parse only inert markup, never render remote HTML or transfer commerce fields.
-export function parseSteamCatalogueRows(html: string): SteamCatalogueGame[] {
+export async function parseSteamCatalogueRows(html: string): Promise<SteamCatalogueGame[]> {
+  const { JSDOM } = await import("jsdom");
   const dom = new JSDOM(html);
   try {
     const rows = dom.window.document.querySelectorAll("a.search_result_row");
