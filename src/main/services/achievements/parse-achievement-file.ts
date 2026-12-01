@@ -1,6 +1,7 @@
 import { Cracker } from "@shared";
 import { UnlockedAchievement } from "@types";
-import { existsSync } from "node:fs";
+import { existsSync, lstatSync } from "node:fs";
+import path from "node:path";
 import { readFltAchievementMarkers } from "./flt-achievement-markers";
 import { readSmartSteamEmuStats } from "./smart-steam-emu-achievements";
 import { achievementsLogger } from "../logger";
@@ -17,6 +18,7 @@ import {
   processRld,
   processSkidrow,
   processUserStats,
+  processExplicitLocalAchievementState,
 } from "./parse-achievement-formats";
 
 const processFltFolder = readFltAchievementMarkers;
@@ -73,6 +75,18 @@ export const parseAchievementFile = (
   catalogue: readonly { name: string }[] = []
 ): UnlockedAchievement[] => {
   if (!existsSync(filePath)) return [];
+
+  if (type === Cracker.localAchievementState || type === Cracker.rle) {
+    try {
+      const stat = lstatSync(filePath);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 4 * 1024 * 1024 || !catalogue.length) return [];
+      const data = path.extname(filePath).toLowerCase() === ".json" ? jsonParse(filePath) : iniParse(filePath);
+      return processExplicitLocalAchievementState(data, catalogue);
+    } catch (error) {
+      achievementsLogger.error("Local achievement state could not be read", error);
+      return [];
+    }
+  }
 
   if (type === Cracker.smartSteamEmu) {
     try {

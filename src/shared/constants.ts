@@ -54,6 +54,7 @@ export enum Cracker {
   _3dm = "3dm",
   flt = "FLT",
   rle = "RLE",
+  localAchievementState = "LocalAchievementState",
   razor1911 = "RAZOR1911",
   ali213 = "ALI213",
 }

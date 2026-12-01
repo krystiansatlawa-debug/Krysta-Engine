@@ -211,7 +211,7 @@ const hasAchievementFileChanged = (gameKey: string, file: AchievementFile) => {
 
 const sseCatalogueRetryAt = new Map<string, number>();
 async function prepareSmartSteamCatalogue(game: Game, files: AchievementFile[]) {
-  if (!files.some(file => file.type === Cracker.smartSteamEmu)) return;
+  if (!files.some(file => file.type === Cracker.smartSteamEmu || file.type === Cracker.rle || file.type === Cracker.localAchievementState)) return;
   if (AchievementMemoryStore.get(game.shop, game.objectId)?.achievements.length) return;
   const key = levelKeys.game(game.shop, game.objectId);
   if ((sseCatalogueRetryAt.get(key) ?? 0) > Date.now()) return;

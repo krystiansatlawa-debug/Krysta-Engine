@@ -75,6 +75,7 @@ const crackers = [
   Cracker.onlineFix,
   Cracker.userstats,
   Cracker.rld,
+  Cracker.rle,
   Cracker.creamAPI,
   Cracker.skidrow,
   Cracker.smartSteamEmu,

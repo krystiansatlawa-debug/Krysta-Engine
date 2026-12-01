@@ -272,3 +272,38 @@ export const processUserStats = (
 
   return newUnlockedAchievements;
 };
+
+/** Read-only fallback: only explicit unlock flags for exact catalogue IDs count.
+ * A definition, progress counter or timestamp by itself is not evidence. */
+export function processExplicitLocalAchievementState(
+  input: unknown,
+  catalogue: readonly { name: string }[]
+): UnlockedAchievement[] {
+  const known = new Map(catalogue.map(({name}) => [name.toLowerCase(), name]));
+  const result = new Map<string, UnlockedAchievement>();
+  const record = (value: unknown): Record<string, unknown> | null =>
+    value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+  const keys = (value: Record<string, unknown>) => new Map(Object.entries(value).map(([k,v])=>[k.toLowerCase(),v]));
+  const top = record(input);
+  const wrapped = top ? keys(top).get("achievements") : undefined;
+  const state = wrapped && typeof wrapped === "object" ? wrapped : input;
+  const entries = Array.isArray(state) ? state.map(value=>[undefined,value] as const) : Object.entries(record(state) ?? {});
+  for (const [id,value] of entries) {
+    const row = record(value);
+    if (!row) continue;
+    const fields = keys(row);
+    const rawName = id ?? fields.get("id") ?? fields.get("name");
+    if (typeof rawName !== "string") continue;
+    const name = known.get(rawName.toLowerCase());
+    if (!name) continue;
+    const flags = ["earned","unlocked","achieved","haveachieved"].filter(key=>fields.has(key)).map(key=>fields.get(key));
+    if (!flags.length || !flags.every(isExplicitAchievementUnlock)) continue;
+    const raw = ["earned_time","unlocktime","unlock_time","timeunlocked","haveachievedtime","timestamp"].map(key=>fields.get(key)).find(value=>value!==undefined);
+    const numeric = typeof raw === "number" || (typeof raw === "string" && /^\d+$/.test(raw.trim())) ? Number(raw) : 0;
+    const time = numeric >= 1e12 ? numeric : numeric * 1000;
+    const unlockTime = Number.isFinite(time) && time > 0 && time <= Date.now() + 5000 ? time : 0;
+    const prior = result.get(name);
+    if (!prior || (unlockTime > 0 && (!prior.unlockTime || unlockTime < prior.unlockTime))) result.set(name,{name,unlockTime});
+  }
+  return [...result.values()];
+}

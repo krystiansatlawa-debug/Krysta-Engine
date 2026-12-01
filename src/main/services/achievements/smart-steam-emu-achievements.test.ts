@@ -55,3 +55,26 @@ test("finds game-scoped nested stats and does not read other IDs or change the s
     assert.deepEqual(fs.readFileSync(file),bytes);
   } finally { fs.rmSync(root,{recursive:true,force:true}); }
 });
+
+
+import { processExplicitLocalAchievementState } from "./parse-achievement-formats.js";
+test("local achievement fallback requires explicit unlock and matching catalogue", () => {
+  const stamp=1700000000;
+  const catalogue=["ACH_ONE","ACH_TWO","ACH_LOCKED","ACH_COUNTER","ACH_CONFLICT","ACH_NO_TIME"].map(name=>({name}));
+  const state={ achievements:{
+    ACH_ONE:{Achieved:"1",UnlockTime:stamp},
+    ach_two:{earned:true,earned_time:stamp*1000},
+    ACH_LOCKED:{unlocked:false,timestamp:stamp},
+    ACH_COUNTER:{progress:100,timestamp:stamp},
+    ACH_CONFLICT:{earned:true,unlocked:false,timestamp:stamp},
+    ACH_NO_TIME:{unlocked:true},
+    STAT_COUNTER:{achieved:true,timestamp:stamp}
+  }};
+  assert.deepEqual(processExplicitLocalAchievementState(state,catalogue),[
+    {name:"ACH_ONE",unlockTime:stamp*1000},
+    {name:"ACH_TWO",unlockTime:stamp*1000},
+    {name:"ACH_NO_TIME",unlockTime:0}
+  ]);
+  assert.deepEqual(processExplicitLocalAchievementState(state,[]),[]);
+  assert.deepEqual(processExplicitLocalAchievementState([{id:"ACH_ONE",achieved:true,timestamp:stamp}],catalogue),[{name:"ACH_ONE",unlockTime:stamp*1000}]);
+});

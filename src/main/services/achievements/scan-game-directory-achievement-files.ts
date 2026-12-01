@@ -1,4 +1,5 @@
 import path from "node:path";
+import fs from "node:fs/promises";
 
 import type { AchievementFile } from "@types";
 import { Cracker } from "../../../shared/constants.js";
@@ -7,6 +8,8 @@ import {
   ACHIEVEMENTS_FILE_NAME,
   collectEmulatorDirectories,
   isFile,
+  isWithin,
+  realPathOrNull,
   readDirectorySafe,
 } from "./game-directory.js";
 import { findSteamSettingsDirectories } from "./metadata-export/find-steam-settings-directories.js";
@@ -117,16 +120,38 @@ const findSteamSettingsFiles = async (steamSettingsDirectories: string[], allowe
   return achievementFiles;
 };
 
+// Only exact achievement-state filenames in already resolved game directories.
+async function findExplicitLocalStateFiles(bases: string[]): Promise<AchievementFile[]> {
+  const files: AchievementFile[] = [];
+  for (const base of bases) {
+    const root = await realPathOrNull(base);
+    if (!root || path.resolve(root) !== path.resolve(base)) continue;
+    for (const folder of [base,path.join(base,"stats")]) {
+      const actual = await realPathOrNull(folder);
+      if (!actual || !isWithin(root,actual) || path.resolve(actual)!==path.resolve(folder)) continue;
+      for (const entry of (await readDirectorySafe(folder)) ?? []) {
+        if (!entry.isFile() || entry.isSymbolicLink() || !/^achievements\.(?:json|ini)$/i.test(entry.name)) continue;
+        const filePath = path.join(folder,entry.name);
+        const info = await fs.lstat(filePath).catch(()=>null);
+        if (!info?.isFile() || info.isSymbolicLink() || info.size > 4*1024*1024) continue;
+        files.push({type:Cracker.localAchievementState,filePath});
+      }
+    }
+  }
+  return files;
+}
+
 export const findAchievementFilesInLocations = async ({
   bases,
   steamSettingsDirectories,
 }: GameDirectoryLocations, allowedObjectIds?: readonly string[]): Promise<AchievementFile[]> => {
   if (!bases.length && !steamSettingsDirectories.length) return [];
 
-  const [relativeFiles, steamSettingsFiles] = await Promise.all([
+  const [relativeFiles, steamSettingsFiles, localStateFiles] = await Promise.all([
     findRelativeFiles(bases),
     findSteamSettingsFiles(steamSettingsDirectories, allowedObjectIds),
+    findExplicitLocalStateFiles(bases),
   ]);
 
-  return [...relativeFiles, ...steamSettingsFiles];
+  return [...relativeFiles, ...steamSettingsFiles, ...localStateFiles];
 };
