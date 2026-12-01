@@ -103,7 +103,7 @@ function fixture({ nvidia = "disabled", audio = false, hardwareOnly = false, cod
         errorPromise = new Promise(() => {});
         constructor(_track, config, options) {
           assert.equal(config.hardwareAcceleration, "prefer-hardware");
-          assert.equal(options.frameRate, null);
+          assert.equal(options.frameRate, 30);
           this.config = config;
         }
       },
@@ -502,6 +502,7 @@ async function serviceFixture(
     "@resources/krysta-recording.html?asset": "capture.html",
     "../../../node_modules/mediabunny/dist/bundles/mediabunny.min.cjs?asset":
       muxerFile,
+    "./logger": { logger: { info() {} } },
     "./recording-notice": {
       showRecordingNotice: (state) => notices.push(state),
     },

@@ -30,6 +30,7 @@ import { isWindowsWindowSource } from "./windows-game-window-match";
 import capturePage from "@resources/krysta-recording.html?asset";
 import captureMuxer from "../../../node_modules/mediabunny/dist/bundles/mediabunny.min.cjs?asset";
 import { showRecordingNotice } from "./recording-notice";
+import { logger } from "./logger";
 import {
   dispatchControllerShortcut,
   setControllerShortcutBinding,
@@ -94,7 +95,7 @@ const defaults: Settings = {
   microphone: false,
   preSeconds: 0,
   quality: 1080,
-  fps: 30,
+  fps: 60,
   codec: "auto",
   hardwareOnly: false,
   hotkey: "F9",
@@ -693,6 +694,9 @@ async function openCapture(
       })
       .catch(() => callback({}));
   });
+  win.webContents.on("console-message", (_event, details) => {
+    if (details.message.startsWith("[Krysta recording]")) logger.info(details.message);
+  });
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-navigate", (e) => e.preventDefault());
   win.webContents.once("render-process-gone", () => {
@@ -810,7 +814,9 @@ async function startManualRecording(source: "keyboard" | "controller") {
       "started",
       source === "controller"
         ? recordingControllerLabel(a.prefs.controllerCombo)
-        : keyboardHint
+        : keyboardHint,
+      "",
+      a.handle
     );
   } catch (error) {
     lastError = (error instanceof Error ? error.message : String(error)).slice(
@@ -840,7 +846,7 @@ async function finishManualRecording(a: Active) {
     ]);
     await persist(a, result, ["Manual recording"], true);
     lastError = "";
-    void showRecordingNotice("saved");
+    void showRecordingNotice("saved", "", "", a.handle);
   } catch (e) {
     lastError = String(e).slice(0, 500);
     void showRecordingNotice("failed", lastError);

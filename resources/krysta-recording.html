@@ -236,6 +236,7 @@
         const ready = Promise.withResolvers();
         let isRecording = true;
         let hasVideo = false;
+        let videoPackets = 0;
         let hasAudio = !audioTrack;
         const s = {
           recording: () => isRecording,
@@ -269,10 +270,11 @@
             sizeChangeBehavior: "contain",
             onEncodedPacket(packet) {
               hasVideo = true;
+              videoPackets++;
               packetWritten(packet);
             },
           },
-          { frameRate: null }
+          { frameRate: config.fps }
         );
         const sourceErrors = [video.errorPromise];
         output.addVideoTrack(video);
@@ -294,6 +296,7 @@
 
         s.done = finishSignal.promise.then(async () => {
           const duration = Math.max(0, (performance.now() - s.start) / 1000);
+          if (duration >= 2 && !s.discard) console.info(`[Krysta recording] Encoded ${videoPackets} video packets in ${duration.toFixed(2)}s (target ${config.fps} FPS; ${codec})`);
           try {
             if (s.discard || s.error) {
               await output.cancel();
@@ -571,6 +574,22 @@
           globalThis.krystaStop();
           throw Error("Requested video or system audio unavailable");
         }
+        const captureTrack = stream.getVideoTracks()[0];
+        // Request motion rather than detail-optimized desktop capture. The actual
+        // source cadence is still limited by the Windows capture backend.
+        try { captureTrack.contentHint = "motion"; } catch {}
+        if (typeof captureTrack.applyConstraints === "function") {
+          try {
+            await captureTrack.applyConstraints({
+              ...captureTrack.getConstraints(),
+              frameRate: { min: config.fps, ideal: config.fps, max: config.fps },
+            });
+          } catch {
+            // Some window sources reject a mandatory minimum. Keep the stream
+            // and its original ideal/max request rather than losing capture.
+          }
+        }
+        console.info("[Krysta recording] Source settings: " + JSON.stringify(captureTrack.getSettings()));
         stream
           .getVideoTracks()[0]
           .addEventListener("ended", () => globalThis.krystaStop(), {
@@ -594,6 +613,7 @@
         }
         chosenMime = chooseMime();
         nvidiaEncoder = await chooseNvidiaEncoder().catch(() => null);
+        console.info("[Krysta recording] Encoder: " + (nvidiaEncoder ? nvidiaEncoder.codec + " (hardware preferred)" : "MediaRecorder WebM fallback"));
         if (ended || (!chosenMime && !nvidiaEncoder) || (config.hardwareOnly && !nvidiaEncoder)) {
           globalThis.krystaStop();
           throw Error("Video encoder unavailable");
