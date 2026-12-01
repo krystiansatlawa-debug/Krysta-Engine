@@ -3,13 +3,9 @@ import { useTranslation } from "react-i18next";
 import { NavLink, Outlet, useMatch, useNavigate } from "react-router-dom";
 import { ChevronDownIcon } from "@primer/octicons-react";
 import {
-  clearFilters,
-  setFilters,
   setHeaderTitle,
-  setMode,
 } from "@renderer/features";
 import { useAppDispatch } from "@renderer/hooks";
-import type { CatalogueSearchPayload } from "@types";
 import { CatalogueCategoriesMenu } from "./catalogue-categories-menu";
 import { CatalogueStoreSearch } from "./catalogue-store-search";
 import { CatalogueWishlistProvider } from "./catalogue-wishlist";
@@ -25,11 +21,10 @@ export function CatalogueLayout() {
     dispatch(setHeaderTitle(t("catalogue", { ns: "sidebar" })));
   }, [dispatch, t]);
 
-  const browse = (filters: Partial<CatalogueSearchPayload> = {}) => {
-    dispatch(setMode("modern"));
-    dispatch(clearFilters());
-    dispatch(setFilters(filters));
-    navigate("/catalogue/search");
+  const browse = (view = "all", tag?: number) => {
+    const params = new URLSearchParams({ view });
+    if (tag) params.set("tag", String(tag));
+    navigate("/catalogue?" + params.toString());
   };
 
   const closeMenu = (event: MouseEvent<HTMLAnchorElement>) =>
@@ -58,13 +53,19 @@ export function CatalogueLayout() {
                   <button
                     type="button"
                     onClick={() =>
-                      browse({ sortBy: "releaseDate", sortOrder: "desc" })
+                      browse("new")
                     }
                   >
                     {t("catalogue_new")}
                   </button>
-                  <NavLink onClick={closeMenu} to="/catalogue/top">
+                  <NavLink onClick={closeMenu} to="/catalogue?view=top">
                     {t("catalogue_top")}
+                  </NavLink>
+                  <NavLink onClick={closeMenu} to="/catalogue?view=upcoming">
+                    {t("catalogue_upcoming")}
+                  </NavLink>
+                  <NavLink onClick={closeMenu} to="/catalogue/search">
+                    {t("store_search", { ns: "catalogue" })}
                   </NavLink>
                   <NavLink onClick={closeMenu} to="/catalogue/releases">
                     {t("catalogue_calendar")}
@@ -79,7 +80,7 @@ export function CatalogueLayout() {
                   <NavLink onClick={closeMenu} end to="/catalogue">
                     {t("store_featured")}
                   </NavLink>
-                  <NavLink onClick={closeMenu} to="/catalogue/top">
+                  <NavLink onClick={closeMenu} to="/catalogue?view=top">
                     {t("catalogue_top")}
                   </NavLink>
                   <NavLink onClick={closeMenu} to="/catalogue/wishlist">
@@ -88,7 +89,7 @@ export function CatalogueLayout() {
                 </div>
               </details>
               <CatalogueCategoriesMenu
-                onChooseTag={(tag) => browse({ tags: [tag] })}
+                onChooseTag={(tag) => browse("all", tag)}
               />
             </nav>
             <CatalogueStoreSearch />

@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Link, useMatch, useNavigate } from "react-router-dom";
+import { Link, useMatch, useNavigate, useSearchParams } from "react-router-dom";
 import { SearchIcon } from "@primer/octicons-react";
 
-import { clearFilters, setFilters, setMode } from "@renderer/features";
+import { setFilters } from "@renderer/features";
 import { buildGameDetailsPath } from "@renderer/helpers";
 import {
   useAppDispatch,
@@ -18,6 +18,8 @@ export function CatalogueStoreSearch({
   const dispatch = useAppDispatch();
   const navigate = useNavigate();
   const isResults = Boolean(useMatch("/catalogue/search"));
+  const [params] = useSearchParams();
+  const liveTerm = params.get("term") ?? "";
   const { title, mode } = useAppSelector(
     ({ catalogueSearch }) => ({
       title: catalogueSearch.filters.title,
@@ -27,7 +29,7 @@ export function CatalogueStoreSearch({
       previous.title === next.title && previous.mode === next.mode
   );
 
-  const [query, setQuery] = useState(isResults ? title : "");
+  const [query, setQuery] = useState(isResults ? title : liveTerm);
   const [open, setOpen] = useState(false);
   const { suggestions } = useSearchSuggestions(
     query.trim(),
@@ -37,9 +39,9 @@ export function CatalogueStoreSearch({
   );
 
   useEffect(() => {
-    setQuery(isResults ? title : "");
+    setQuery(isResults ? title : liveTerm);
     setOpen(false);
-  }, [isResults, title]);
+  }, [isResults, title, liveTerm]);
 
   return (
     <form
@@ -54,8 +56,8 @@ export function CatalogueStoreSearch({
         event.preventDefault();
         setOpen(false);
         if (!isResults) {
-          dispatch(setMode("modern"));
-          dispatch(clearFilters());
+          navigate("/catalogue?" + new URLSearchParams({view: "all", term: query.trim().slice(0,200)}).toString());
+          return;
         }
         dispatch(setFilters({ title: query.trim() }));
         navigate("/catalogue/search");

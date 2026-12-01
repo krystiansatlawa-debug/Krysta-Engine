@@ -672,6 +672,12 @@ declare global {
       title: string,
       content: string
     ) => Promise<{ title: string; content: string } | null>;
+    getKrystaSteamLiveCatalogue: (mode: string, query: string, offset: number, tag: number | null, language: string) => Promise<{
+      games: { id: string; title: string; image: string; release: string; review: string; players?: string }[];
+      total: number;
+      offset: number;
+      checkedAt: number;
+    }>;
     getKrystaSteamCatalogue: () => Promise<{
       newReleases: { id: string; title: string; image: string }[];
       upcoming: { id: string; title: string; image: string }[];

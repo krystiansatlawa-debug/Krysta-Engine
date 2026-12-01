@@ -38,6 +38,7 @@ import "./krysta-ubisoft";
 import "./krysta-rockstar";
 import "./krysta-ubisoft-account";
 import "./krysta-game-news";
+import "./krysta-steam-live-catalogue";
 import "./krysta-game-update-watch";
 import "./krysta-fps";
 import "./krysta-recordings";
