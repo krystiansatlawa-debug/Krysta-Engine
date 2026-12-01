@@ -21,6 +21,7 @@ import { replaceRestoreTargets } from "@main/services/cloud-save/replace-restore
 import type { LocalGameSnapshotContext, CloudSaveSyncAnchor } from "@types";
 import { assertEmulatorDiscIdentity } from "@main/services/cloud-save/emulator-disc-identity.js";
 import { isKrystaSaveCandidate, mapRelocatedSaveFiles, compareSaveFormats } from "@main/services/cloud-save/krysta-save-discovery";
+import { discoverExtraSaveLocations } from "@main/services/cloud-save/krysta-extra-save-locations";
 import { waitForGameBoostBackgroundSync, isGameBoostBackgroundSyncPaused } from "@main/services/game-boost-background-sync";
 import {
   gamesPlaytime,
@@ -325,7 +326,23 @@ async function discoverLocalFiles(shop: GameShop, id: string, signal?: AbortSign
       paths.set(comparablePath(source.absolutePath),source.absolutePath);
     }
   }
-  onSnapshot?.({...snapshot, sourceFiles:canonicalSources});
+  const nativeCount=paths.size;
+  if(process.platform==="win32" && shop!=="launchbox"){
+    const extras=await discoverExtraSaveLocations({
+      title:context.game.title,
+      executablePath:context.game.executablePath,
+      documentsDir:app.getPath("documents"),
+      localAppDataDir:process.env.LOCALAPPDATA,
+      roamingAppDataDir:app.getPath("appData"),
+      homeDir:app.getPath("home"),
+      excludedRoots:[app.getPath("home"),app.getPath("documents"),app.getPath("appData"),app.getPath("userData"),app.getPath("desktop"),app.getPath("downloads"),process.env.LOCALAPPDATA??"",process.env.ProgramFiles??"",process.env["ProgramFiles(x86)"]??"",process.env.SystemRoot??""],
+    },signal);
+    for(const file of extras)paths.set(comparablePath(file),file);
+  }
+  if(paths.size>5000)throw Error("Too many detected save files");
+  // Preserve native manifests when they describe the complete set. Otherwise
+  // use the verified local-path snapshot rather than silently dropping extras.
+  if(paths.size===nativeCount)onSnapshot?.({...snapshot, sourceFiles:canonicalSources});
   return [...paths.values()].sort();
 }
 // A green status means a confirmed save backup/comparison in this session,
