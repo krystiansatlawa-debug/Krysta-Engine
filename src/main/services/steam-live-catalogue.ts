@@ -33,6 +33,34 @@ export function makeSteamCatalogueURL(mode: SteamCatalogueMode, query: string, o
   return url;
 }
 
+// Steam now serves many store assets from versioned/hash subdirectories.
+const steamArtworkHosts = new Set([
+  "shared.fastly.steamstatic.com", "shared.akamai.steamstatic.com",
+  "cdn.fastly.steamstatic.com", "cdn.akamai.steamstatic.com",
+  "cdn.cloudflare.steamstatic.com", "cdn.steamstatic.com",
+  "store.akamai.steamstatic.com", "store.fastly.steamstatic.com",
+  "steamcdn-a.akamaihd.net", "shared.cloudflare.steamstatic.com",
+]);
+export function steamCatalogueArtwork(id: string, ...candidates: unknown[]): string {
+  for (const candidate of candidates) {
+    if (typeof candidate !== "string" || candidate.length > 2000) continue;
+    try {
+      const url = new URL(candidate.startsWith("//") ? "https:" + candidate : candidate);
+      if (url.protocol !== "https:" || url.username || url.password || url.port ||
+          !steamArtworkHosts.has(url.hostname)) continue;
+      if (!url.pathname.includes("/apps/" + id + "/") ||
+          !/\.(?:jpg|jpeg|png|webp)$/i.test(url.pathname)) continue;
+      return url.href;
+    } catch { /* Invalid external artwork is ignored. */ }
+  }
+  return "https://cdn.akamai.steamstatic.com/steam/apps/" + id + "/header.jpg";
+}
+
+function rowArtwork(row: Element, id: string): string {
+  const img = row.querySelector(".search_capsule img, img");
+  return steamCatalogueArtwork(id, img?.getAttribute("data-src"), img?.getAttribute("src"));
+}
+
 // Parse only inert markup, never render remote HTML or transfer commerce fields.
 export async function parseSteamCatalogueRows(html: string): Promise<SteamCatalogueGame[]> {
   const { JSDOM } = await import("jsdom");
@@ -49,7 +77,7 @@ export async function parseSteamCatalogueRows(html: string): Promise<SteamCatalo
       const review = row.querySelector(".search_review_summary")?.getAttribute("data-tooltip-html")?.split(/<br\s*\/?>/i)[0]?.replace(/<[^>]*>/g, "").trim().slice(0, 100) ?? "";
       games.set(id, {
         id, title,
-        image: "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/" + id + "/header.jpg",
+        image: rowArtwork(row, id),
         release: row.querySelector(".search_released")?.textContent?.trim().slice(0, 100) ?? "",
         review,
       });
@@ -66,7 +94,7 @@ export function parseSteamFeatured(data: unknown): SteamCatalogueGame[] {
     const id = String(raw?.id ?? "");
     if (!/^\d{1,10}$/.test(id) || typeof raw?.name !== "string" ||
         (raw.type !== undefined && raw.type !== 0) || games.has(id)) continue;
-    games.set(id, { id, title: raw.name.slice(0,250), image: "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/" + id + "/header.jpg", release: "", review: "" });
+    games.set(id, { id, title: raw.name.slice(0,250), image: steamCatalogueArtwork(id, raw.large_capsule_image, raw.header_image, raw.small_capsule_image), release: "", review: "" });
   }
   return [...games.values()].slice(0, STEAM_CATALOGUE_PAGE_SIZE);
 }
@@ -84,7 +112,7 @@ export async function parseSteamMostPlayed(html: string): Promise<SteamCatalogue
       const title = link?.textContent?.trim().slice(0, 250);
       const players = cells[cells.length - 2].textContent?.trim().slice(0, 40);
       if (!id || !title || games.has(id)) continue;
-      games.set(id, {id, title, image: "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/" + id + "/header.jpg", release:"", review:"", players});
+      games.set(id, {id, title, image: rowArtwork(row, id), release:"", review:"", players});
     }
     if (!games.size) throw new Error("Steam charts format unavailable");
     return [...games.values()].slice(0,100);
