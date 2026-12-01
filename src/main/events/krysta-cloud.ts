@@ -523,7 +523,7 @@ async function flushPendingCloudSaves() {
           if (hasTrackedGamesRunning()) return;
           const remote = await listRemoteCloudSnapshots(item.provider,item.identity,ctx.remoteKey);
           if (item.provider !== "google" && remote.some(m=>m.id===item.version)) { await pendingCloudSaves.del(queueKey); if (remote[0]?.id===item.version) { await rememberPrivateSyncHead(ctx.key,item.identity,item.version).catch(error=>console.warn("[Krysta Cloud] Cannot store sync head",error)); confirmSaveSync(ctx.key,item.identity,item.version); } await clearCloudIssue(item.identity+":"+ctx.key,"Zapisy gry"); return; }
-          if ((remote[0]?.id ?? null) !== item.expectedRemote && remote[0]?.id !== item.version) {
+          if (item.provider !== "google" && (remote[0]?.id ?? null) !== item.expectedRemote && remote[0]?.id !== item.version) {
             await reportCloudIssue(item.identity+":"+ctx.key,"Zapisy gry","SAVE_CONFLICT",ctx.game.title);
             await pendingCloudSaves.put(queueKey,{...item,nextAttemptAt:Date.now()+15*60_000});
             return;
@@ -549,6 +549,23 @@ async function flushPendingCloudSaves() {
             if (!st.isFile() || st.isSymbolicLink() || st.size!==f.size) return;
             if (f.sha256 !== undefined && (typeof f.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(f.sha256) || await fileHash(file) !== f.sha256)) throw Error("KRYSTA_INTEGRITY: Uszkodzona kopia lokalna");
             names.push(f.name);
+          }
+          // Google conflicts prefer current local files, never a stale offline snapshot.
+          if(item.provider==="google"){
+            const live=await discover(item.shop,item.id);
+            const livePaths=new Map(live.map(file=>[comparablePath(file),file]));
+            let currentCopy=livePaths.size===m.files.length;
+            for(const entry of m.files){
+              const file=typeof entry.original==="string"?livePaths.get(comparablePath(entry.original)):undefined;
+              if(!file||typeof entry.sha256!=="string"||await fileHash(file)!==entry.sha256){currentCopy=false;break;}
+            }
+            if(hasTrackedGamesRunning())return;
+            if(!currentCopy){
+              // Keep the staged backup on disk; the next job captures current saves.
+              await pendingCloudSaves.del(queueKey);
+              await enqueueExitedGames([ctx.key]);
+              return;
+            }
           }
           const latest = await config();
           if (hasTrackedGamesRunning() || latest.provider!==item.provider || (item.automatic && (!latest.autoBackup || !await selected(latest,"backupSaves",ctx.key)))) return;
@@ -653,7 +670,7 @@ async function backupGame(
           await clearCloudIssue(identity!+":"+key,"Zapisy gry");
           return false;
         }
-        if (decision !== "local-ahead" || baseId !== head.id)
+        if (provider !== "google" && (decision !== "local-ahead" || baseId !== head.id))
           throw Error("SAVE_CONFLICT: Lokalne i zdalne zapisy wymagają uzgodnienia. Poprzednie kopie zachowano.");
         // The verified common head authorizes a new local-only version even
         // when its cached absolute paths originated on another PC.
@@ -669,7 +686,7 @@ async function backupGame(
       }
       // A remote version unknown to this PC must not become superseded
       // by an automatic upload from an older local installation.
-      if (remote.length && remote[0]?.id !== comparison.version && await privateSyncHeads.get(privateSyncHeadKey(key,identity!)) !== remote[0]?.id)
+      if (provider !== "google" && remote.length && remote[0]?.id !== comparison.version && await privateSyncHeads.get(privateSyncHeadKey(key,identity!)) !== remote[0]?.id)
         throw Error("SAVE_CONFLICT: Wykryto kopię z innego komputera. Wybierz wersję w menu Chmura.");
 
     }
@@ -681,7 +698,7 @@ async function backupGame(
       throw Error(
         "SAVE_CONFLICT: Local and cloud saves differ or cannot be verified. Open Cloud saves to choose a version."
       );
-    if (!automatic && !beforeUpdate) {
+    if (!automatic && !beforeUpdate && provider !== "google") {
       const answer = await dialog.showMessageBox({
         type: "question",
         buttons: ["Cancel", "Create backup"],
@@ -698,8 +715,9 @@ async function backupGame(
     }
     if (provider && identity && net.isOnline()) {
       const head = (await listRemoteCloudSnapshots(provider,identity,remoteKey))[0];
-      if (automatic && head && comparison.version !== head.id && await privateSyncHeads.get(privateSyncHeadKey(key,identity)) !== head.id)
+      if (provider !== "google" && automatic && head && comparison.version !== head.id && await privateSyncHeads.get(privateSyncHeadKey(key,identity)) !== head.id)
         throw Error("SAVE_CONFLICT: Remote snapshot changed before backup");
+      if(provider==="google" && head && head.files.length>files.length)throw Error("KRYSTA_INTEGRITY: Wykryto mniej lokalnych plików; zachowano kopię w chmurze.");
       comparison = {...comparison,version:head?.id};
     }
     if (isTrackedGameKeyRunning(key)) throw Error("Game started before backup");
@@ -1919,6 +1937,18 @@ export async function syncKrystaCloudBeforeLaunch(
       if(Date.now()>=deadline)throw Error("KRYSTA_CLOUD_BUSY");
       await new Promise<void>(resolve=>setTimeout(resolve,100));
     }
+    // Google Drive: local saves are authoritative; do not restore over them.
+    if(provider==="google"){
+      if(net.isOnline()){
+        try{
+          await backupGame(shop,id,c.autoBackup===true,c);
+        }catch(error){
+          if(!String(error).includes("KRYSTA_NO_SAVE_FILES"))
+            await reportCloudIssue(identity+":"+key,"Zapisy gry",error,game.title).catch(()=>{});
+        }
+      }
+      return true;
+    }
     let uploadBeforeLaunch=false;
     const latest = await locked(remoteKey, async () => {
       const histories = await relatedSaveContexts(shop, id);
@@ -2056,7 +2086,12 @@ export async function syncKrystaCloudBeforeLaunch(
     )
       return false;
     return await restoreGame(shop, id, latest.remote.id);
-  } catch {
+  } catch (error) {
+    if(c.provider==="google"){
+      const identity=await directCloudIdentity("google").catch(()=>undefined);
+      if(identity)await reportCloudIssue(identity+":"+gameKey,"Zapisy gry",error,"Krysta Cloud").catch(()=>{});
+      return true;
+    }
     const answer = await dialog.showMessageBox({
       type: "warning",
       buttons: ["Cancel / Anuluj", "Play offline / Graj bez synchronizacji"],
