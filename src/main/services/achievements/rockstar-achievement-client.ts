@@ -19,6 +19,15 @@ export const rockstarAchievementTitles = {
 
 export type RockstarAchievementTitle = keyof typeof rockstarAchievementTitles;
 
+export class RockstarAchievementHttpError extends Error {
+  constructor(public readonly status: number) {
+    super(status === 401 || status === 403
+      ? `Rockstar login expired or access denied (HTTP ${status})`
+      : `Rockstar achievements unavailable (HTTP ${status})`);
+    this.name = "RockstarAchievementHttpError";
+  }
+}
+
 export async function fetchRockstarAwardedAchievements(
   title: RockstarAchievementTitle,
   rockstarId: string,
@@ -47,15 +56,16 @@ export async function fetchRockstarAwardedAchievements(
     signal: AbortSignal.timeout(15000),
   });
 
-  if (response.status === 401 || response.status === 403)
-    throw Error("Rockstar login expired or access denied");
   if (!response.ok)
-    throw Error(`Rockstar achievements unavailable (HTTP ${response.status})`);
+    throw new RockstarAchievementHttpError(response.status);
   const declaredType = response.headers.get("content-type") ?? "";
   if (!declaredType.includes("json"))
     throw Error("Rockstar response is not JSON");
   const raw = await response.text();
   if (raw.length > 1024 * 1024)
     throw Error("Rockstar achievement response too large");
-  return parseRockstarAwardedAchievements(JSON.parse(raw));
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); }
+  catch { throw Error("Invalid Rockstar achievements JSON"); }
+  return parseRockstarAwardedAchievements(parsed);
 }
