@@ -15,7 +15,7 @@ import type {
   SelectedArtwork,
   ShopAssets,
 } from "@types";
-import { chunk } from "lodash-es";
+import { chunk, isEqual } from "lodash-es";
 import { HydraApi, type HydraApiOptions } from "../hydra-api";
 import { saveSteamGridDbArtwork } from "../game-artwork-cloud";
 import {
@@ -388,6 +388,10 @@ const buildMergedGame = (
   return { ...mergedGame, collectionPositions };
 };
 
+// LevelDB stores JSON, so Date objects and their serialized values are equivalent.
+const samePersistedRecord = (left: unknown, right: unknown) =>
+  isEqual(left, right) || JSON.stringify(left) === JSON.stringify(right);
+
 const mergeRemoteGamesChunk = async (
   remoteGames: ProfileGame[],
   canReconcileCustomArtwork: boolean,
@@ -452,13 +456,15 @@ const mergeRemoteGamesChunk = async (
           };
         else if (remoteGame.hasActiveEpicImport === false)
           merged.epicImportScope = undefined;
-        batch.put(gameKey, merged, { sublevel: gamesSublevel });
+        if (!samePersistedRecord(localGame, merged))
+          batch.put(gameKey, merged, { sublevel: gamesSublevel });
         const assets = buildRemoteGameShopAssets(
           remoteGame,
           localGame,
           localShopAssets[index]
         );
-        batch.put(gameKey, assets, { sublevel: gamesShopAssetsSublevel });
+        if (!samePersistedRecord(localShopAssets[index], assets))
+          batch.put(gameKey, assets, { sublevel: gamesShopAssetsSublevel });
         if (remoteGame.catalogueGame) {
           const catalogueKey = levelKeys.game(
             remoteGame.catalogueGame.shop,
