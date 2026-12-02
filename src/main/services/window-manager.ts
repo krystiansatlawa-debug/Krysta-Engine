@@ -1802,6 +1802,22 @@ export class WindowManager {
         {
           type: "separator",
         },
+        {
+          label: language.startsWith("pl") ? "Odśwież interfejs Krysty" : "Reload Krysta interface",
+          type: "normal",
+          click: () => {
+            const main = this.mainWindow;
+            if (main && !main.isDestroyed() && !main.webContents.isDestroyed()) {
+              logger.info("[Krysta UI] Manual renderer reload from system tray");
+              main.webContents.reload();
+            } else {
+              void this.createMainWindow();
+            }
+          },
+        },
+        {
+          type: "separator",
+        },
         ...recentlyPlayedGames,
         {
           type: "separator",
