@@ -325,9 +325,11 @@ export const syncAndGetUnlockedAchievements = async (
   shop: GameShop
 ): Promise<UserAchievement[]> => {
   if (shop === "custom" && /^(?:ubi-owned-[a-f0-9]{32}|ubisoft-\d+)$/.test(objectId))
-    return getUnlockedAchievements(objectId, shop, false);
+    return getUnlockedAchievements(objectId, shop, true);
   const native = await nativeAccountRecord(shop, objectId);
-  if (native?.ubisoftAchievementObjectId || native?.rockstarAchievementTitle)
+  if (native?.ubisoftAchievementObjectId)
+    return getUnlockedAchievements(objectId, shop, true);
+  if (native?.rockstarAchievementTitle)
     return getUnlockedAchievements(objectId, shop, false);
   return UnlockedAchievementsCache.load(
     shop,
@@ -344,6 +346,8 @@ const getUnlockedAchievementsEvent = async (
   shop: GameShop,
   force = false
 ): Promise<UserAchievement[]> => {
+  if (force === true && shop === "custom" && /^(?:ubi-owned-[a-f0-9]{32}|ubisoft-\d+)$/.test(objectId))
+    return getUnlockedAchievements(objectId, shop, false);
   if (force === true && shop === "epic") {
     UnlockedAchievementsCache.invalidate(shop, objectId);
     return getUnlockedAchievements(objectId, shop, false);
