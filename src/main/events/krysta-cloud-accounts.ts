@@ -1143,3 +1143,74 @@ export async function downloadGoogleArtworkFile(identity:string,game:GoogleGameF
     if(size!==Number(item.size)||sha.digest("hex")!==hash)throw Error("KRYSTA_INTEGRITY: Artwork checksum mismatch");
   }finally{await reader.cancel().catch(()=>{});await out.close();}
 }
+
+/** Read existing achievement backup objects only. Never creates folders or changes Drive files. */
+export async function readGoogleAchievementBackups(identity: string, gameKey: string, signal: AbortSignal) {
+  const g = (await read()).google;
+  if (!g || await directCloudIdentity("google") !== identity || !/^steam:\d+$/.test(gameKey))
+    throw Error("Cloud account or game changed");
+  const remoteKey = createHash("sha256").update(gameKey).digest("hex");
+  const token = await getGoogleAccessToken(g);
+  const headers = {Authorization: "Bearer " + token.access_token};
+  const guard = async () => {
+    signal.throwIfAborted();
+    if (await directCloudIdentity("google") !== identity) throw Error("Cloud account changed");
+  };
+  const maxBytes = 2 * 1024 * 1024;
+  const readJson = async (url: string): Promise<unknown> => {
+    await guard();
+    const response = await fetch(url, {headers, redirect:"error", signal:AbortSignal.any([signal, AbortSignal.timeout(10000)])});
+    if (!response.ok || !response.body) {
+      await response.body?.cancel().catch(()=>{});
+      throw Error("Google achievement restore failed (HTTP " + response.status + ")");
+    }
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    try {
+      for (;;) {
+        const {done,value} = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > maxBytes) throw Error("Achievement backup exceeds restore limit");
+        chunks.push(value);
+      }
+    } finally { await reader.cancel().catch(()=>{}); }
+    await guard();
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  };
+  type DriveFile = {id:string; appProperties?:{krystaMetadataHash?:string}};
+  const list = async (q:string, limit=100): Promise<DriveFile[]> => {
+    const result = await readJson("https://www.googleapis.com/drive/v3/files?" + new URLSearchParams({
+      q, fields:"files(id,appProperties),nextPageToken", pageSize:String(limit), orderBy:"modifiedTime desc",
+    })) as {files?:DriveFile[];nextPageToken?:string};
+    if (!Array.isArray(result.files) || result.files.some(f=>!f || !/^[a-zA-Z0-9_-]{1,200}$/.test(f.id)))
+      throw Error("Invalid Google Drive file list");
+    return result.files;
+  };
+  const folder = "trashed = false and mimeType = '" + driveFolderType + "' and ";
+  const roots = await list(folder + "'root' in parents and name = 'Zapisy Krysta'");
+  if (!roots.length) return [];
+  if (roots.length !== 1) throw Error("Ambiguous Google backup folder");
+  const games = await list(folder + "'" + roots[0].id + "' in parents and appProperties has { key='krystaGameKey' and value='" + remoteKey + "' }");
+  if (!games.length) return [];
+  if (games.length !== 1) throw Error("Ambiguous Google game folder");
+  const categories = await list(folder + "'" + games[0].id + "' in parents and name = 'Osiągnięcia'");
+  if (!categories.length) return [];
+  if (categories.length !== 1) throw Error("Ambiguous achievement folder");
+  const objects = await list("trashed = false and '" + categories[0].id + "' in parents and appProperties has { key='krystaKind' and value='achievement-backup-v1' }", 20);
+  const {parseCloudAchievementBackup,mergeRestoredUnlocks} = await import("@main/services/achievements/cloud-achievement-restore-data");
+  let unlocked: ReturnType<typeof parseCloudAchievementBackup> = [];
+  for (const object of objects) {
+    const data = await readJson("https://www.googleapis.com/drive/v3/files/" + object.id + "?alt=media");
+    const hash = object.appProperties?.krystaMetadataHash;
+    if (hash) {
+      const raw = (data as {games?:{unlocked?:unknown}[]})?.games?.[0]?.unlocked;
+      if (!/^[a-f0-9]{64}$/.test(hash) || !Array.isArray(raw) || createHash("sha256").update(JSON.stringify(raw)).digest("hex") !== hash)
+        throw Error("Achievement backup checksum mismatch");
+    }
+    unlocked = mergeRestoredUnlocks(unlocked, parseCloudAchievementBackup(data, gameKey));
+  }
+  await guard();
+  return unlocked;
+}

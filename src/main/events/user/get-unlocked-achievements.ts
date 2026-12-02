@@ -181,6 +181,13 @@ export const getUnlockedAchievements = async (
     });
   }
 
+  // A private Drive backup augments the display, not the live source state.
+  const restored = shop === "steam" && !observeAccount
+    ? await import("@main/services/achievements/cloud-achievement-restore").then(m=>m.readRestoredAchievements(objectId,valid)).catch(()=>[])
+    : [];
+  assertCurrent();
+  const displayUnlocks = mergeUnlockedAchievementLists(unlockedAchievements, restored);
+
   let catalogueAchievements =
     achievementsData.length > 0
       ? achievementsData
@@ -241,8 +248,9 @@ export const getUnlockedAchievements = async (
       return presentCombinedAchievements(
         combined,
         (sourceShop, sourceObjectId) =>
-          AchievementMemoryStore.get(sourceShop, sourceObjectId)
-            ?.unlockedAchievements ?? [],
+          sourceShop === shop && sourceObjectId === objectId
+            ? displayUnlocks
+            : AchievementMemoryStore.get(sourceShop, sourceObjectId)?.unlockedAchievements ?? [],
         createCombinedDefinitionLookup((sourceShop, sourceObjectId) =>
           sourceShop === shop && sourceObjectId === objectId
             ? achievementsData
@@ -270,7 +278,7 @@ export const getUnlockedAchievements = async (
       if (steamDefinitions.length > 0) catalogueAchievements = steamDefinitions;
     }
   }
-  const unlockedByName = indexByUpperCaseName(unlockedAchievements);
+  const unlockedByName = indexByUpperCaseName(displayUnlocks);
   const remoteByName = indexByUpperCaseName(remote.achievements);
 
   return catalogueAchievements
