@@ -22,3 +22,18 @@ test("native icons require native identity and ignore deleted members", () => {
     game, {shop:"custom",objectId:"ubisoft-273"}
   ]}), {ubisoft:true,rockstar:true});
 });
+
+test("verified Ubisoft installation retains its badge with a Steam catalogue identity", () => {
+  const local = { shop: "steam", objectId: "123", ubisoftInstallPath: "C:/Ubisoft/Game", ubisoftLauncherId: "456" };
+  assert.equal(getLibraryPresentationBadgeSource(local), "ubisoft");
+  assert.equal(getLibraryNativeBadgeSources({ ...local, ubisoftLauncherId: undefined }).ubisoft, false);
+  assert.equal(getLibraryNativeBadgeSources({ ...local, hasActiveSteamImport: true }).ubisoft, false);
+});
+test("grouped games retain verified Ubisoft membership alongside official Steam imports", () => {
+  const steam = { shop: "steam", objectId: "123", hasActiveSteamImport: true };
+  const ubisoft = { shop: "custom", objectId: "ubisoft-456" };
+  const grouped = { ...steam, members: [steam, ubisoft] };
+  assert.equal(getLibraryPresentationBadgeSource(grouped), "steam");
+  assert.equal(getLibraryNativeBadgeSources(grouped).ubisoft, true);
+  assert.equal(getLibraryNativeBadgeSources({ ...steam, members: [steam, { ...ubisoft, isDeleted: true }] }).ubisoft, false);
+});
