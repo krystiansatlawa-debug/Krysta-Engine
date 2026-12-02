@@ -43,6 +43,11 @@
     transition: none;
   }
 
+  &--sidebar.steam-library-badge--secondary {
+    left: -3px;
+    right: auto;
+  }
+
   &--multiple {
     width: 34px;
     gap: 2px;
