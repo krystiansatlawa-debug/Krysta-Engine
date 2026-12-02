@@ -11,7 +11,7 @@ import { readFileSync, writeFileSync, rmSync, renameSync } from "node:fs";
 import { join, win32 } from "node:path";
 import { getGameAssets } from "./catalogue/get-game-assets";
 import { updateGameRecord } from "@main/services/game-record-updater";
-import { scanUbisoft, findUbisoftExecutable } from "./krysta-ubisoft";
+import { scanUbisoft, findUbisoftExecutableAsync, matchUbisoftInstallation, normalizeUbisoftTitle } from "./krysta-ubisoft";
 import { randomUUID, createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { retryAccountRead } from "@main/services/account-session-retry";
@@ -56,11 +56,7 @@ function serialized<T>(fn: () => Promise<T>): Promise<T> {
   accountQueue = task.catch(() => {});
   return task;
 }
-const cleanTitle = (s: string) =>
-  s
-    .normalize("NFKD")
-    .toLowerCase()
-    .replace(/[^a-z0-9]/g, "");
+const cleanTitle = normalizeUbisoftTitle;
 
 const sessionPath = () => join(app.getPath("userData"), "ubisoft-session.enc");
 let restored = false;
@@ -75,6 +71,7 @@ function restore() {
       if (saved.account?.ticket && saved.account?.userId) {
         account = saved.account;
         lastSync = saved.lastSync ?? null;
+        if (Array.isArray(saved.games)) games = parseOwnedGames(saved.games.map((g: OwnedGame) => ({ id: g?.id, name: g?.title, spaceId: g?.spaceId })));
       }
     }
   } catch {
@@ -87,7 +84,7 @@ function persist() {
     const tmp = sessionPath() + ".tmp";
     writeFileSync(
       tmp,
-      safeStorage.encryptString(JSON.stringify({ account, lastSync })),
+      safeStorage.encryptString(JSON.stringify({ account, lastSync, games })),
       { mode: 0o600 }
     );
     renameSync(tmp, sessionPath());
@@ -188,6 +185,20 @@ async function graphRequest(operationName: string, query: string) {
   refreshRetryAfter = 0;
   return result.data;
 }
+function parseOwnedGames(nodes: unknown[]): OwnedGame[] {
+  const unique = new Map<string, OwnedGame>();
+  for (const raw of nodes) {
+    if (!raw || typeof raw !== "object") continue;
+    const g = raw as { id?: unknown; name?: unknown; spaceId?: unknown };
+    if (typeof g.id !== "string" || !g.id.trim() || typeof g.name !== "string" || !g.name.trim()) continue;
+    if (!unique.has(g.id)) unique.set(g.id, {
+      id: g.id,
+      title: g.name,
+      spaceId: typeof g.spaceId === "string" && uuid.test(g.spaceId) ? g.spaceId : undefined,
+    });
+  }
+  return [...unique.values()];
+}
 async function loadOwnedGames() {
   const current = account;
   const data = await graphRequest(
@@ -197,35 +208,19 @@ async function loadOwnedGames() {
   const nodes = data?.viewer?.ownedGames?.nodes;
   if (!Array.isArray(nodes) || account !== current)
     throw new Error("Invalid Ubisoft library response");
-  games = nodes
-    .filter(
-      (g: { id?: unknown; name?: unknown }) =>
-        typeof g?.id === "string" && typeof g?.name === "string"
-    )
-    .map((g: { id: string; name: string; spaceId?: unknown }) => ({
-      id: g.id,
-      title: g.name,
-      spaceId:
-        typeof g.spaceId === "string" && uuid.test(g.spaceId)
-          ? g.spaceId
-          : undefined,
-    }));
+  games = parseOwnedGames(nodes);
   return games;
 }
 async function syncInternal() {
   restore();
   const current = account;
   if (!current) throw Error("Not connected");
-  await loadOwnedGames();
-  const existing = await gamesSublevel.iterator().all();
+  const [, local, existing] = await Promise.all([
+    loadOwnedGames(), scanUbisoft(), gamesSublevel.iterator().all(),
+  ]);
   const records = new Map(existing);
-  const local = await scanUbisoft();
-  const norm = (s: string) =>
-    s
-      .normalize("NFKD")
-      .toLowerCase()
-      .replace(/[^a-z0-9]/g, "");
-  for (const item of games) {
+  const norm = normalizeUbisoftTitle;
+  const importItem = async (item: OwnedGame) => {
     if (account !== current) throw new Error("Account changed");
     const shop = "custom" as const;
     const objectId =
@@ -237,12 +232,9 @@ async function syncInternal() {
     const key = levelKeys.game(shop, objectId);
     const old = records.get(key);
     const oldAssets = await gamesShopAssetsSublevel.get(key);
-    const matches = local.games.filter(
-      (g) => norm(g.title) === norm(item.title)
-    );
-    const installed = matches.length === 1 ? matches[0] : null;
-    const exe = installed
-      ? findUbisoftExecutable(installed.path, item.title)
+    const installed = matchUbisoftInstallation(item.title, local.games);
+    const exe = installed && !old?.executablePath
+      ? await findUbisoftExecutableAsync(installed.path, item.title)
       : null;
     let catalogueGame = old?.catalogueGame;
     let cover = oldAssets?.coverImageUrl ?? "",
@@ -352,7 +344,13 @@ async function syncInternal() {
         await updateGameRecord(candidates[0][0], { ubisoftAchievementObjectId: objectId });
       }
     }
+  };
+  // Bounded artwork and database work: avoid hundreds of concurrent requests.
+  for (let offset = 0; offset < games.length; offset += 3) {
+    if (account !== current) throw Error("Account changed");
+    await Promise.all(games.slice(offset, offset + 3).map(importItem));
   }
+  if (account !== current) throw Error("Account changed");
   lastSync = new Date().toISOString();
   persist();
   return state();
