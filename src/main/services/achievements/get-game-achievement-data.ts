@@ -35,7 +35,8 @@ export const getGameAchievementData = async (
     .get<string, string>(levelKeys.language, {
       valueEncoding: "utf8",
     })
-    .then((language) => language || "en");
+    .catch(() => undefined)
+    .then((language) => /^pl(?:[-_]|$)/i.test(language ?? "") ? "pl" : language || "en");
 
   if (!valid()) return [];
 
@@ -69,7 +70,7 @@ export const getGameAchievementData = async (
       const achievements =
         response.data.length > 0 || shop === "epic"
           ? response.data
-          : (cachedAchievements?.achievements ?? []);
+          : (cachedAchievements?.language === language ? cachedAchievements.achievements ?? [] : []);
 
       AchievementMemoryStore.set(shop, objectId, {
         unlockedAchievements:
@@ -92,6 +93,6 @@ export const getGameAchievementData = async (
 
       logger.error("Failed to get game achievements for", objectId, err);
 
-      return cachedAchievements?.achievements ?? [];
+      return cachedAchievements?.language === language ? cachedAchievements.achievements ?? [] : [];
     });
 };
