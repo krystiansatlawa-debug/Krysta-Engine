@@ -503,12 +503,12 @@
   overflow: auto;
   z-index: 3;
   color: #d8e3e8;
-  background: linear-gradient(180deg, #17252afc 72%, #293b43ee);
+  background: linear-gradient(180deg, #19232efb 70%, #192b3aee);
   backdrop-filter: blur(11px);
   box-shadow: 0 10px 20px #03090dbb;
 
   &__body {
-    width: min(calc(100% - 40px), var(--catalogue-width));
+    width: min(calc(100% - 48px), 1760px);
     margin-inline: auto;
     padding: 14px 0 22px;
   }
@@ -528,8 +528,8 @@
 
   h2 {
     margin: 0;
-    color: #acbbbf;
-    font-size: 11px;
+    color: #8d99a5;
+    font-size: 13px;
     font-weight: 700;
     text-transform: uppercase;
   }
@@ -631,8 +631,8 @@
     button {
       padding: 2px 7px;
       border-radius: 3px;
-      color: #abeddf;
-      background: #28514d;
+      color: #d7ecff;
+      background: #274c6a;
       font-size: 11px;
     }
 
@@ -646,38 +646,64 @@
     align-items: center;
     gap: 4px;
     padding: 3px 0;
-    color: var(--catalogue-accent);
-    font-size: 12px;
+    color: #45a5e8;
+    font-size: 14px;
     font-weight: 650;
   }
 
-  &__columns,
-  &__expanded {
+  &__columns {
     display: grid;
     grid-template-columns: repeat(7, minmax(0, 1fr));
-    gap: 12px;
+    align-items: start;
+    gap: clamp(12px, 1.4vw, 26px);
 
     button {
       display: block;
-      padding: 3px 0;
-      font-size: 12px;
-      line-height: 1.35;
-      overflow-wrap: anywhere;
+      width: 100%;
+      padding: 5px 0;
+      font-size: 14px;
+      line-height: 1.45;
+      overflow-wrap: break-word;
+      color: #dce5ed;
+
+      &:disabled {
+        opacity: .48;
+        cursor: default;
+        text-decoration: none;
+      }
+
+      &:not(:disabled):hover {
+        color: #66c0f4;
+      }
     }
   }
 
-  &__expanded {
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+  &__metadata {
+    display: flex;
+    align-items: center;
+    gap: 12px;
     margin-top: 10px;
-    border-top: 1px solid #ffffff20;
-    padding-top: 10px;
+    color: #aab9c5;
+    font-size: 12px;
+  }
+
+  @include globals.page-max-width(1050px) {
+    &__columns {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
   }
 
   @include globals.page-max-width(840px) {
     &__tiles,
-    &__columns,
-    &__expanded {
+    &__columns {
       grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+  }
+
+  @include globals.page-max-width(520px) {
+    &__tiles,
+    &__columns {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
     }
   }
 }
