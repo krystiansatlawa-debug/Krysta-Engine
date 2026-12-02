@@ -1104,6 +1104,13 @@ export class DownloadManager {
     gameId: string,
     shouldSeed?: boolean
   ): Promise<boolean> {
+    // Persist only after the completion path has been reached. Keep the
+    // last completed option even if its download entry is later removed.
+    if (download.optionMetadata) {
+      const receipt = { ...download.optionMetadata, at: Date.now() };
+      await db.put("krysta:last-completed-download:" + gameId, receipt, { valueEncoding: "json" })
+        .catch(error => logger.warn("Cannot save download option history", error));
+    }
     const shouldExtract = download.automaticallyExtract;
     const isSelectiveTorrent =
       download.downloader === Downloader.Torrent &&
