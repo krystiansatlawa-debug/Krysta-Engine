@@ -210,7 +210,7 @@ export class WindowManager {
     // HMR for renderer base on electron-vite cli.
     // Load the remote URL for development or the local html file for production.
     if (is.dev && process.env["ELECTRON_RENDERER_URL"]) {
-      window.loadURL(`${process.env["ELECTRON_RENDERER_URL"]}#/${hash}`);
+      await window.loadURL(`${process.env["ELECTRON_RENDERER_URL"]}#/${hash}`);
     } else if (import.meta.env.MAIN_VITE_LAUNCHER_SUBDOMAIN) {
       // Try to load from remote URL in production
       try {
@@ -223,12 +223,12 @@ export class WindowManager {
           "Failed to load from MAIN_VITE_LAUNCHER_SUBDOMAIN, falling back to local file:",
           error
         );
-        window.loadFile(path.join(__dirname, "../renderer/index.html"), {
+        await window.loadFile(path.join(__dirname, "../renderer/index.html"), {
           hash,
         });
       }
     } else {
-      window.loadFile(path.join(__dirname, "../renderer/index.html"), {
+      await window.loadFile(path.join(__dirname, "../renderer/index.html"), {
         hash,
       });
     }
@@ -362,7 +362,10 @@ export class WindowManager {
       db.get<string, UserPreferences | null>(levelKeys.userPreferences, {
         valueEncoding: "json",
       }).catch(() => null),
-      this.loadScreenConfig(),
+      this.loadScreenConfig().catch(error => {
+        logger.warn("[Krysta Startup] Using default window bounds", error);
+        return { isMaximized: false, height: this.DEFAULT_WINDOW_HEIGHT, width: this.DEFAULT_WINDOW_WIDTH };
+      }),
     ]);
     // A second-instance request may have created the window while reading.
     if (this.mainWindow) return;
@@ -380,14 +383,16 @@ export class WindowManager {
     // Recover only the main launcher renderer, without restarting downloads,
     // native games, save synchronization or the Electron main process.
     const contents = mainWindow.webContents;
+    let firstPaint = false;
     let recoveryPending = false;
     let recoveryAttempts: number[] = [];
     let lastReloadAt = 0;
     let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
     const recoverRenderer = () => {
       if (mainWindow.isDestroyed() || contents.isDestroyed() || this.mainWindowInstance !== mainWindow) return;
-      if (!recoveryPending || !mainWindow.isVisible() || mainWindow.isMinimized() ||
-          !mainWindow.isFocused() || hasTrackedGamesRunning()) return;
+      if (!recoveryPending || hasTrackedGamesRunning()) return;
+      // A failed first load cannot receive focus while the window is hidden.
+      if (firstPaint && (!mainWindow.isVisible() || mainWindow.isMinimized() || !mainWindow.isFocused())) return;
       const now = Date.now();
       recoveryAttempts = recoveryAttempts.filter(at => now - at < 300_000);
       if (recoveryAttempts.length >= 2 || now - lastReloadAt < 5000) return;
@@ -558,6 +563,7 @@ export class WindowManager {
 
     const rendererStartedAt = performance.now();
     mainWindow.once("ready-to-show", () => {
+      firstPaint = true;
       logger.info("[Krysta Startup] Window ready", { ms: Math.round(performance.now() - rendererStartedAt) });
       if (!app.isPackaged || isStaging)
         WindowManager.mainWindow?.webContents.openDevTools();
@@ -571,7 +577,10 @@ export class WindowManager {
     });
 
     // Attach ready listener before beginning navigation.
-    void this.loadMainWindowURL(initialHash);
+    void this.loadMainWindowURL(initialHash).catch(error => {
+      logger.error("[Krysta Startup] Main window navigation failed", error);
+      scheduleRecovery();
+    });
 
     mainWindow.on("close", async () => {
       this.mainWindowInstance = null;
