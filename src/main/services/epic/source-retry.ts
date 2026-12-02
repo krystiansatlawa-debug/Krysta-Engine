@@ -65,8 +65,12 @@ export async function fetchEpicWithRetry(
       await refresh();
       continue;
     }
-    if (response.status === 401)
-      throw new EpicIntegrationError("session-expired");
+    if (response.status === 401) {
+      await response.body?.cancel().catch(() => {});
+      // The refresh succeeded; one endpoint refusing the new access token
+      // cannot prove that the linked account's refresh token is revoked.
+      throw new EpicIntegrationError("source-permission");
+    }
     if (response.status === 403)
       throw new EpicIntegrationError("source-permission");
     if (response.status === 429 && ++rate < EPIC_RATE_LIMIT_ATTEMPTS) {

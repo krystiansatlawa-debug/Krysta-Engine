@@ -13,6 +13,8 @@ import { getGameAssets } from "./catalogue/get-game-assets";
 import { updateGameRecord } from "@main/services/game-record-updater";
 import { scanUbisoft, findUbisoftExecutable } from "./krysta-ubisoft";
 import { randomUUID, createHash } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import { retryAccountRead } from "@main/services/account-session-retry";
 import type { AccountObserver } from "@main/services/achievements/account-achievement-baseline";
 
 const appId = "f68a4bb5-608a-4ff2-8123-be8ef797e0a6";
@@ -27,6 +29,8 @@ type Account = {
 let account: Account | null = null;
 let accountGeneration = 0;
 let pending = false;
+let requiresReconnect = false;
+let refreshRetryAfter = 0;
 let lastSync: string | null = null;
 type OwnedGame = { id: string; title: string; spaceId?: string };
 type UbisoftAchievement = {
@@ -93,6 +97,7 @@ function persist() {
 }
 const state = () => ({
   connected: !!account,
+  requiresReconnect,
   username: account?.nameOnPlatform ?? null,
   lastSync,
   games,
@@ -101,7 +106,7 @@ async function graphRequest(operationName: string, query: string) {
   restore();
   if (!account) throw new Error("Not connected");
   const current = account;
-  const request = () =>
+  const requestOnce = () =>
     net.fetch(
       "https://public-ubiservices.ubi.com/v1/profiles/me/uplay/graphql",
       {
@@ -118,6 +123,7 @@ async function graphRequest(operationName: string, query: string) {
         body: JSON.stringify({ operationName, variables: {}, query }),
       }
     );
+  const request = () => retryAccountRead(requestOnce, () => delay(1000), () => account === current);
   let response = await request();
   let result = await response.json().catch(() => null);
   if (
@@ -128,6 +134,9 @@ async function graphRequest(operationName: string, query: string) {
         e.extensions?.code === "INVALID_TICKET"
     )
   ) {
+    if (Date.now() < refreshRetryAfter) throw Error(requiresReconnect ? "Ubisoft sign-in required" : "Ubisoft session refresh temporarily unavailable");
+    // Do not repeatedly rotate an uncertain remember-me token after transport failures.
+    refreshRetryAfter = Date.now() + 30_000;
     const refreshed = await net.fetch(
       "https://public-ubiservices.ubi.com/v3/profiles/sessions",
       {
@@ -147,17 +156,11 @@ async function graphRequest(operationName: string, query: string) {
       }
     );
     if (!refreshed.ok) {
-      if (
-        account === current &&
-        (refreshed.status === 401 || refreshed.status === 403)
-      ) {
-        rmSync(sessionPath(), { force: true });
-        account = null;
-        lastSync = null;
-        games = [];
-        achievementCache.clear();
-      }
-      throw new Error("Ubisoft session could not refresh");
+      if (account === current && refreshed.status === 401)
+        requiresReconnect = true;
+      // Preserve encrypted credentials, library and achievement history. Only
+      // explicit disconnect removes them; a 403 or upstream error is not logout.
+      throw new Error(requiresReconnect ? "Ubisoft sign-in required" : "Ubisoft session refresh temporarily unavailable");
     }
     const next = await refreshed.json();
     if (
@@ -171,6 +174,8 @@ async function graphRequest(operationName: string, query: string) {
     current.sessionId = next.sessionId;
     if (typeof next.rememberMeTicket === "string")
       current.rememberMeTicket = next.rememberMeTicket;
+    requiresReconnect = false;
+    refreshRetryAfter = 0;
     persist();
     response = await request();
     result = await response.json().catch(() => null);
@@ -179,6 +184,8 @@ async function graphRequest(operationName: string, query: string) {
     throw new Error(
       "Ubisoft service did not return authorized data; reconnect or try again later."
     );
+  requiresReconnect = false;
+  refreshRetryAfter = 0;
   return result.data;
 }
 async function loadOwnedGames() {
@@ -496,6 +503,8 @@ ipcMain.handle("krysta:ubi-account-disconnect", () => {
   rmSync(sessionPath(), { force: true });
   accountGeneration++;
   account = null;
+  requiresReconnect = false;
+  refreshRetryAfter = 0;
   games = [];
   lastSync = null;
   achievementCache.clear();
@@ -566,18 +575,26 @@ ipcMain.handle("krysta:ubi-account-connect", async () => {
         .catch(reject);
     });
     return await serialized(async () => {
+      const previous = { account, games, lastSync, requiresReconnect, refreshRetryAfter, achievements: new Map(achievementCache) };
       accountGeneration++;
       account = data;
       games = [];
+      lastSync = null;
+      requiresReconnect = false;
+      refreshRetryAfter = 0;
       achievementCache.clear();
       try {
         return await syncInternal();
       } catch {
-        account = null;
-        games = [];
-        lastSync = null;
-        rmSync(sessionPath(), { force: true });
+        account = previous.account;
+        games = previous.games;
+        lastSync = previous.lastSync;
+        requiresReconnect = previous.requiresReconnect;
+        refreshRetryAfter = previous.refreshRetryAfter;
         achievementCache.clear();
+        for (const [key, value] of previous.achievements) achievementCache.set(key, value);
+        if (account) persist();
+        else rmSync(sessionPath(), { force: true });
         throw new Error("Could not verify Ubisoft account");
       }
     });

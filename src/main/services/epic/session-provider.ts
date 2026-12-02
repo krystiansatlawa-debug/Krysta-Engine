@@ -232,10 +232,11 @@ export class EpicSessionProvider {
       !this.current(context, connection)
     )
       throw new EpicIntegrationError("session-expired");
-    if (
-      force ||
-      Date.parse(stored.bundle.user.expires_at as string) <= Date.now()
-    ) {
+    // Renew before an access token expires mid-sync. A forced refresh is
+    // serialized with all other consumers and rotation persists centrally.
+    const expiry = Date.parse(stored.bundle.user.expires_at as string);
+    const needsRefresh = expiry <= Date.now() + 120_000;
+    if (force || needsRefresh) {
       const key = JSON.stringify([
         context.environment,
         context.userId,
@@ -269,7 +270,7 @@ export class EpicSessionProvider {
               }
             )
           : this.use(context, connection, controller.signal, (runner) =>
-              runner.refresh(force)
+              runner.refresh(force || needsRefresh)
             );
         refresh = {
           controller,

@@ -60,8 +60,8 @@ export function SettingsUbisoft() {
     } catch {
       setNotice(
         pl
-          ? "Operacja nie powiodła się. Spróbuj ponownie po zalogowaniu."
-          : "Operation failed. Try signing in again."
+          ? "Operacja nie powiodła się. Spróbuj ponownie; zaloguj się tylko jeśli status tego wymaga."
+          : "Operation failed. Retry; sign in only if the status requires it."
       );
       try {
         setState(await window.electron.getUbisoftAccount());
@@ -91,7 +91,9 @@ export function SettingsUbisoft() {
       }
       loading={loading}
       status={
-        state?.connected
+        state?.requiresReconnect
+          ? (pl ? "Wymagane ponowne połączenie" : "Reconnect required")
+          : state?.connected
           ? pl
             ? "Połączono"
             : "Connected"
@@ -99,10 +101,13 @@ export function SettingsUbisoft() {
             ? "Niepołączono"
             : "Not connected"
       }
-      statusTone={state?.connected ? "success" : "neutral"}
+      statusTone={state?.requiresReconnect ? "warning" : state?.connected ? "success" : "neutral"}
       actions={
         state?.connected ? (
           <>
+            {state.requiresReconnect && <Button disabled={busy} onClick={() => void run("connect")}>
+              <LinkExternalIcon size={14} /> {pl ? "Połącz ponownie" : "Reconnect"}
+            </Button>}
             <Button
               theme="outline"
               disabled={busy}
@@ -153,8 +158,8 @@ export function SettingsUbisoft() {
       </small>
       <small>
         {pl
-          ? "Jeśli włączysz nagrywanie osiągnięć w ustawieniach zrzutów ekranu, Krysta podczas aktywnej rozgrywki sprawdza osiągnięcia Ubisoft co około 10 sekund. Pierwszy odczyt nie zapisuje klipów."
-          : "When achievement recording is enabled in screenshot settings, Krysta checks Ubisoft achievements roughly every 10 seconds during active gameplay. The first read does not save clips."}
+          ? "Jeśli włączysz nagrywanie osiągnięć w ustawieniach zrzutów ekranu, Krysta podczas aktywnej rozgrywki sprawdza osiągnięcia Ubisoft co około 15 sekund. Pierwszy odczyt nie zapisuje klipów."
+          : "When achievement recording is enabled in screenshot settings, Krysta checks Ubisoft achievements roughly every 15 seconds during active gameplay. The first read does not save clips."}
       </small>
       {busy && <p role="status">{pl ? "Trwa operacja..." : "Working..."}</p>}
       {notice && <p role="status">{notice}</p>}

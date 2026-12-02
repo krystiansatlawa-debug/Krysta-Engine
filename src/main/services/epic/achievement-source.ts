@@ -199,6 +199,8 @@ export class EpicAchievementSource {
                       token = await renew(token);
                       continue;
                     }
+                    if (error instanceof EpicIntegrationError && error.code === "session-expired" && graphqlRefreshed)
+                      throw new EpicIntegrationError("source-permission");
                     throw error;
                   }
                 }
