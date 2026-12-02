@@ -51,7 +51,8 @@ async function readResponse(response: Response): Promise<unknown> {
 export class EpicAchievementSource {
   constructor(
     private readonly session: Pick<EpicSessionProvider, "token">,
-    private readonly fetchImpl = fetch
+    private readonly fetchImpl = fetch,
+    private readonly diagnostic: (stage: string, reason: string, count: number) => void = () => {}
   ) {}
   async collect(
     context: EpicSyncContext,
@@ -127,8 +128,9 @@ export class EpicAchievementSource {
             members.push(target.objectId);
             supported.set(target.achievementSandboxId, members);
           }
-        } catch {
+        } catch (error) {
           epicAbort(parent);
+          this.diagnostic("target-resolution", error instanceof EpicIntegrationError ? error.code : "request-failed", ids.length);
         }
         // Collect each resolved batch before spending the budget on later descriptors.
         const work = [...supported.entries()];
@@ -206,6 +208,7 @@ export class EpicAchievementSource {
                 }
               } catch (error) {
                 epicAbort(parent);
+                this.diagnostic("player-achievements", error instanceof EpicIntegrationError ? error.code : "request-failed", ids.length);
                 // Do not mark failed sandboxes as completed: another resolved batch
                 // may retry the same sandbox within the existing time budget.
                 if (
