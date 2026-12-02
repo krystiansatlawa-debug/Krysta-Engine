@@ -86,7 +86,7 @@ export function RepacksModal({
     new Set()
   );
 
-  const { game, presentation, repacks, updateGame } =
+  const { game, downloadGame, presentation, repacks, updateGame, achievements, shopDetails } =
     useContext(gameDetailsContext);
   const { steam: steamGame, epic: epicGame } = getOfficialStoreMembers(
     presentation?.members ?? (game ? [game] : [])
@@ -113,7 +113,8 @@ export function RepacksModal({
     if (epicInstallGame && !activeEpicInstallGame) setEpicInstallGame(null);
   }, [epicInstallGame, activeEpicInstallGame]);
 
-  const { t } = useTranslation("game_details");
+  const { t, i18n } = useTranslation("game_details");
+  const pl = i18n.language.startsWith("pl");
 
   const { formatDate } = useDate();
   const navigate = useNavigate();
@@ -232,11 +233,46 @@ export function RepacksModal({
     );
   };
 
-  const checkIfLastDownloadedOption = (repack: GameRepack) => {
-    if (!game?.download) return false;
-    if (!Array.isArray(repack.uris)) return false;
-    return repack.uris.some((uri) => uri.includes(game.download!.uri));
-  };
+  type DownloadReceipt = { id: string; title: string; source: string; at: number };
+  const downloadRecord = downloadGame ?? game;
+  const historyKey = downloadRecord ? "krysta:last-completed-download:" + downloadRecord.shop + ":" + downloadRecord.objectId : null;
+  const [history, setHistory] = useState<{ key: string; receipt: DownloadReceipt } | null>(null);
+  useEffect(() => {
+    if (!visible || !historyKey) return;
+    let active = true;
+    void levelDBService.get(historyKey, null).then(value => {
+      if (!active) return;
+      const row = value as Partial<DownloadReceipt> | null;
+      if (row && typeof row.id === "string" && typeof row.title === "string" &&
+          typeof row.source === "string" && typeof row.at === "number" && Number.isFinite(row.at)) {
+        setHistory({ key: historyKey, receipt: row as DownloadReceipt });
+      } else setHistory(null);
+    }).catch(() => { if (active) setHistory(null); });
+    return () => { active = false; };
+  }, [visible, historyKey, downloadRecord?.download?.status]);
+  const download = downloadRecord?.download;
+  const completed = !!download && !download.epic &&
+    (download.status === "complete" || download.status === "seeding");
+  // Legacy downloads have no option metadata. Match only a unique exact URI,
+  // never a substring or a guessed publisher/version.
+  const legacyMatches = completed && download && !download.optionMetadata
+    ? repacks.filter(row => Array.isArray(row.uris) && row.uris.includes(download.uri))
+    : [];
+  const legacy = legacyMatches.length === 1 ? legacyMatches[0] : null;
+  const persisted = history?.key === historyKey ? history?.receipt : undefined;
+  const lastCompleted = completed && download?.optionMetadata &&
+    (!persisted || download.timestamp > persisted.at)
+    ? { ...download.optionMetadata, at: download.timestamp }
+    : persisted ?? (legacy && download ? { id: legacy.id, title: legacy.title,
+      source: legacy.downloadSourceName, at: download.timestamp } : null);
+  const checkIfLastDownloadedOption = (row: GameRepack) =>
+    !!lastCompleted && row.id === lastCompleted.id &&
+    row.title === lastCompleted.title && row.downloadSourceName === lastCompleted.source;
+  const gameHasAchievements = (achievements?.length ?? 0) > 0 ||
+    !!shopDetails?.categories?.some(category => category.id === 22);
+  const achievementLabel = gameHasAchievements
+    ? (pl ? "Gra ma osiągnięcia · wersja niezweryfikowana" : "Game has achievements · package unverified")
+    : (pl ? "Osiągnięcia: niezweryfikowane" : "Achievements: unverified");
 
   const isNewRepack = (repack: GameRepack): boolean => {
     if (isLoadingTimestamp) return false;
@@ -387,6 +423,11 @@ export function RepacksModal({
         </div>
 
         <div className="repacks-modal__repacks">
+          {lastCompleted && <div className="repacks-modal__last-download">
+            <strong>{pl ? "Ostatnio pobrana wersja" : "Last completed download"}</strong>
+            <span>{lastCompleted.title}</span>
+            <small>{lastCompleted.source}</small>
+          </div>}
           {showUbisoftOption && ubisoftGame && (
             <Button
               theme="dark"
@@ -520,6 +561,9 @@ export function RepacksModal({
                       {repack.fileSize} - {repack.downloadSourceName} -{" "}
                       {repack.uploadDate ? formatDate(repack.uploadDate) : ""}
                     </p>
+                    <span className="repacks-modal__achievement-status" title={pl ? "Sama nazwa pakietu nie potwierdza odblokowywania osiągnięć." : "A package name alone cannot verify achievement unlocks."}>
+                      {achievementLabel}
+                    </span>
                   </Button>
                 );
               })}
