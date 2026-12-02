@@ -1665,11 +1665,8 @@ ipcMain.handle("krysta:cloud-indicator", async (_e,shop:GameShop,id:string,prior
   for await (const item of pendingCloudSaves.values()) {
     if (item.shop===shop && item.id===id && item.provider===provider && item.identity===identity) { pendingUpload=true; break; }
   }
-  if(prioritize===true && !pendingUpload && context && net.isOnline() && !paused()) {
-    // Do not repeatedly scan a verified game while its page stays open.
-    const verified=confirmedSaveSync.get(key);
-    if(verified?.identity!==identity) await prioritizePageSaveCheck(c,key,identity);
-  }
+  if(prioritize===true && !pendingUpload && context && net.isOnline() && !paused())
+    await prioritizePageSaveCheck(c,key,identity);
   const job = await deferredGameBackups.get(key).catch(()=>undefined);
   const queued = !!job && c.autoBackup === true && job.identity === identity && job.provider === provider;
   if (!net.isOnline()) return {provider,state:"unavailable" as const};
