@@ -98,7 +98,14 @@ function fixture() {
   };
   const timers = new Map<object, { callback: () => void; delay: number }>();
   const events: string[] = [];
+  const startupJobs: Array<(signal: AbortSignal) => Promise<void>> = [];
   const modules: Record<string, unknown> = {
+    "../startup-integration-queue": {
+      enqueueStartupIntegration: (platform: string, job: (signal: AbortSignal) => Promise<void>) => {
+        assert.equal(platform, "epic");
+        startupJobs.push(job);
+      },
+    },
     "../logger": { logger: { error: () => {} } },
     "./download": { getEpicDownloadService: () => assert.fail("no download") },
     "./egs-auto-import": {
@@ -312,6 +319,7 @@ function fixture() {
     events,
     fire,
     executionWait,
+    startupJobs,
   };
 }
 test("individual sync rehydrates owner aliases after restart and preserves Hydra", async () => {
@@ -592,4 +600,17 @@ test("a legacy UUID journal is discarded before creating a Hashid execution", as
     f.state.game.epicPlayTimeInMilliseconds,
     game.epicPlayTimeInMilliseconds
   );
+});
+
+
+test("Epic startup delegates to the shared queue without immediately starting network sync", async () => {
+  const f = fixture();
+  await f.runtime.startup();
+  assert.equal(f.startupJobs.length, 1);
+  assert.equal(f.state.starts, 0);
+  const controller = new AbortController();
+  controller.abort();
+  await f.startupJobs[0](controller.signal);
+  assert.equal(f.state.starts, 0);
+  assert.equal(f.state.ownerReads, 0);
 });
