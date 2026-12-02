@@ -384,17 +384,17 @@ export class WindowManager {
     let recoveryAttempts: number[] = [];
     let lastReloadAt = 0;
     let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
-    const recoverRenderer = (manual = false) => {
+    const recoverRenderer = () => {
       if (mainWindow.isDestroyed() || contents.isDestroyed() || this.mainWindowInstance !== mainWindow) return;
-      if (!manual && (!recoveryPending || !mainWindow.isVisible() || mainWindow.isMinimized() ||
-          !mainWindow.isFocused() || hasTrackedGamesRunning())) return;
+      if (!recoveryPending || !mainWindow.isVisible() || mainWindow.isMinimized() ||
+          !mainWindow.isFocused() || hasTrackedGamesRunning()) return;
       const now = Date.now();
       recoveryAttempts = recoveryAttempts.filter(at => now - at < 300_000);
-      if (!manual && (recoveryAttempts.length >= 2 || now - lastReloadAt < 5000)) return;
+      if (recoveryAttempts.length >= 2 || now - lastReloadAt < 5000) return;
       recoveryPending = false;
       lastReloadAt = now;
       recoveryAttempts.push(now);
-      logger.warn("[Krysta UI] Reloading main renderer", { manual });
+      logger.warn("[Krysta UI] Reloading main renderer after failure");
       contents.reload();
     };
     const scheduleRecovery = () => {
@@ -421,12 +421,6 @@ export class WindowManager {
     const unsubscribeRecovery = onTrackedGamesRunningChange(() => {
       if (recoveryPending && !hasTrackedGamesRunning()) scheduleRecovery();
     });
-    contents.on("before-input-event", (event, input) => {
-      if (input.type === "keyDown" && !input.isAutoRepeat && input.control && input.shift && input.key.toLowerCase() === "r") {
-        event.preventDefault();
-        recoverRenderer(true);
-      }
-    });
     mainWindow.once("closed", () => { clearTimeout(recoveryTimer); unsubscribeRecovery(); });
 
     // Sleep only the main launcher window, never capture or FPS windows.
@@ -447,91 +441,12 @@ export class WindowManager {
       sleptDuringGame = true;
       mainWindow.minimize();
     };
-    // Limit visual work only in the launcher renderer, not capture windows.
-    let idleMotion = false;
-    let idleTimer: ReturnType<typeof setTimeout> | undefined;
-    const clearIdle = () => { clearTimeout(idleTimer); idleMotion = false; };
-    let reducedMotionCss: string | undefined;
-    let motionUpdate = Promise.resolve();
-    let motionPending = false;
-    const updateLauncherMotion = () => {
-      if (motionPending) return;
-      motionPending = true;
-      motionUpdate = motionUpdate.then(async () => {
-        motionPending = false;
-        if (mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return;
-        const contents = mainWindow.webContents;
-        contents.setBackgroundThrottling(true);
-        const reduce = idleMotion || mainWindow.isMinimized() || !mainWindow.isVisible() || (isGameBoostBackgroundSyncPaused() && !mainWindow.isFocused());
-        if (reduce && !reducedMotionCss) {
-          reducedMotionCss = await contents.insertCSS(
-            "*, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }"
-          );
-        } else if (!reduce && reducedMotionCss) {
-          await contents.removeInsertedCSS(reducedMotionCss);
-          reducedMotionCss = undefined;
-        }
-      }).catch((error) => {
-        logger.warn("[Game Boost] Could not update launcher motion", error);
-      });
-    };
-    const unsubscribeSleep = onGameBoostBackgroundSyncChange(() => {
-      sleepLauncher();
-      updateLauncherMotion();
-    });
-    mainWindow.webContents.on("did-finish-load", () => {
-      reducedMotionCss = undefined;
-      updateLauncherMotion();
-    });
-    const wake = () => { clearIdle(); updateLauncherMotion(); };
-    mainWindow.on("blur", () => {
-      sleepLauncher();
-      clearIdle();
-      idleTimer = setTimeout(() => {
-        if (mainWindow.isDestroyed() || mainWindow.isFocused()) return;
-        idleMotion = true;
-        updateLauncherMotion();
-      }, 120_000);
-      idleTimer.unref();
-      updateLauncherMotion();
-    });
-    mainWindow.on("focus", wake);
-    mainWindow.on("minimize", updateLauncherMotion);
-    mainWindow.on("restore", wake);
-    mainWindow.on("hide", updateLauncherMotion);
-    mainWindow.on("show", wake);
-    mainWindow.once("closed", clearIdle);
+    // Chromium already throttles hidden/minimized windows. Do not inject global
+    // animation overrides or attach a debugger to force garbage collection:
+    // those operations can race with rendering when the launcher is restored.
+    const unsubscribeSleep = onGameBoostBackgroundSyncChange(sleepLauncher);
+    mainWindow.on("blur", sleepLauncher);
     mainWindow.once("closed", unsubscribeSleep);
-    // Minimized renderers retain their decoded artwork and JavaScript heaps.
-    // Reclaim unreachable objects only in the inactive launcher, not capture windows.
-    let trimPending = false;
-    let lastTrimAt = 0;
-    const trimInactiveRenderer = async () => {
-      if (trimPending || Date.now()-lastTrimAt<120_000 || mainWindow.isDestroyed() ||
-          mainWindow.webContents.isDestroyed() || mainWindow.isFocused() ||
-          (mainWindow.isVisible() && !mainWindow.isMinimized())) return;
-      const contents = mainWindow.webContents;
-      const pid = contents.getOSProcessId();
-      const metric = app.getAppMetrics().find(item=>item.pid===pid);
-      if (!metric || metric.memory.workingSetSize < 512*1024 || contents.debugger.isAttached()) return;
-      trimPending = true;
-      lastTrimAt = Date.now();
-      let attached = false;
-      try {
-        contents.debugger.attach("1.3");
-        attached = true;
-        await contents.debugger.sendCommand("HeapProfiler.collectGarbage");
-        logger.info("[Krysta Memory] Inactive launcher garbage collection", {pid, beforeKiB:metric.memory.workingSetSize});
-      } catch(error) {
-        logger.warn("[Krysta Memory] Could not collect inactive renderer",error);
-      } finally {
-        if(attached && !contents.isDestroyed() && contents.debugger.isAttached()) contents.debugger.detach();
-        trimPending=false;
-      }
-    };
-    const trimTimer = setInterval(()=>void trimInactiveRenderer(),60_000);
-    trimTimer.unref();
-    mainWindow.once("closed",()=>clearInterval(trimTimer));
     sleepLauncher();
 
     this.deferredMainMaximize = false;
@@ -1797,22 +1712,6 @@ export class WindowManager {
           type: "normal",
           click: () => {
             this.openMainWindow();
-          },
-        },
-        {
-          type: "separator",
-        },
-        {
-          label: language.startsWith("pl") ? "Odśwież interfejs Krysty" : "Reload Krysta interface",
-          type: "normal",
-          click: () => {
-            const main = this.mainWindow;
-            if (main && !main.isDestroyed() && !main.webContents.isDestroyed()) {
-              logger.info("[Krysta UI] Manual renderer reload from system tray");
-              main.webContents.reload();
-            } else {
-              void this.createMainWindow();
-            }
           },
         },
         {
