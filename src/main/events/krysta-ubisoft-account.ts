@@ -379,22 +379,23 @@ async function getUbisoftAchievementsInternal(
   const game = await gamesSublevel.get(levelKeys.game("custom", objectId));
   if (!game || game.isDeleted) throw Error("Game not found");
   if (!games.length) await loadOwnedGames();
+  if (account !== current) throw Error("Account changed");
   const ownedId = (id: string) =>
     "ubi-owned-" +
     createHash("sha256")
       .update(current.userId + ":" + id)
       .digest("hex")
       .slice(0, 32);
-  const matches = games.filter((g) =>
-    objectId.startsWith("ubi-owned-")
-      ? ownedId(g.id) === objectId
-      : g.id === objectId.slice("ubisoft-".length) ||
-        cleanTitle(game.title) === cleanTitle(g.title)
-  );
+  const exact = games.filter((g) => objectId.startsWith("ubi-owned-")
+    ? ownedId(g.id) === objectId
+    : g.id === objectId.slice("ubisoft-".length));
+  const matches = exact.length || objectId.startsWith("ubi-owned-")
+    ? exact
+    : games.filter(g => cleanTitle(game.title) === cleanTitle(g.title));
   const spaceIds = [
     ...new Set(matches.map((g) => g.spaceId).filter((v): v is string => !!v)),
   ];
-  if (spaceIds.length !== 1)
+  if (matches.length !== 1 || spaceIds.length !== 1)
     throw Error("No unique Ubisoft game ID; synchronize the library first.");
   const spaceId = spaceIds[0],
     cacheKey = current.userId + ":" + spaceId,
@@ -576,6 +577,7 @@ ipcMain.handle("krysta:ubi-account-connect", async () => {
         account = null;
         games = [];
         lastSync = null;
+        rmSync(sessionPath(), { force: true });
         achievementCache.clear();
         recordingBaseline = null;
         throw new Error("Could not verify Ubisoft account");

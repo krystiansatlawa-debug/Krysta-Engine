@@ -498,6 +498,38 @@ export class EpicSyncRuntime {
       },
     };
   }
+  /** Read the selected game's actual Epic unlocks without a full-library sync or a playtime dependency. */
+  async readGameAchievements(objectId: string) {
+    if (!isEpicObjectId(objectId)) throw new EpicIntegrationError("invalid-response");
+    const context = await this.capture();
+    const signal = AbortSignal.timeout(EPIC_SYNC_TIMEOUT_MS);
+    const game = await gamesSublevel.get(levelKeys.game("epic", objectId));
+    if (!game || game.isDeleted || !game.hasActiveEpicImport ||
+        !matchesEpicImportScope(game, context.auth, context.connection.connectionId))
+      throw new EpicIntegrationError("stale-connection");
+    const owned = await this.ownGame(context, objectId, signal);
+    if (!owned?.epicImport || !this.current(context)) throw new EpicIntegrationError("stale-connection");
+    const [namespace, catalogItemId] = objectId.split(":");
+    const result = await new EpicAchievementSource(this.session).collect(
+      context,
+      [{ namespace, catalogItemId, name: game.title, artifactIds: owned.epicImport.artifactIds, playTimeInSeconds: 0 }],
+      signal,
+      async (objectIds, sourceSignal) => parseEpicAchievementTargets(
+        await HydraApi.post(
+          `${EPIC_ENDPOINT}/achievement-targets`,
+          { connectionId: context.connection.connectionId, objectIds },
+          { authContext: context.auth, signal: sourceSignal, timeout: EPIC_HYDRA_TIMEOUT_MS, logResponseBody: false }
+        ),
+        objectIds
+      )
+    );
+    if (!this.current(context) || signal.aborted) throw new EpicIntegrationError("operation-cancelled");
+    if (result.requiresReconnect) throw new EpicIntegrationError("session-expired");
+    const achievements = result.games[0]?.achievements;
+    if (!Array.isArray(achievements)) throw new EpicIntegrationError("invalid-response");
+    return { achievements, current: () => this.current(context) };
+  }
+
   async syncGame(
     objectId: string,
     fresh = false,

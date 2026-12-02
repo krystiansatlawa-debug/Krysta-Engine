@@ -531,6 +531,10 @@ export const cancelEpicSync = async (connectionId: string) => {
     return { ok: false as const, error: "sync-active" as const };
   }
 };
+export const readEpicAccountGameAchievements = async (objectId: string) => {
+  getIntegration();
+  return runtime!.readGameAchievements(objectId);
+};
 export const syncEpicGameOnGamePage = async (objectId: string) => {
   getIntegration();
   try {

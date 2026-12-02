@@ -35,6 +35,8 @@ export async function connectRockstarAchievements() {
     loginWindow.focus();
     return;
   }
+  accountGeneration++;
+  awardCache.clear();
   const win = new BrowserWindow({
     width: 980,
     height: 760,
@@ -132,23 +134,23 @@ export async function readRockstarAccountAwards(
   title: RockstarAchievementTitle
 ) {
   if (process.platform !== "win32") throw Error("Windows only");
+  const generation = accountGeneration;
   const token = await bearerToken();
   if (!token) throw Error("Connect your Rockstar Games account first");
   const profile = await getRockstarProfile(token);
-  const generation = accountGeneration;
+  if (generation !== accountGeneration || token !== await bearerToken()) throw Error("Rockstar account changed");
   const key = JSON.stringify([profile.rockstarId, title]);
   try {
     const awards = await fetchRockstarAwardedAchievements(title, profile.rockstarId, token);
-    if (generation !== accountGeneration) throw Error("Rockstar account changed");
+    if (generation !== accountGeneration || token !== await bearerToken()) throw Error("Rockstar account changed");
     const merged = new Map((awardCache.get(key)?.awards ?? []).map((award) => [award.id, award]));
     for (const award of awards) merged.set(award.id, award);
     const snapshot = { awards: [...merged.values()].sort((a,b) => (b.unlockTime ?? 0) - (a.unlockTime ?? 0)), updatedAt: new Date().toISOString() };
     awardCache.set(key, snapshot);
     return { title, username: profile.username, ...snapshot };
   } catch (error) {
-    const cached = generation === accountGeneration ? awardCache.get(key) : undefined;
-    if (!cached) throw error;
-    return { title, username: profile.username, ...cached };
+    // A cached result is not proof of a successful account refresh.
+    throw error;
   }
 }
 

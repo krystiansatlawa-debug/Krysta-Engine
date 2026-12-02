@@ -81,6 +81,24 @@ export const getUnlockedAchievements = async (
     return presentUbisoftAchievements(snapshot.items);
   }
 
+  if (shop === "epic") {
+    const game = await gamesSublevel?.get(levelKeys.game(shop, objectId)).catch(() => undefined);
+    assertCurrent();
+    if (game?.hasActiveEpicImport && !game.isDeleted) {
+      const [{ readEpicAccountGameAchievements }, { presentEpicAccountAchievements }] = await Promise.all([
+        import("@main/services/epic"),
+        import("@main/services/epic/account-achievement-presentation"),
+      ]);
+      const [snapshot, catalogue] = await Promise.all([
+        readEpicAccountGameAchievements(objectId),
+        getGameAchievementData(objectId, shop, useCachedData, valid),
+      ]);
+      assertCurrent();
+      if (!snapshot.current()) throw new AchievementSyncCancelledError();
+      return presentEpicAccountAchievements(catalogue, snapshot.achievements, objectId);
+    }
+  }
+
   const nativeGame = await nativeAccountRecord(shop, objectId);
   if (nativeGame?.ubisoftAchievementObjectId) {
     const [{ getUbisoftAchievementsForLibrary }, { presentUbisoftAchievements }] = await Promise.all([
@@ -315,8 +333,6 @@ const getUnlockedAchievementsEvent = async (
   force = false
 ): Promise<UserAchievement[]> => {
   if (force === true && shop === "epic") {
-    const { syncEpicGameOnGamePage } = await import("@main/services/epic");
-    await syncEpicGameOnGamePage(objectId);
     UnlockedAchievementsCache.invalidate(shop, objectId);
     return getUnlockedAchievements(objectId, shop, false);
   }
