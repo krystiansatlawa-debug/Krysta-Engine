@@ -23,14 +23,14 @@ export function AchievementSourceIndicator({shop,objectId,running,pl}: {shop:Gam
   const state=result?.state;
   const detected=state==="detected";
   const caution=state==="waiting" || state==="error";
-  const label=loading ? (pl?"Sprawdzanie źródła…":"Checking source…") :
+  const label=loading || !result && !running ? (pl?"Sprawdzanie źródła…":"Checking source…") :
     detected ? (pl?"Wykryto źródło osiągnięć":"Achievement source detected") :
     state==="waiting" ? (pl?"Oczekiwanie na plik osiągnięć":"Waiting for achievement file") :
     state==="account" ? (pl?"Źródło zależne od integracji":"Integration-dependent source") :
     state==="error" ? (pl?"Nie udało się sprawdzić źródła":"Source check failed") :
     state==="paused" || running && !result ? (pl?"Sprawdzanie wstrzymane podczas gry":"Check paused during gameplay") :
     (pl?"Nie wykryto źródła osiągnięć":"No achievement source detected");
-  const detail=detected
+  const detail=result && detected
     ? (pl? `Pliki: ${result.count}. Format: ${result.sources.join(", ")}. Odblokowanie wymaga testu w grze.` : `Files: ${result.count}. Format: ${result.sources.join(", ")}. Unlocks require an in-game test.`)
     : state==="account"
       ? (pl?"Status lokalnego zapisu nie potwierdza synchronizacji konta.":"Local file status does not verify account sync.")
