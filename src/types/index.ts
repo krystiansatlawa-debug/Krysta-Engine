@@ -182,6 +182,7 @@ export type AppUpdaterEvent =
 
 /* Events */
 export interface StartGameDownloadPayload {
+  optionMetadata?: { id: string; title: string; source: string };
   objectId: string;
   title: string;
   shop: GameShop;
