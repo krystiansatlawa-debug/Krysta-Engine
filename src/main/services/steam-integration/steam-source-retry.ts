@@ -93,7 +93,7 @@ export const getSteamSourceRetryDelayMs = (
     );
   }
 
-  if (isTemporarySteamSourceStatus(status) || (status === null && isSteamSourceTransportError(error))) {
+  if (isTemporarySteamSourceStatus(status) || (status === null && (isSteamSourceTransportError(error) || (error instanceof Error && error.name === "SteamSessionUnavailableError")))) {
     return (
       STEAM_SOURCE_502_BASE_DELAY_MS *
       STEAM_SOURCE_502_DELAY_MULTIPLIER ** exponent
@@ -113,7 +113,7 @@ export const shouldRetrySteamSource = (
     return failedAttempt < STEAM_SOURCE_429_MAX_ATTEMPTS;
   }
 
-  if (isTemporarySteamSourceStatus(status) || (status === null && isSteamSourceTransportError(error))) {
+  if (isTemporarySteamSourceStatus(status) || (status === null && (isSteamSourceTransportError(error) || (error instanceof Error && error.name === "SteamSessionUnavailableError")))) {
     return failedAttempt < STEAM_SOURCE_502_MAX_ATTEMPTS;
   }
 
