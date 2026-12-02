@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 // @ts-ignore The Node ESM test runner requires the source extension.
 import {
   isSkippedSteamLibraryTitle,
+  isCompleteSteamOwnedLibrary,
   parseSteamSourceAchievements,
   parseSteamSourceLibrary,
 } from "./steam-source-payload.ts";
@@ -174,5 +175,16 @@ describe("isSkippedSteamLibraryTitle", () => {
     assert.equal(isSkippedSteamLibraryTitle("Demolition Derby"), false);
     assert.equal(isSkippedSteamLibraryTitle("Bethesda"), false);
     assert.equal(isSkippedSteamLibraryTitle("Test Drive"), false);
+  });
+});
+
+describe("complete Steam owned library", () => {
+  it("accepts explicit complete and empty responses", () => {
+    assert.equal(isCompleteSteamOwnedLibrary({response:{game_count:0}}), true);
+    assert.equal(isCompleteSteamOwnedLibrary({response:{game_count:1,games:[{appid:620}]}}), true);
+  });
+  it("rejects missing, partial and duplicate game lists", () => {
+    for (const payload of [null, {}, {response:{}}, {response:{game_count:2,games:[{appid:620}]}}, {response:{game_count:2,games:[{appid:620},{appid:620}]}}])
+      assert.equal(isCompleteSteamOwnedLibrary(payload), false);
   });
 });
