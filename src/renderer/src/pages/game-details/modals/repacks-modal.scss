@@ -101,6 +101,14 @@
     color: globals.$muted-color;
     font-size: globals.$tiny-font-size;
     overflow-wrap: anywhere;
+
+    &--likely {
+      color: globals.$warning-color;
+    }
+
+    &--reported-unavailable {
+      color: globals.$error-color;
+    }
   }
 
   &__separator {
