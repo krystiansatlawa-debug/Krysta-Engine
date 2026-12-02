@@ -26,3 +26,10 @@ test("Epic same-name achievements in different sets are distinct", () => {
   const initial = advanceAccountBaseline(undefined, "epic", [a], now);
   assert.deepEqual(advanceAccountBaseline(initial.baseline, "epic", [a,b], now + 15000).fresh, [b]);
 });
+
+test("a provider may publish an unlock one polling cycle late", () => {
+  const first = advanceAccountBaseline(undefined, "a", [], now);
+  const second = advanceAccountBaseline(first.baseline, "a", [], now + 15000);
+  const third = advanceAccountBaseline(second.baseline, "a", [row("delayed", now + 1000)], now + 30000);
+  assert.deepEqual(third.fresh.map(x => x.name), ["delayed"]);
+});

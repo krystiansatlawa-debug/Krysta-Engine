@@ -130,7 +130,7 @@ const watchAchievementsWindows = async () => {
 
   for (const game of [...games].sort((a, b) => Number(isTrackedGameKeyRunning(levelKeys.game(b.shop, b.objectId))) - Number(isTrackedGameKeyRunning(levelKeys.game(a.shop, a.objectId))))) {
     if (isGameBoostBackgroundSyncPaused() && !isTrackedGameKeyRunning(levelKeys.game(game.shop, game.objectId))) continue;
-    if (isAccountAchievementGame(game)) continue;
+    if (process.platform === "win32" && isAccountAchievementGame(game)) continue;
     const gameAchievementFiles = await collectGameAchievementFiles(game, {
       includeSteamCache,
       staticFilesByObjectId,
@@ -150,7 +150,7 @@ const watchAchievementsWithWine = async () => {
 
   for (const game of [...games].sort((a, b) => Number(isTrackedGameKeyRunning(levelKeys.game(b.shop, b.objectId))) - Number(isTrackedGameKeyRunning(levelKeys.game(a.shop, a.objectId))))) {
     if (isGameBoostBackgroundSyncPaused() && !isTrackedGameKeyRunning(levelKeys.game(game.shop, game.objectId))) continue;
-    if (isAccountAchievementGame(game)) continue;
+    if (process.platform === "win32" && isAccountAchievementGame(game)) continue;
     const gameAchievementFiles = await collectGameAchievementFiles(game, {
       includeSteamCache,
     });
@@ -371,7 +371,7 @@ export class AchievementWatcherManager {
     this.alreadySyncedGames.set(gameKey, true);
 
     const game = await gamesSublevel.get(gameKey).catch(() => null);
-    if (!game || game.isDeleted || isAccountAchievementGame(game)) return;
+    if (!game || game.isDeleted || (process.platform === "win32" && isAccountAchievementGame(game))) return;
     const gameAchievementFiles = await collectGameAchievementFiles(game, {
       includeSteamCache: await getEnableSteamAchievements(),
       awaitGameDirectoryLocations: true,

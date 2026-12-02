@@ -25,6 +25,7 @@ type Account = {
   rememberMeTicket?: string;
 };
 let account: Account | null = null;
+let accountGeneration = 0;
 let pending = false;
 let lastSync: string | null = null;
 type OwnedGame = { id: string; title: string; spaceId?: string };
@@ -476,7 +477,8 @@ export const getUbisoftAchievementsForLibrary = (
   const owner = account;
   const snapshot = await getUbisoftAchievementsInternal(objectId, force);
   if (!owner || account !== owner) throw Error("Account changed");
-  observe?.({ scope: "ubisoft:" + owner.userId, current: () => account === owner && !pending });
+  const generation = accountGeneration;
+  observe?.({ scope: "ubisoft:" + owner.userId + ":" + generation, current: () => account === owner && !pending && accountGeneration === generation });
   return snapshot;
 });
 
@@ -492,6 +494,7 @@ ipcMain.handle("krysta:ubi-account-disconnect", () => {
   if (pending) throw new Error("Login in progress");
   restored = true;
   rmSync(sessionPath(), { force: true });
+  accountGeneration++;
   account = null;
   games = [];
   lastSync = null;
@@ -563,6 +566,7 @@ ipcMain.handle("krysta:ubi-account-connect", async () => {
         .catch(reject);
     });
     return await serialized(async () => {
+      accountGeneration++;
       account = data;
       games = [];
       achievementCache.clear();
