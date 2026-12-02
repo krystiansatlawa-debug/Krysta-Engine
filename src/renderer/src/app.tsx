@@ -14,7 +14,7 @@ import {
 } from "@renderer/hooks";
 import { useDownloadOptionsListener } from "@renderer/hooks/use-download-options-listener";
 import i18n from "i18next";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { WorkWonders } from "workwonders-sdk";
 
 import {
@@ -865,7 +865,9 @@ export function App() {
               id="scrollableDiv"
               className="container__content"
             >
-              <Outlet />
+              <Suspense fallback={<div role="status" aria-busy="true" style={{padding:24, color:"var(--body-color, #d0d0d0)"}}>{i18n.language.startsWith("pl") ? "Wczytywanie widoku…" : "Loading view…"}</div>}>
+                <Outlet />
+              </Suspense>
             </section>
           </article>
         </main>
