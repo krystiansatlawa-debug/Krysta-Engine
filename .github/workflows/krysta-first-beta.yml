@@ -1,7 +1,7 @@
 name: Krysta Release
-# Retry 1.0.66 with Epic startup queue regression fixture aligned; retain all release checks.
-# Retry 1.0.66 from current main with aligned cloud IPC declarations, Steam category layout and renderer stability fixes.
-# Retry 1.0.66 after aligning renderer IPC type declarations.
+# Retry 1.0.67 with Epic startup queue regression fixture aligned; retain all release checks.
+# Retry 1.0.67 from current main with aligned cloud IPC declarations, Steam category layout and renderer stability fixes.
+# Retry 1.0.67 after aligning renderer IPC type declarations.
 # Release achievement source diagnostics and preceding achievement/recording fixes.
 # Release auxiliary-window viewport and foreground-game fixes.
 # Release local achievement, save discovery, capture and recording fixes.
@@ -40,7 +40,7 @@ jobs:
       - name: Install dependencies
         run: yarn --frozen-lockfile
       # Validate the game-details effect cleanup fix before packaging.
-      - name: Type-check Krysta 1.0.66 Windows release
+      - name: Type-check Krysta 1.0.67 Windows release
         run: yarn typecheck
       - name: Run Windows release regressions
         run: >
@@ -139,8 +139,8 @@ jobs:
           $base = (Get-Content package.json -Raw | ConvertFrom-Json).version
           if ($base -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid Hydra base package version' }
           "MAIN_VITE_KRYSTA_HYDRA_BASE=$base" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      - name: Set Krysta 1.0.66 version
-        run: npm version 1.0.66 --no-git-tag-version --ignore-scripts
+      - name: Set Krysta 1.0.67 version
+        run: npm version 1.0.67 --no-git-tag-version --ignore-scripts
       - name: Check optional desktop Google OAuth configuration
         shell: pwsh
         env:
@@ -160,28 +160,53 @@ jobs:
           MAIN_VITE_NIMBUS_API_URL: ${{ vars.MAIN_VITE_NIMBUS_API_URL || 'https://api.hydranimbus.com' }}
           MAIN_VITE_EXTERNAL_RESOURCES_URL: ${{ vars.EXTERNAL_RESOURCES_URL || 'https://assets.hydralauncher.gg' }}
           RENDERER_VITE_EXTERNAL_RESOURCES_URL: ${{ vars.EXTERNAL_RESOURCES_URL || 'https://assets.hydralauncher.gg' }}
+      - name: Smoke test packaged Windows startup
+        shell: pwsh
+        run: |
+          $exe = Join-Path $PWD 'dist/win-unpacked/Krysta.exe'
+          if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Packaged executable missing' }
+          $process = Start-Process -FilePath $exe -PassThru
+          try {
+            $deadline = (Get-Date).AddSeconds(120)
+            $ready = $false
+            do {
+              Start-Sleep -Seconds 2
+              $process.Refresh()
+              if ($process.HasExited) { throw "Krysta exited during startup: $($process.ExitCode)" }
+              if ($process.MainWindowHandle -ne [IntPtr]::Zero) {
+                $ready = $true
+                break
+              }
+            } while ((Get-Date) -lt $deadline)
+            if (-not $ready) { throw 'Krysta did not open a window during packaged startup smoke test' }
+            Start-Sleep -Seconds 3
+            $process.Refresh()
+            if ($process.HasExited) { throw "Krysta exited after opening its window: $($process.ExitCode)" }
+          } finally {
+            if (-not $process.HasExited) { taskkill.exe /PID $process.Id /T /F | Out-Null }
+          }
       - name: Upload test installers
         uses: actions/upload-artifact@v4
         with:
-          name: Krysta-1.0.66-windows
+          name: Krysta-1.0.67-windows
           path: dist/*.exe
           if-no-files-found: error
           retention-days: 7
 
-      - name: Publish Krysta 1.0.66 stable release
+      - name: Publish Krysta 1.0.67 stable release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = 'v1.0.66'
-          $files = @('dist/krysta-launcher-1.0.66-setup.exe', 'dist/krysta-launcher-1.0.66-portable.exe')
+          $tag = 'v1.0.67'
+          $files = @('dist/krysta-launcher-1.0.67-setup.exe', 'dist/krysta-launcher-1.0.67-portable.exe')
           foreach ($file in $files) { if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing release installer: $file" } }
           gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null
           if ($LASTEXITCODE -eq 0) { throw 'Release already exists; refusing to overwrite' }
           $hashes = $files | ForEach-Object { $h = Get-FileHash -LiteralPath $_ -Algorithm SHA256; "$($h.Hash.ToLowerInvariant())  $(Split-Path $_ -Leaf)" }
-          $hashes | Set-Content -LiteralPath 'dist/krysta-launcher-1.0.66-sha256.txt' -Encoding ascii
-          $files += 'dist/krysta-launcher-1.0.66-sha256.txt'
+          $hashes | Set-Content -LiteralPath 'dist/krysta-launcher-1.0.67-sha256.txt' -Encoding ascii
+          $files += 'dist/krysta-launcher-1.0.67-sha256.txt'
           if (Test-Path -LiteralPath 'dist/latest.yml') { $files += 'dist/latest.yml' }
           $files += @(Get-ChildItem -Path 'dist/*.blockmap' -File | ForEach-Object { $_.FullName })
-          gh release create $tag @files --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'Krysta Launcher 1.0.66 - Integracje i Krysta Cloud' --latest --notes 'Usprawniono synchronizacje startowa Steam, Epic Games, Ubisoft Connect i Rockstar Games, wykrywanie Ubisoft oraz GTA V Enhanced, odczyt osiagniec i polskie opisy, obsluge bledow Steam i Rockstar. Krysta Cloud: szybsze porownywanie zapisow, priorytet przy otwarciu gry i trwale zapamietywanie ostatniej synchronizacji. Poprawiono takze menu kategorii Steam oraz stabilnosc glownego okna. Instalator i portable Windows x64.'
+          gh release create $tag @files --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'Krysta Launcher 1.0.67 - Naprawa uruchamiania' --latest --notes 'Usprawniono synchronizacje startowa Steam, Epic Games, Ubisoft Connect i Rockstar Games, wykrywanie Ubisoft oraz GTA V Enhanced, odczyt osiagniec i polskie opisy, obsluge bledow Steam i Rockstar. Krysta Cloud: szybsze porownywanie zapisow, priorytet przy otwarciu gry i trwale zapamietywanie ostatniej synchronizacji. Poprawiono takze menu kategorii Steam oraz stabilnosc glownego okna. Poprawiono uruchamianie bez oczekiwania na odswiezenie profilu i odzyskiwanie okna po bledzie pierwszego ladowania. Instalator i portable Windows x64.'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
