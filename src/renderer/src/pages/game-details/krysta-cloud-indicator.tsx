@@ -253,7 +253,10 @@ export function KrystaCloudIndicator({shop,objectId,native}:{shop:string;objectI
       busy=true;
       try {
         const status=await window.electron.krystaCloudIndicator(shop,objectId,prioritize);
-        prioritize=false;
+        // A request made while a game is running or a cloud job owns the
+        // lock cannot enqueue verification. Retry until a verified result.
+        prioritize=status.state==="waiting" || status.state==="syncing" ||
+          status.state==="unavailable" || status.state==="error" || status.previous===true;
         if(active) setResult({key,status});
       } catch {
         if(active) setResult(previous=>previous?.key===key && previous.status.provider!=="hydra" ? {key,status:{provider:previous.status.provider,state:"unavailable"}} : null);
