@@ -488,6 +488,28 @@
     text-align: right;
   }
 
+  &__achievement-file-preview {
+    padding: 8px 12px;
+    font-size: globals.$small-font-size;
+    color: globals.$body-color;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+
+    small {
+      display: block;
+      color: globals.$subtle-color;
+      margin-top: 4px;
+    }
+  }
+
+  &__achievement-file-hint {
+    flex-shrink: 0;
+    font-size: 11px;
+    color: globals.$subtle-color;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    border-radius: 4px;
+    padding: 2px 5px;
+  }
+
   &__torrent-files-footer {
     display: flex;
     justify-content: space-between;

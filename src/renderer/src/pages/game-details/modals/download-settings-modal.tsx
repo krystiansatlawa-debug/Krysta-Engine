@@ -47,6 +47,7 @@ import {
 import { Trans, useTranslation } from "react-i18next";
 import { Tooltip } from "react-tooltip";
 import "./download-settings-modal.scss";
+import { inspectAchievementFilePaths } from "./achievement-file-preview";
 import { RealDebridInfoModal } from "./real-debrid-info-modal";
 import {
   getDefaultDownloader,
@@ -278,7 +279,8 @@ export function DownloadSettingsModal({
   startDownload,
   repack,
 }: Readonly<DownloadSettingsModalProps>) {
-  const { t } = useTranslation("game_details");
+  const { t, i18n } = useTranslation("game_details");
+  const previewPl = (i18n.resolvedLanguage ?? i18n.language ?? "").toLowerCase().startsWith("pl");
 
   const { game, shopDetails, shop } = useContext(gameDetailsContext);
 
@@ -467,6 +469,8 @@ export function DownloadSettingsModal({
     torrentFiles.forEach((file) => fileMap.set(file.index, file));
     return fileMap;
   }, [torrentFiles]);
+
+  const achievementPreview = useMemo(() => inspectAchievementFilePaths(torrentFiles), [torrentFiles]);
 
   const selectedTorrentSize = useMemo(() => {
     let total = 0;
@@ -1164,6 +1168,14 @@ export function DownloadSettingsModal({
               {row.name}
             </span>
           </button>
+          {achievementPreview.matches.has(row.file.index) && (
+            <span className="download-settings-modal__achievement-file-hint"
+              title={previewPl ? "Kandydat na podstawie nazwy; zawartość nie została sprawdzona." : "Filename candidate; contents not checked."}>
+              {achievementPreview.matches.get(row.file.index) === "achievement"
+                ? (previewPl ? "Osiągnięcia?" : "Achievements?")
+                : (previewPl ? "Statystyki?" : "Statistics?")}
+            </span>
+          )}
         </span>
       </span>
       <span className="download-settings-modal__torrent-file-size">
@@ -1575,6 +1587,22 @@ export function DownloadSettingsModal({
               </span>
             </button>
           </div>
+
+          {!torrentFilesLoading && !torrentFilesError && torrentFiles.length > 0 && (
+            <div className="download-settings-modal__achievement-file-preview" role="status">
+              <strong>{previewPl ? "Pliki osiągnięć" : "Achievement files"}: </strong>
+              {achievementPreview.matches.size > 0
+                ? (previewPl ? `Możliwe źródła: ${achievementPreview.matches.size}` : `Possible sources: ${achievementPreview.matches.size}`)
+                : (previewPl ? "Nie znaleziono po nazwach" : "None found by filename")}
+              <small>{previewPl
+                ? "Sprawdzono tylko nazwy plików. Nie potwierdza to działania osiągnięć."
+                : "Only filenames were checked. This does not verify achievement support."}
+                {achievementPreview.archiveCount > 0 && (previewPl
+                  ? " Zawartość pakietów i plików wykonywalnych nie jest znana."
+                  : " Package and executable contents are unknown.")}
+              </small>
+            </div>
+          )}
 
           {renderTorrentRowsContent()}
 
