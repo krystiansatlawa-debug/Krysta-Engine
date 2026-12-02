@@ -475,9 +475,12 @@ export class HydraApi {
       () => generation === this.authContexts.generation
     );
 
-    const updatedUserData = await getUserData();
-    if (generation !== this.authContexts.generation) return;
-    this.updateUserSubscription(updatedUserData?.subscription);
+    // The local auth context is ready. A slow or offline profile service must
+    // not prevent the launcher window from appearing.
+    void getUserData({ timeout: 8000 }).then(updatedUserData => {
+      if (generation === this.authContexts.generation && updatedUserData)
+        this.updateUserSubscription(updatedUserData.subscription);
+    }).catch(error => logger.warn("Startup profile refresh failed", summarizeNetworkError(error)));
   }
 
   private static sendSignOutEvent() {
