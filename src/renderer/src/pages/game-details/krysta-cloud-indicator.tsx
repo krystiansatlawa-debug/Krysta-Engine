@@ -153,7 +153,7 @@ function KrystaCloudPopup({shop,objectId,status,onClose}:{shop:string;objectId:s
     finally{setToggleBusy(false);}
   };
   const syncing=busy||status?.state==="syncing";
-  const label=view?(pl?view.pl:view.en):(pl?"Sprawdzanie…":"Checking…");
+  const label=status?.previous?(pl?"Ostatnio zsynchronizowano":"Last synchronized"):view?(pl?view.pl:view.en):(pl?"Sprawdzanie…":"Checking…");
   const files=folder?.preview?.files??[];
   const saveCount=folder?.preview?.count;
   const details=folder?.preview?.details??[];
@@ -178,7 +178,7 @@ function KrystaCloudPopup({shop,objectId,status,onClose}:{shop:string;objectId:s
           {error&&<p className="cloud-save-v2__error" role="alert">{pl?"Nie udało się wykonać operacji.":"Operation failed."}</p>}
           <CloudSaveSnapshotCard summary={<>
             <CloudSaveSnapshotHeader title={latestCloud?t("cloud_save_v2_active_snapshot"):t("cloud_save_v2_cloud_saves")}
-              label={latestCloud||history===null||historyError?label:t("cloud_save_v2_not_created")} tone={latestCloud?view?.tone:undefined}/>
+              label={latestCloud||history===null||historyError?label:t("cloud_save_v2_not_created")} tone={latestCloud&&!status?.previous?view?.tone:undefined}/>
             <div className="cloud-save-v2__snapshot-metadata">
               <span>{latestCloud?new Date(latestCloud.createdAt).toLocaleString(i18n.language):historyError?(pl?"Nie można odczytać kopii":"Unable to load backups"):history===null?t("cloud_save_v2_checking"):t("cloud_save_v2_no_cloud_saves_description")}</span>
               {latestCloud?<CloudSaveSnapshotStats count={latestCloud.files} sizeBytes={latestCloud.sizeBytes} onOpen={()=>setShowFiles(true)}/>:<button type="button" className="cloud-save-v2__snapshot-stats cloud-save-v2__snapshot-stats--interactive" onClick={()=>setShowFiles(true)}>{t("cloud_save_v2_manage_save_locations")}</button>}
@@ -247,12 +247,13 @@ export function KrystaCloudIndicator({shop,objectId,native}:{shop:string;objectI
   const [popupKey,setPopupKey]=useState<string|null>(null);
   const key=shop+":"+objectId;
   useEffect(()=>{
-    let active=true,busy=false;
+    let active=true,busy=false,prioritize=true;
     const refresh=async()=>{
       if (!active || busy || document.hidden) return;
       busy=true;
       try {
-        const status=await window.electron.krystaCloudIndicator(shop,objectId);
+        const status=await window.electron.krystaCloudIndicator(shop,objectId,prioritize);
+        prioritize=false;
         if(active) setResult({key,status});
       } catch {
         if(active) setResult(previous=>previous?.key===key && previous.status.provider!=="hydra" ? {key,status:{provider:previous.status.provider,state:"unavailable"}} : null);
@@ -267,11 +268,12 @@ export function KrystaCloudIndicator({shop,objectId,native}:{shop:string;objectI
   const status=result?.key===key?result.status:null;
   if(status?.state==="native") return <>{native}</>;
   const view=status?appearances[status.state]:null;
-  const label=view?(pl?view.pl:view.en):(pl?"Sprawdzanie chmury…":"Checking cloud…");
+  const previous=status?.state==="synced" && status.previous;
+  const label=previous?(pl?"Ostatnio zsynchronizowano":"Last synchronized"):view?(pl?view.pl:view.en):(pl?"Sprawdzanie chmury…":"Checking cloud…");
   const provider=status?.provider==="google"?"Google Drive":"Krysta Cloud";
   return <>
-    <button type="button" className={`game-details__cloud-sync-button cloud-save-v2__trigger cloud-save-v2__trigger--${view?.tone??"neutral"}`} onClick={()=>setPopupKey(key)} title={provider+" · "+label} aria-haspopup="dialog" aria-expanded={popupKey===key}>
-      {status?.state==="waiting"?<ClockIcon size={20}/>:<CloudSaveStatusIcon icon={view?.icon??"spinner"}/>}
+    <button type="button" className={`game-details__cloud-sync-button cloud-save-v2__trigger cloud-save-v2__trigger--${previous?"neutral":view?.tone??"neutral"}`} onClick={()=>setPopupKey(key)} title={provider+" · "+label+(status?.at?" · "+new Date(status.at).toLocaleString(i18n.language):"")} aria-haspopup="dialog" aria-expanded={popupKey===key}>
+      {status?.state==="waiting"?<ClockIcon size={20}/>:<CloudSaveStatusIcon icon={previous?"cloud":view?.icon??"spinner"}/>}
       {label}
     </button>
     {popupKey===key&&<KrystaCloudPopup key={key} shop={shop} objectId={objectId} status={status} onClose={()=>setPopupKey(null)}/>}
