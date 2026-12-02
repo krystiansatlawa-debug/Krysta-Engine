@@ -94,12 +94,21 @@ export const getUnlockedAchievements = async (
       ]);
       const [snapshot, catalogue] = await Promise.all([
         readEpicAccountGameAchievements(objectId),
-        getGameAchievementData(objectId, shop, observeAccount ? true : useCachedData, valid),
+        getGameAchievementData(objectId, shop, observeAccount ? true : useCachedData, valid, { timeout: 10000 }),
       ]);
       assertCurrent();
       if (!snapshot.current()) throw new AchievementSyncCancelledError();
       observeAccount?.({ scope: snapshot.scope, current: snapshot.current });
-      return presentEpicAccountAchievements(catalogue, snapshot.achievements, objectId);
+      try {
+        return presentEpicAccountAchievements(catalogue, snapshot.achievements, objectId);
+      } catch {
+        // Old cached definitions may lack Epic's set-scoped identifiers.
+        // Refresh the catalogue once, without re-reading the account's awards.
+        const refreshed = await getGameAchievementData(objectId, shop, false, valid, { timeout: 10000 });
+        assertCurrent();
+        if (!snapshot.current()) throw new AchievementSyncCancelledError();
+        return presentEpicAccountAchievements(refreshed, snapshot.achievements, objectId);
+      }
     }
   }
 
