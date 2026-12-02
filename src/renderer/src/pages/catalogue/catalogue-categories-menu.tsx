@@ -104,12 +104,13 @@ export function CatalogueCategoriesMenu({
   const { key } = useLocation();
   const details = useRef<HTMLDetailsElement>(null);
   const [expanded, setExpanded] = useState(false);
+  const [opened, setOpened] = useState(false);
   const [tagMetadata, setTagMetadata] = useState(cachedGenreTags);
   const [metadataError, setMetadataError] = useState(false);
   const [metadataAttempt, setMetadataAttempt] = useState(0);
   const pl = i18n.language.startsWith("pl");
   useEffect(() => {
-    if (!expanded || tagMetadata) return;
+    if (!opened || tagMetadata) return;
     let active = true;
     setMetadataError(false);
     void getLocalizedSteamMetadata<Record<string, number>>("/catalogue/steam/tags", "en")
@@ -120,7 +121,7 @@ export function CatalogueCategoriesMenu({
         if (active) setTagMetadata(cachedGenreTags);
       }).catch(() => { if (active) setMetadataError(true); });
     return () => {active=false;};
-  }, [expanded, tagMetadata, metadataAttempt]);
+  }, [opened, tagMetadata, metadataAttempt]);
   const label = (id: number, name: string) =>
     getSteamTagLabel(id, i18n.language, name);
 
@@ -156,7 +157,7 @@ export function CatalogueCategoriesMenu({
   };
 
   return (
-    <details className="catalogue-layout__categories" ref={details}>
+    <details className="catalogue-layout__categories" ref={details} onToggle={event=>setOpened(event.currentTarget.open)}>
       <summary>
         {t("store_categories")} <ChevronDownIcon size={12} />
       </summary>
@@ -214,7 +215,7 @@ export function CatalogueCategoriesMenu({
               </div>
             ))}
           </div>
-          {expanded && !tagMetadata && <div className="catalogue-category-menu__metadata" role="status">
+          {!tagMetadata && <div className="catalogue-category-menu__metadata" role="status">
             {metadataError ? <><span>{pl ? "Nie udało się pobrać części tagów." : "Some tags could not be loaded."}</span>
               <button type="button" onClick={()=>setMetadataAttempt(n=>n+1)}>{pl ? "Ponów" : "Retry"}</button></>
               : <span>{pl ? "Wczytywanie tagów Steam…" : "Loading Steam tags…"}</span>}
