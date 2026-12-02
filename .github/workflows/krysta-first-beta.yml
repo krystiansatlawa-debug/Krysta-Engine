@@ -1,4 +1,5 @@
 name: Krysta Release
+# Retry 1.0.66 with Epic startup queue regression fixture aligned; retain all release checks.
 # Retry 1.0.66 from current main with aligned cloud IPC declarations, Steam category layout and renderer stability fixes.
 # Retry 1.0.66 after aligning renderer IPC type declarations.
 # Release achievement source diagnostics and preceding achievement/recording fixes.
