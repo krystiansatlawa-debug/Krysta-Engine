@@ -144,20 +144,24 @@ export function GameDetailsContextProvider({
     game?.catalogueGame?.objectId ??
     objectId;
   const gameRequestId = useRef(0);
-  const isUbisoftRoute =
-    shop === "custom" &&
+  const isNativeAccountGame = (record: LibraryGame | null | undefined) =>
+    Boolean(record && ((record.shop === "custom" &&
+      /^(?:ubi-owned-[a-f0-9]{32}|ubisoft-\d+)$/.test(record.objectId)) ||
+      (!record.hasActiveSteamImport && !record.hasActiveEpicImport &&
+      !record.epicInstallation && record.source !== "steam" && record.source !== "epic" &&
+      (record.ubisoftAchievementObjectId || record.rockstarAchievementTitle))));
+  const isUbisoftRoute = shop === "custom" &&
     /^(?:ubi-owned-[a-f0-9]{32}|ubisoft-\d+)$/.test(objectId);
-  const isNativeAccountRoute = isUbisoftRoute || Boolean(game && !game.hasActiveSteamImport && !game.hasActiveEpicImport && !game.epicInstallation && game.source !== "steam" && game.source !== "epic" && (game.ubisoftAchievementObjectId || game.rockstarAchievementTitle));
-  // A Ubisoft entry can share Steam catalogue artwork without sharing
-  // Steam unlocks. Use the Ubisoft identity for its own achievements.
-  const achievementShop =
-    lockAchievementIdentity || isNativeAccountRoute
-      ? shop
-      : (presentation?.achievementGame?.shop ?? operationalShop);
-  const achievementObjectId =
-    lockAchievementIdentity || isNativeAccountRoute
-      ? objectId
-      : (presentation?.achievementGame?.objectId ?? operationalObjectId);
+  // A grouped catalogue entry may use Steam artwork while Play launches
+  // a different, native installation. Follow the actual selected copy.
+  const operationalRecord = presentation?.operationalGame;
+  const nativeRecord = isNativeAccountGame(game) ? game :
+    !lockAchievementIdentity && isNativeAccountGame(operationalRecord) ? operationalRecord : null;
+  const isNativeAccountRoute = isUbisoftRoute || Boolean(nativeRecord);
+  const achievementShop = lockAchievementIdentity || isUbisoftRoute ? shop :
+    nativeRecord?.shop ?? presentation?.achievementGame?.shop ?? operationalShop;
+  const achievementObjectId = lockAchievementIdentity || isUbisoftRoute ? objectId :
+    nativeRecord?.objectId ?? presentation?.achievementGame?.objectId ?? operationalObjectId;
   const accountAchievements = isNativeAccountRoute || (achievementShop === "epic" && Boolean(userDetailsId));
   const achievementKey = JSON.stringify([
     shop,
@@ -785,6 +789,7 @@ export function GameDetailsContextProvider({
         achievementsRefreshing,
         achievementsRefreshFailed,
         accountAchievements,
+        achievementIdentity: { shop: achievementShop, objectId: achievementObjectId },
         refreshAchievements,
         hasNSFWContentBlocked,
         lastDownloadedOption: null,
