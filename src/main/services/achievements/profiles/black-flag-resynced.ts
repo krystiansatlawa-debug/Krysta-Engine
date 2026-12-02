@@ -8,8 +8,11 @@ export const blackFlagResyncedProfile = {
 export const isBlackFlagResyncedProduct = (id: string) =>
   blackFlagResyncedProfile.ubisoftProductIds.some(value => value === id);
 
+export const isBlackFlagResyncedTitle = (title: string) =>
+  title.toLowerCase().replace(/[^a-z0-9]/g, "") === "assassinscreedblackflagresynced";
+
 export function resolveResyncedProduct(title: string, ownedId: string, installedId?: string) {
-  if (title.toLowerCase().replace(/[^a-z0-9]/g, "") !== "assassinscreedblackflagresynced") return null;
+  if (!isBlackFlagResyncedTitle(title)) return null;
   if (isBlackFlagResyncedProduct(ownedId)) return ownedId;
   return installedId && isBlackFlagResyncedProduct(installedId) ? installedId : null;
 }

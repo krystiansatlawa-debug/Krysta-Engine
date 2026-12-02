@@ -16,6 +16,8 @@ import { randomUUID, createHash } from "node:crypto";
 import type { AccountObserver } from "@main/services/achievements/account-achievement-baseline";
 import { resolveResyncedProduct } from "@main/services/achievements/profiles/black-flag-resynced";
 import { readUbisoftSpool, applyVerifiedSpool } from "@main/services/achievements/profiles/ubisoft-spool";
+import { saveObservedAchievements } from "@main/services/achievements/profiles/local-achievement-journal";
+import { achievementsLogger } from "@main/services/logger";
 
 const appId = "f68a4bb5-608a-4ff2-8123-be8ef797e0a6";
 const origin = "https://connect.ubisoft.com";
@@ -398,7 +400,15 @@ async function getUbisoftAchievementsInternal(
     if (!product) return snapshot;
     const records = await readUbisoftSpool(current.userId, product);
     if (account !== current) throw Error("Account changed");
-    const items = applyVerifiedSpool(snapshot.items, records);
+    const observed = applyVerifiedSpool(snapshot.items, records);
+    const valid = () => account === current && !pending;
+    const items = await saveObservedAchievements(
+      app.getPath("userData"), JSON.stringify(["ubisoft", current.userId, spaceId, product]), observed, valid
+    ).catch(error => {
+      achievementsLogger.error("Resynced local achievement journal unavailable", error);
+      return observed;
+    });
+    if (!valid()) throw Error("Account changed");
     return { ...snapshot, items, completed: items.filter(item => item.unlocked).length };
   };
   if (!force && cached && Date.now() - Date.parse(cached.updatedAt) < 60000)
