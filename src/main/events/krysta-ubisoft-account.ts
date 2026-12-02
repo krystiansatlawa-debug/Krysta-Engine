@@ -6,7 +6,7 @@ import {
   app,
   safeStorage,
 } from "electron";
-import { gamesSublevel, gamesShopAssetsSublevel, levelKeys } from "@main/level";
+import { db, gamesSublevel, gamesShopAssetsSublevel, levelKeys } from "@main/level";
 import { readFileSync, writeFileSync, rmSync, renameSync } from "node:fs";
 import { join, win32 } from "node:path";
 import { getGameAssets } from "./catalogue/get-game-assets";
@@ -99,7 +99,11 @@ const state = () => ({
   lastSync,
   games,
 });
-async function graphRequest(operationName: string, query: string) {
+async function achievementLocale() {
+  const language = await db.get<string, string>(levelKeys.language, { valueEncoding: "utf8" }).catch(() => undefined);
+  return /^pl(?:[-_]|$)/i.test(language ?? "") ? "pl-PL" : "en-US";
+}
+async function graphRequest(operationName: string, query: string, locale = "en-US") {
   restore();
   if (!account) throw new Error("Not connected");
   const current = account;
@@ -113,7 +117,7 @@ async function graphRequest(operationName: string, query: string) {
           "Content-Type": "application/json",
           "Ubi-AppId": appId,
           "Ubi-SessionId": current.sessionId,
-          "Ubi-LocaleCode": "en-US",
+          "Ubi-LocaleCode": locale,
           Authorization: "Ubi_v1 t=" + current.ticket,
         },
         signal: AbortSignal.timeout(20000),
@@ -412,13 +416,16 @@ async function getUbisoftAchievementsInternal(
   if (!games.length) await loadOwnedGames();
   if (account !== current) throw Error("Account changed");
   const spaceId = resolveAchievementSpace(current.userId, objectId, game.title);
-  const cacheKey = current.userId + ":" + spaceId;
+  const locale = await achievementLocale();
+  if (account !== current) throw Error("Account changed");
+  const cacheKey = JSON.stringify([current.userId, spaceId, locale]);
   const cached = achievementCache.get(cacheKey);
   if (!force && cached && Date.now() - Date.parse(cached.updatedAt) < 60000)
     return cached;
   const data = await graphRequest(
     "GetAchievements",
-    `query GetAchievements { game(spaceId: ${JSON.stringify(spaceId)}) { id viewer { meta { id achievements { totalCount completedCount nodes { id achievementId title description icon viewer { meta { id completionDate isCompleted } } } } } } } }`
+    `query GetAchievements { game(spaceId: ${JSON.stringify(spaceId)}) { id viewer { meta { id achievements { totalCount completedCount nodes { id achievementId title description icon viewer { meta { id completionDate isCompleted } } } } } } } }`,
+    locale
   );
   if (account !== current) throw Error("Account changed");
   const set = data?.game?.viewer?.meta?.achievements;
@@ -508,11 +515,12 @@ export const getUbisoftAchievementsForLibrary = async (
       let cached: AchievementSnapshot | undefined;
       try {
         const spaceId = resolveAchievementSpace(owner.userId, objectId, game.title);
-        cached = achievementCache.get(owner.userId + ":" + spaceId);
+        const locale = await achievementLocale();
+        cached = achievementCache.get(JSON.stringify([owner.userId, spaceId, locale]));
       } catch {
         // Missing or ambiguous identity is resolved only by the normal serialized read.
       }
-      if (cached && Date.now() - Date.parse(cached.updatedAt) < 60_000) {
+      if (cached && account === owner && generation === accountGeneration && !pending && !requiresReconnect && Date.now() - Date.parse(cached.updatedAt) < 60_000) {
         observe?.({ scope: "ubisoft:" + owner.userId + ":" + generation, current: () => account === owner && !pending && accountGeneration === generation });
         return cached;
       }
