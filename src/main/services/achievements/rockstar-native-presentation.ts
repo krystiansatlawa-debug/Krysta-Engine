@@ -1,6 +1,6 @@
 import { app } from "electron";
 import { readdir, stat, readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, isAbsolute } from "node:path";
 import type { SteamAchievement, UserAchievement } from "@types";
 import { presentRockstarAwards, type RockstarAward } from "./rockstar-achievement-data";
 
@@ -49,7 +49,7 @@ export function matchRockstarCatalogue(tables: readonly string[][], catalogue: r
         : [];
     });
     if (definitions.length !== catalogue.length || new Set(definitions.map(d => d.id)).size !== definitions.length ||
-        names.length !== catalogue.length) continue;
+        names.length < catalogue.length) continue;
     matches.set(definitions.map(d => d.id).join(","), definitions);
   }
   return matches.size === 1 ? [...matches.values()][0] : null;
@@ -59,16 +59,36 @@ export async function presentNativeRockstarAchievements(
   catalogue: readonly SteamAchievement[], awards: readonly RockstarAward[],
   loadEnglishCatalogue?: () => Promise<readonly SteamAchievement[]>
 ): Promise<UserAchievement[]> {
-  const directory = join(app.getPath("documents"), "Rockstar Games", "Social Club", "Titles");
-  const folders = await readdir(directory, { withFileTypes: true }).catch(() => []);
+  const documents = [...new Set([
+    app.getPath("documents"),
+    ...[process.env.USERPROFILE, process.env.OneDrive, process.env.OneDriveConsumer, process.env.OneDriveCommercial]
+      .filter((root): root is string => !!root && isAbsolute(root))
+      .map(root => join(root, "Documents")),
+  ])];
+  const titleRoots = new Set<string>();
+  for (const root of documents) {
+    const social = join(root, "Rockstar Games", "Social Club");
+    titleRoots.add(join(social, "Titles"));
+    const profiles = await readdir(join(social, "Profiles"), { withFileTypes: true }).catch(() => []);
+    for (const profile of profiles.filter(entry => entry.isDirectory()).slice(0, 16))
+      titleRoots.add(join(social, "Profiles", profile.name, "Titles"));
+  }
   const tables: string[][] = [];
-  for (const folder of folders.filter(f => f.isDirectory()).slice(0, 64)) {
-    try {
-      const file = join(directory, folder.name, "metadata.dat");
-      const info = await stat(file);
-      if (!info.isFile() || !info.size || info.size > limit) continue;
-      tables.push(...parseRockstarNames(await readFile(file)));
-    } catch { /* Missing or invalid local metadata is not proof of a locked achievement. */ }
+  let checked = 0;
+  let bytes = 0;
+  for (const directory of titleRoots) {
+    if (checked >= 128 || bytes >= 64 * 1024 * 1024) break;
+    const folders = await readdir(directory, { withFileTypes: true }).catch(() => []);
+    for (const folder of folders.filter(f => f.isDirectory()).slice(0, 64)) {
+      if (++checked > 128 || bytes >= 64 * 1024 * 1024) break;
+      try {
+        const file = join(directory, folder.name, "metadata.dat");
+        const info = await stat(file);
+        if (!info.isFile() || !info.size || info.size > limit || bytes + info.size > 64 * 1024 * 1024) continue;
+        bytes += info.size;
+        tables.push(...parseRockstarNames(await readFile(file)));
+      } catch { /* Missing metadata does not establish a locked achievement. */ }
+    }
   }
   let definitions = matchRockstarCatalogue(tables, catalogue);
   if (!definitions && loadEnglishCatalogue && tables.length) {
