@@ -192,6 +192,7 @@ declare global {
 
   interface UbisoftAccountState {
     connected: boolean;
+    requiresReconnect: boolean;
     username: string | null;
     lastSync: string | null;
     games: { id: string; title: string }[];
@@ -200,6 +201,8 @@ declare global {
     connectRockstarAccount: () => Promise<void>;
     getRockstarAccount: () => Promise<{
       connected: boolean;
+      requiresReconnect?: boolean;
+      unverified?: boolean;
       username: string | null;
     }>;
     disconnectRockstarAccount: () => Promise<void>;
@@ -905,6 +908,11 @@ declare global {
       shop: GameShop,
       options?: GameAssetsOptions
     ) => Promise<ShopAssets | null>;
+    onAccountAchievements: (
+      objectId: string,
+      shop: GameShop,
+      cb: (achievements: UserAchievement[]) => void
+    ) => () => Electron.IpcRenderer;
     onUpdateAchievements: (
       objectId: string,
       shop: GameShop,
@@ -1994,7 +2002,8 @@ declare global {
     getAchievementSourceStatus: (objectId: string, shop: GameShop) => Promise<{ state: "detected" | "waiting" | "unavailable" | "account" | "paused" | "error"; sources: string[]; count: number }>;
     getUnlockedAchievements: (
       objectId: string,
-      shop: GameShop
+      shop: GameShop,
+      force?: boolean
     ) => Promise<UserAchievement[]>;
     deleteAchievementSouvenir: (payload: {
       souvenirId: string;
