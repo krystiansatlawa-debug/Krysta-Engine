@@ -685,15 +685,17 @@ export function App() {
   }, [location.pathname]);
 
   useEffect(() => {
-    new MutationObserver(() => {
+    const observer = new MutationObserver(() => {
       const modal = document.body.querySelector("[data-hydra-dialog]");
 
       dispatch(toggleDraggingDisabled(Boolean(modal)));
-    }).observe(document.body, {
+    });
+    observer.observe(document.body, {
       attributes: false,
       childList: true,
     });
-  }, [dispatch, draggingDisabled]);
+    return () => observer.disconnect();
+  }, [dispatch]);
 
   const loadAndApplyTheme = useCallback(async () => {
     const allThemes = (await levelDBService.values("themes")) as {
@@ -865,7 +867,7 @@ export function App() {
               id="scrollableDiv"
               className="container__content"
             >
-              <Suspense fallback={<div role="status" aria-busy="true" style={{padding:24, color:"var(--body-color, #d0d0d0)"}}>{i18n.language.startsWith("pl") ? "Wczytywanie widoku…" : "Loading view…"}</div>}>
+              <Suspense fallback={null}>
                 <Outlet />
               </Suspense>
             </section>
