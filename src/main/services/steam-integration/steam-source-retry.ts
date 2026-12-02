@@ -70,6 +70,9 @@ const readRetryAfterSeconds = (error: unknown): number | null => {
 export const isSteamRateLimitStatus = (status: number | null | undefined) =>
   status === 429 || status === 420;
 
+const isTemporarySteamSourceStatus = (status: number | null) =>
+  status !== null && [408, 500, 502, 503, 504].includes(status);
+
 export const getSteamSourceRetryDelayMs = (
   error: unknown,
   failedAttempt: number
@@ -90,7 +93,7 @@ export const getSteamSourceRetryDelayMs = (
     );
   }
 
-  if (status === 502) {
+  if (isTemporarySteamSourceStatus(status) || (status === null && isSteamSourceTransportError(error))) {
     return (
       STEAM_SOURCE_502_BASE_DELAY_MS *
       STEAM_SOURCE_502_DELAY_MULTIPLIER ** exponent
@@ -110,7 +113,7 @@ export const shouldRetrySteamSource = (
     return failedAttempt < STEAM_SOURCE_429_MAX_ATTEMPTS;
   }
 
-  if (status === 502) {
+  if (isTemporarySteamSourceStatus(status) || (status === null && isSteamSourceTransportError(error))) {
     return failedAttempt < STEAM_SOURCE_502_MAX_ATTEMPTS;
   }
 
@@ -177,6 +180,7 @@ const readErrorCode = (error: unknown): string | null => {
 };
 
 export const isSteamSourceTransportError = (error: unknown): boolean => {
+  if (error instanceof Error && error.name === "TimeoutError") return true;
   const directCode = readErrorCode(error);
   if (directCode && STEAM_SOURCE_TRANSPORT_ERROR_CODES.has(directCode)) {
     return true;
@@ -199,7 +203,7 @@ export const isSteamSourceAchievementSkippable = (error: unknown) => {
     status === 403 ||
     status === 409 ||
     isSteamRateLimitStatus(status) ||
-    status === 502 ||
+    isTemporarySteamSourceStatus(status) ||
     isSteamSourceTransportError(error)
   );
 };
@@ -242,10 +246,14 @@ const sleep = (ms: number, signal?: AbortSignal) =>
       return;
     }
 
-    const timeout = setTimeout(resolve, ms);
+    const timeout = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
 
     const onAbort = () => {
       clearTimeout(timeout);
+      signal?.removeEventListener("abort", onAbort);
       const error = new Error("steam-sync-aborted");
       error.name = "AbortError";
       reject(error);
