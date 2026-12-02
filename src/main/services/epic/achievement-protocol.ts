@@ -93,52 +93,49 @@ export function parseEpicPlayerAchievements(
   if (
     !isRecord(result) ||
     !Array.isArray(result.records) ||
-    result.records.length !== 1
-  )
-    return invalid();
-  const record = result.records[0];
-  if (
-    !isRecord(record) ||
-    !Number.isInteger(record.totalUnlocked) ||
-    (record.totalUnlocked as number) < 0 ||
-    !Array.isArray(record.playerAchievements)
-  )
-    return invalid();
+    !result.records.length ||
+    result.records.length > EPIC_ACHIEVEMENT_MAX_PER_GAME
+  ) return invalid();
+
   const unlocked: EpicSnapshotAchievement[] = [];
   const seen = new Set<string>();
-  for (const entry of record.playerAchievements) {
-    const row = isRecord(entry) ? entry.playerAchievement : undefined;
+  for (const record of result.records) {
     if (
-      !isRecord(row) ||
-      row.epicAccountId !== accountId ||
-      row.sandboxId !== sandboxId ||
-      typeof row.unlocked !== "boolean" ||
-      !id(row.achievementSetId) ||
-      !id(row.achievementName)
-    )
-      return invalid();
-    const key = JSON.stringify([row.achievementSetId, row.achievementName]);
-    if (seen.has(key)) return invalid();
-    seen.add(key);
-    if (!row.unlocked) continue;
-    if (
-      typeof row.unlockDate !== "string" ||
-      !/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/.test(row.unlockDate) ||
-      !Number.isFinite(Date.parse(row.unlockDate)) ||
-      Date.parse(row.unlockDate) <= 0
-    )
-      return invalid();
-    unlocked.push({
-      externalSetId: row.achievementSetId,
-      externalId: row.achievementName,
-      unlockTime: new Date(row.unlockDate).toISOString(),
-    });
+      !isRecord(record) ||
+      !Number.isInteger(record.totalUnlocked) ||
+      (record.totalUnlocked as number) < 0 ||
+      !Array.isArray(record.playerAchievements)
+    ) return invalid();
+    const before = unlocked.length;
+    for (const entry of record.playerAchievements) {
+      const row = isRecord(entry) ? entry.playerAchievement : undefined;
+      if (
+        !isRecord(row) ||
+        row.epicAccountId !== accountId ||
+        row.sandboxId !== sandboxId ||
+        typeof row.unlocked !== "boolean" ||
+        !id(row.achievementSetId) ||
+        !id(row.achievementName)
+      ) return invalid();
+      const key = JSON.stringify([row.achievementSetId, row.achievementName]);
+      if (seen.has(key)) return invalid();
+      seen.add(key);
+      if (!row.unlocked) continue;
+      if (
+        typeof row.unlockDate !== "string" ||
+        !/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/.test(row.unlockDate) ||
+        !Number.isFinite(Date.parse(row.unlockDate)) ||
+        Date.parse(row.unlockDate) <= 0
+      ) return invalid();
+      unlocked.push({
+        externalSetId: row.achievementSetId,
+        externalId: row.achievementName,
+        unlockTime: new Date(row.unlockDate).toISOString(),
+      });
+    }
+    if (unlocked.length - before !== record.totalUnlocked ||
+        unlocked.length > EPIC_ACHIEVEMENT_MAX_PER_GAME) return invalid();
   }
-  if (
-    unlocked.length !== record.totalUnlocked ||
-    unlocked.length > EPIC_ACHIEVEMENT_MAX_PER_GAME
-  )
-    return invalid();
   return unlocked.sort((a, b) =>
     JSON.stringify([a.externalSetId, a.externalId]).localeCompare(
       JSON.stringify([b.externalSetId, b.externalId])
