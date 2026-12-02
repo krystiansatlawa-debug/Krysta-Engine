@@ -48,7 +48,7 @@ export function SettingsRockstar() {
       try {
         const profile = await window.electron.getRockstarAccount();
         if (!active) return;
-        if (profile.connected) {
+        if (profile.connected && !profile.requiresReconnect && !profile.unverified) {
           setAccount(profile);
           setAwaitingLogin(false);
           setNotice(pl ? "Konto połączone. Możesz zsynchronizować gry i osiągnięcia." : "Account connected. You can sync games and achievements.");
@@ -105,8 +105,8 @@ export function SettingsRockstar() {
         setState({ ...scan, lastSync: result.lastSync });
         await updateLibrary();
       }
-      if (!profile.connected) {
-        setNotice(pl ? "Aby pobrać osiągnięcia, połącz konto Rockstar." : "Connect your Rockstar account to fetch achievements.");
+      if (!profile.connected || profile.requiresReconnect || profile.unverified) {
+        setNotice(profile.unverified ? (pl ? "Nie udało się potwierdzić sesji. Spróbuj ponownie." : "Session verification failed. Try again.") : (pl ? "Aby pobrać osiągnięcia, połącz ponownie konto Rockstar." : "Reconnect your Rockstar account to fetch achievements."));
         return;
       }
       const titles = [...new Set(scan.games.map((game) => game.id))].filter((id) => supportedAwards.has(id));
@@ -131,10 +131,11 @@ export function SettingsRockstar() {
       title="Rockstar Games"
       logo={<span style={{ fontWeight: "bold", color: "#ffab00" }}>R★</span>}
       loading={loading}
-      status={account?.connected ? (pl ? "Połączono" : "Connected") : awaitingLogin ? (pl ? "Logowanie" : "Signing in") : (pl ? "Niepołączono" : "Not connected")}
-      statusTone={account?.connected ? "success" : "neutral"}
+      status={awaitingLogin ? (pl ? "Logowanie" : "Signing in") : account?.requiresReconnect ? (pl ? "Wymagane ponowne połączenie" : "Reconnect required") : account?.unverified ? (pl ? "Sesja chwilowo niezweryfikowana" : "Session temporarily unverified") : account?.connected ? (pl ? "Połączono" : "Connected") : (pl ? "Niepołączono" : "Not connected")}
+      statusTone={account?.requiresReconnect || account?.unverified ? "warning" : account?.connected ? "success" : "neutral"}
       actions={account?.connected ? (
         <>
+          {account.requiresReconnect && <Button disabled={busy || awaitingLogin} onClick={() => void run("connect")}><LinkExternalIcon size={14} /> {pl ? "Połącz ponownie" : "Reconnect"}</Button>}
           <Button theme="outline" disabled={busy} onClick={() => void run("sync")}>
             <SyncIcon size={14} /> {pl ? "Synchronizuj" : "Sync"}
           </Button>
@@ -143,9 +144,12 @@ export function SettingsRockstar() {
           </Button>
         </>
       ) : (
-        <Button disabled={busy || awaitingLogin || state?.supported === false} onClick={() => void run("connect")}>
-          <LinkExternalIcon size={14} /> {pl ? "Połącz konto" : "Connect account"}
-        </Button>
+        <>
+          {account?.unverified && <Button theme="outline" disabled={busy || awaitingLogin} onClick={() => void run("sync")}><SyncIcon size={14} /> {pl ? "Spróbuj ponownie" : "Retry"}</Button>}
+          <Button disabled={busy || awaitingLogin || state?.supported === false} onClick={() => void run("connect")}>
+            <LinkExternalIcon size={14} /> {account?.requiresReconnect ? (pl ? "Połącz ponownie" : "Reconnect") : (pl ? "Połącz konto" : "Connect account")}
+          </Button>
+        </>
       )}
     >
       {account?.connected ? (

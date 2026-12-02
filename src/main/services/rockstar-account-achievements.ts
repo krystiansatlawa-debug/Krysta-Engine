@@ -1,4 +1,6 @@
 import { BrowserWindow, session } from "electron";
+import { setTimeout as delay } from "node:timers/promises";
+import { retryAccountRead } from "./account-session-retry";
 import type { AccountObserver } from "./achievements/account-achievement-baseline";
 import {
   fetchRockstarAwardedAchievements,
@@ -10,6 +12,18 @@ const profileUrl = "https://scapi.rockstargames.com/profile/getbasicprofile";
 let loginWindow: BrowserWindow | null = null;
 const awardCache = new Map<string, { awards: Awaited<ReturnType<typeof fetchRockstarAwardedAchievements>>; updatedAt: string }>();
 let accountGeneration = 0;
+let renewalWindow: BrowserWindow | null = null;
+let renewal: Promise<string | null> | null = null;
+let nextRenewalAt = 0;
+let lastProfile: { token: string; generation: number; profile: { rockstarId: string; username: string } } | null = null;
+class RockstarAuthRejected extends Error {}
+function resetRenewal() {
+  nextRenewalAt = 0;
+  lastProfile = null;
+  if (renewalWindow && !renewalWindow.isDestroyed()) renewalWindow.destroy();
+  renewalWindow = null;
+  renewal = null;
+}
 
 function authSession() {
   return session.fromPartition(rockstarPartition);
@@ -37,6 +51,7 @@ export async function connectRockstarAchievements() {
     return;
   }
   accountGeneration++;
+  resetRenewal();
   awardCache.clear();
   const win = new BrowserWindow({
     width: 980,
@@ -84,8 +99,59 @@ async function bearerToken(): Promise<string | null> {
   return valid?.value ?? null;
 }
 
-async function getRockstarProfile(token: string) {
-  const response = await fetch(profileUrl, {
+// Allow Rockstar's own site to renew its session; never manufacture a token.
+async function renewRockstarToken(generation: number) {
+  if (generation !== accountGeneration || loginWindow) return null;
+  if (renewal) return renewal;
+  if (Date.now() < nextRenewalAt) return null;
+  nextRenewalAt = Date.now() + 60_000;
+  const operation = (async () => {
+    const cookies = await authSession().cookies.get({});
+    if (generation !== accountGeneration || !cookies.some(cookie =>
+      authorizedRockstarUrl("https://" + (cookie.domain ?? "").replace(/^\./, "")) && !cookie.expirationDate ||
+      authorizedRockstarUrl("https://" + (cookie.domain ?? "").replace(/^\./, "")) && (cookie.expirationDate ?? 0) > Date.now() / 1000
+    )) return null;
+    const before = await bearerToken();
+    if (generation !== accountGeneration) return null;
+    const win = new BrowserWindow({
+      show: false,
+      webPreferences: { partition: rockstarPartition, nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true },
+    });
+    renewalWindow = win;
+    win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    const restrict = (event: Electron.Event, url: string) => {
+      if (!authorizedRockstarUrl(url)) event.preventDefault();
+    };
+    win.webContents.on("will-navigate", restrict);
+    win.webContents.on("will-redirect", restrict);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        (async () => {
+          await win.loadURL("https://www.rockstargames.com/");
+          for (let attempt = 0; attempt < 8 && generation === accountGeneration && !win.isDestroyed(); attempt++) {
+            const token = await bearerToken();
+            if (token && token !== before) return token;
+            await delay(500);
+          }
+          return null;
+        })(),
+        new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), 12_000); }),
+      ]);
+    } catch { return null; }
+    finally {
+      if (timer) clearTimeout(timer);
+      if (renewalWindow === win) renewalWindow = null;
+      if (!win.isDestroyed()) win.destroy();
+    }
+  })();
+  renewal = operation;
+  try { return await operation; }
+  finally { if (renewal === operation) renewal = null; }
+}
+
+async function getRockstarProfile(token: string, generation: number) {
+  const request = () => fetch(profileUrl, {
     method: "GET",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -96,7 +162,9 @@ async function getRockstarProfile(token: string) {
     credentials: "omit",
     signal: AbortSignal.timeout(15000),
   });
-  if (!response.ok) throw Error("Rockstar account session expired");
+  const response = await retryAccountRead(request, () => delay(1000), () => generation === accountGeneration);
+  if (response.status === 401) throw new RockstarAuthRejected("Rockstar authorization rejected");
+  if (!response.ok) throw Error(`Rockstar profile unavailable (HTTP ${response.status})`);
   const body = await response.text();
   if (body.length > 512 * 1024) throw Error("Invalid Rockstar profile response");
   const data: unknown = JSON.parse(body);
@@ -118,16 +186,44 @@ async function getRockstarProfile(token: string) {
   return { rockstarId, username };
 }
 
-export async function rockstarAccountState() {
-  if (process.platform !== "win32")
-    return { connected: false, username: null as string | null };
-  const token = await bearerToken();
-  if (!token) return { connected: false, username: null as string | null };
+async function resolveRockstarProfile(generation: number) {
+  let token = await bearerToken();
+  if (!token) token = await renewRockstarToken(generation);
+  if (generation !== accountGeneration) throw Error("Rockstar account changed");
+  if (!token) return null;
+  let profile: Awaited<ReturnType<typeof getRockstarProfile>>;
   try {
-    const profile = await getRockstarProfile(token);
-    return { connected: true, username: profile.username };
-  } catch {
-    return { connected: false, username: null as string | null };
+    profile = await getRockstarProfile(token, generation);
+  } catch (error) {
+    if (!(error instanceof RockstarAuthRejected)) throw error;
+    const renewed = await renewRockstarToken(generation);
+    if (!renewed) throw error;
+    token = renewed;
+    profile = await getRockstarProfile(token, generation);
+  }
+  if (generation !== accountGeneration || token !== await bearerToken()) throw Error("Rockstar account changed");
+  lastProfile = { generation, token, profile };
+  return { token, profile };
+}
+
+export async function rockstarAccountState(): Promise<{ connected: boolean; username: string | null; unverified?: boolean; requiresReconnect?: boolean }> {
+  if (process.platform !== "win32") return { connected: false, username: null };
+  const generation = accountGeneration;
+  try {
+    const resolved = await resolveRockstarProfile(generation);
+    if (!resolved) return { connected: false, username: null };
+    return { connected: true, username: resolved.profile.username };
+  } catch (error) {
+    if (generation !== accountGeneration) return { connected: false, username: null, unverified: true };
+    const previous = lastProfile;
+    const token = await bearerToken().catch(() => null);
+    const known = previous?.generation === generation && previous.token === token;
+    return {
+      connected: Boolean(known),
+      username: known ? previous!.profile.username : null,
+      unverified: !(error instanceof RockstarAuthRejected),
+      requiresReconnect: error instanceof RockstarAuthRejected,
+    };
   }
 }
 
@@ -137,9 +233,9 @@ export async function readRockstarAccountAwards(
 ) {
   if (process.platform !== "win32") throw Error("Windows only");
   const generation = accountGeneration;
-  const token = await bearerToken();
-  if (!token) throw Error("Connect your Rockstar Games account first");
-  const profile = await getRockstarProfile(token);
+  const resolved = await resolveRockstarProfile(generation);
+  if (!resolved) throw Error("Connect your Rockstar Games account first");
+  const { token, profile } = resolved;
   if (generation !== accountGeneration || token !== await bearerToken()) throw Error("Rockstar account changed");
   const key = JSON.stringify([profile.rockstarId, title]);
   try {
@@ -159,6 +255,7 @@ export async function readRockstarAccountAwards(
 
 export async function disconnectRockstarAchievements() {
   accountGeneration++;
+  resetRenewal();
   awardCache.clear();
   if (loginWindow && !loginWindow.isDestroyed()) loginWindow.close();
   await authSession().clearStorageData();
