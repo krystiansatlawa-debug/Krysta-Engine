@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fetchRockstarAwardedAchievements } from "./rockstar-achievement-client.js";
+import { fetchRockstarAwardedAchievements, RockstarAchievementHttpError } from "./rockstar-achievement-client.js";
 
 test("reads only verified Rockstar unlocks through first-party HTTPS endpoint", async () => {
   let requested = "";
@@ -36,4 +36,31 @@ test("rejects invalid account identifiers, tokens and denied access", async () =
   await assert.rejects(fetchRockstarAwardedAchievements(
     "rdr2", "123", "test-token", forbidden
   ), /expired or access denied/);
+});
+
+test("preserves HTTP status for authentication, access, rate limits and temporary server failures", async () => {
+  for (const status of [401, 403, 429, 503]) {
+    const mock = (async () => new Response(null, { status })) as typeof fetch;
+    await assert.rejects(
+      fetchRockstarAwardedAchievements("rdr2", "123", "test-token", mock),
+      (error: unknown) => error instanceof RockstarAchievementHttpError && error.status === status
+    );
+  }
+});
+
+test("rejects malformed or non-JSON responses without exposing response content", async () => {
+  const malformed = (async () => new Response("{private-response", {
+    headers: { "Content-Type": "application/json" },
+  })) as typeof fetch;
+  await assert.rejects(
+    fetchRockstarAwardedAchievements("rdr2", "123", "test-token", malformed),
+    { message: "Invalid Rockstar achievements JSON" }
+  );
+  const html = (async () => new Response("<html>sign in</html>", {
+    headers: { "Content-Type": "text/html" },
+  })) as typeof fetch;
+  await assert.rejects(
+    fetchRockstarAwardedAchievements("rdr2", "123", "test-token", html),
+    /not JSON/
+  );
 });
