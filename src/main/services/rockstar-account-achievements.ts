@@ -16,7 +16,7 @@ let accountGeneration = 0;
 let renewalWindow: BrowserWindow | null = null;
 let renewal: Promise<string | null> | null = null;
 let nextRenewalAt = 0;
-let lastProfile: { token: string; generation: number; profile: { rockstarId: string; username: string } } | null = null;
+let lastProfile: { checkedAt: number; token: string; generation: number; profile: { rockstarId: string; username: string } } | null = null;
 class RockstarAuthRejected extends Error {}
 function resetRenewal() {
   nextRenewalAt = 0;
@@ -192,6 +192,8 @@ async function resolveRockstarProfile(generation: number) {
   if (!token) token = await renewRockstarToken(generation);
   if (generation !== accountGeneration) throw Error("Rockstar account changed");
   if (!token) return null;
+  if (lastProfile && lastProfile.generation === generation && lastProfile.token === token && Date.now() - lastProfile.checkedAt < 60_000)
+    return { token, profile: lastProfile.profile };
   let profile: Awaited<ReturnType<typeof getRockstarProfile>>;
   try {
     profile = await getRockstarProfile(token, generation);
@@ -203,7 +205,7 @@ async function resolveRockstarProfile(generation: number) {
     profile = await getRockstarProfile(token, generation);
   }
   if (generation !== accountGeneration || token !== await bearerToken()) throw Error("Rockstar account changed");
-  lastProfile = { generation, token, profile };
+  lastProfile = { checkedAt: Date.now(), generation, token, profile };
   return { token, profile };
 }
 
@@ -271,7 +273,7 @@ export async function readRockstarAccountAwards(
       throw Error("Rockstar account changed");
     token = renewed;
     await verifyCurrent();
-    lastProfile = { generation, token, profile: renewedProfile };
+    lastProfile = { checkedAt: Date.now(), generation, token, profile: renewedProfile };
     awards = await read();
   }
   await verifyCurrent();
