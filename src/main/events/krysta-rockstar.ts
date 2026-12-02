@@ -32,9 +32,9 @@ const titles = [
   {
     id: "gtav-enhanced",
     title: "Grand Theft Auto V Enhanced",
-    aliases: ["GTA V Enhanced"],
-    keys: ["Grand Theft Auto V Enhanced"],
-    exe: ["PlayGTAV.exe", "GTA5_Enhanced.exe"],
+    aliases: ["GTA V Enhanced", "Grand Theft Auto V: Enhanced", "GTA 5 Enhanced"],
+    keys: ["Grand Theft Auto V Enhanced", "Grand Theft Auto V: Enhanced", "GTAV Enhanced", "GTAVEnhanced", "Grand Theft Auto V"],
+    exe: ["GTA5_Enhanced.exe", "PlayGTAV.exe"],
     steam: "3240220",
   },
   {
@@ -153,6 +153,7 @@ type Detected = {
 };
 const normalize = (s: string) =>
   s
+    .replace(/[™®©]/g, "")
     .normalize("NFKD")
     .toLowerCase()
     .replace(/[^a-z0-9]/g, "");
@@ -263,9 +264,12 @@ export async function scanRockstar() {
       records.push(record);
     }
     for (const row of records)
-      for (const name of [...t.keys, ...t.aliases]) {
-        const data = row.get(name.toLowerCase());
-        const p = localFolder(data?.get("installfolder"));
+      for (const [registryName, data] of row) {
+        if (![...t.keys, ...t.aliases].some(name => normalize(name) === normalize(registryName))) continue;
+        // Generic GTA V registry keys can also point to Enhanced. Its actual
+        // edition-specific executable is still mandatory below.
+        for (const value of [data.get("installfolder"), data.get("installlocation"), data.get("installdir")]) {
+        const p = localFolder(value);
         if (!p) continue;
         // Do not treat explicitly platform-specific installations as Rockstar-native.
         if (
@@ -302,6 +306,7 @@ export async function scanRockstar() {
             aliases: t.aliases,
           });
           break;
+        }
         }
       }
     if (matches.size === 1) games.push([...matches.values()][0]);
@@ -437,13 +442,13 @@ async function importRockstar(signal?: AbortSignal) {
         );
         const catalogueKey = levelKeys.game("steam", item.steamId);
         const matches = rows.filter(
-          ([k, g]) => k === catalogueKey || names.has(normalize(g.title))
+          ([k, g]) => k === catalogueKey || (g.shop === "custom" && g.objectId === "rockstar-" + item.id) || names.has(normalize(g.title))
         );
         if (exact.length === 1) {
           const [key, g] = exact[0];
           if (!g.hasActiveSteamImport && !g.hasActiveEpicImport && !g.epicInstallation &&
               g.source !== "steam" && g.source !== "epic" && !g.ubisoftAchievementObjectId &&
-              names.has(normalize(g.title))) {
+              (key === catalogueKey || g.objectId === "rockstar-" + item.id || names.has(normalize(g.title)))) {
             await gamesSublevel.put(key, { ...g, rockstarAchievementTitle: item.id, rockstarCatalogueId: item.steamId });
           }
           return "existing";
