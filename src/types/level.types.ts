@@ -132,6 +132,8 @@ export interface DownloadFile {
 }
 
 export interface Download {
+  /** Local provenance of the selected download option; not proof of installation. */
+  optionMetadata?: { id: string; title: string; source: string };
   epic?: EpicDownloadMetadata;
   shop: GameShop;
   objectId: string;
