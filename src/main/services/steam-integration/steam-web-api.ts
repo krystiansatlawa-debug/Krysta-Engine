@@ -52,7 +52,9 @@ export const steamWebApiGet = async ({
     url.searchParams.set(key, value);
   }
 
-  const response = await fetchImpl(url, { signal });
+  const timeout = AbortSignal.timeout(20_000);
+  const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  const response = await fetchImpl(url, { signal: requestSignal, redirect: "error" });
   const body = await readJsonBody(response);
 
   if (!response.ok) {
