@@ -139,13 +139,12 @@ export const loadState = async () => {
   void reconcileRecompilationDiscs();
   void syncRetroAchievementsEmulatorCredentials();
 
+  let epicStartup: Promise<void> = Promise.resolve();
   await HydraApi.setupApi().then(async () => {
     void ScreenshotInputService.refreshFeatureFlag();
-    try {
-      await initializeEpicIntegration();
-    } catch (err) {
+    epicStartup = initializeEpicIntegration().catch(err => {
       logger.warn("Epic integration initialization failed on startup", err);
-    }
+    });
     uploadGamesBatch();
 
     const { syncDownloadSourcesFromApi } = await import("./services/user");
@@ -256,7 +255,7 @@ export const loadState = async () => {
     if (HydraApi.isLoggedIn()) {
       void groupedSouvenirWorker.trigger();
       void startSteamSyncOnStartup();
-      void startEpicSyncOnStartup();
+      void epicStartup.then(() => startEpicSyncOnStartup()).catch(error => logger.warn("Epic startup sync unavailable", error));
     }
     if (process.platform === "win32") {
       enqueueStartupIntegration("ubisoft", async signal => {
