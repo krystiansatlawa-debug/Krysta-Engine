@@ -45,7 +45,7 @@ export function matchRockstarCatalogue(tables: readonly string[][], catalogue: r
       const name = normalize(row.displayName);
       const index = normalized.indexOf(name);
       return name && index >= 0 && normalized.lastIndexOf(name) === index
-        ? [{ id: String(index + 1), title: row.displayName, description: row.description, icon: row.icon }]
+        ? [{ id: String(index + 1), title: row.displayName, description: row.description ?? "", icon: row.icon }]
         : [];
     });
     if (definitions.length !== catalogue.length || new Set(definitions.map(d => d.id)).size !== definitions.length ||
