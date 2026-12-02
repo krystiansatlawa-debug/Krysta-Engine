@@ -173,7 +173,7 @@ async function fixture(
     showOpenDialog: async (_options: ExecutableDialogOptions) => ({
       filePaths: [] as string[],
     }),
-    getUnlockedAchievements: async (objectId: string, shop: string) => {
+    getUnlockedAchievements: async (objectId: string, shop: string, _force = false): Promise<UserAchievement[]> => {
       calls.push(["achievements", shop, objectId]);
       return [];
     },
@@ -1244,4 +1244,47 @@ it("handles a failed transfer cancellation for the operational copy", async (t) 
   Reflect.deleteProperty(state.bridge, "cancelGameTransfer");
   await React.act(async () => state.details.cancelTransfer());
   assert.equal(reported.length, 1);
+});
+
+it("manually refreshes the selected Epic account once and replaces the visible achievement list", async (t) => {
+  const state = await fixture(t, [epic]);
+  const rows = [{ name: "unlocked", unlocked: true, unlockTime: 123 }] as UserAchievement[];
+  let count = 0;
+  const pending = deferred<UserAchievement[]>();
+  state.bridge.getUnlockedAchievements = async (id, shop, force) => {
+    assert.equal(id, epic.objectId);
+    assert.equal(shop, "epic");
+    assert.equal(force, true);
+    count++;
+    return pending.promise;
+  };
+  let first!: Promise<boolean>;
+  let second!: Promise<boolean>;
+  await React.act(async () => {
+    first = state.details.refreshAchievements();
+    second = state.details.refreshAchievements();
+    await Promise.resolve();
+  });
+  assert.equal(first, second);
+  assert.equal(count, 1);
+  assert.equal(state.details.achievementsRefreshing, true);
+  await React.act(async () => {
+    pending.resolve(rows);
+    assert.equal(await first, true);
+  });
+  assert.deepEqual(state.details.achievements, rows);
+  assert.equal(state.details.achievementsRefreshing, false);
+  assert.equal(state.details.achievementsRefreshFailed, false);
+});
+
+it("reports a failed account refresh as unavailable rather than a false zero", async (t) => {
+  const state = await fixture(t, [epic]);
+  state.bridge.getUnlockedAchievements = async () => { throw Error("Account unavailable"); };
+  await React.act(async () => { assert.equal(await state.details.refreshAchievements(), false); });
+  assert.equal(state.details.achievements, null);
+  assert.equal(state.details.achievementsRefreshFailed, true);
+  state.bridge.getUnlockedAchievements = async () => [];
+  await React.act(async () => { assert.equal(await state.details.refreshAchievements(), true); });
+  assert.deepEqual(state.details.achievements, []);
+  assert.equal(state.details.achievementsRefreshFailed, false);
 });
