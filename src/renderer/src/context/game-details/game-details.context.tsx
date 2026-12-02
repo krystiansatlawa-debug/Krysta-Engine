@@ -174,7 +174,7 @@ export function GameDetailsContextProvider({
 
   useEffect(() => {
     const members = presentation?.members ?? (game ? [game] : []);
-    const eligible = members.filter(
+    const eligible = isNativeAccountRoute ? [] : members.filter(
       (member) =>
         member.shop === "steam" ||
         (member.shop === "epic" && member.hasActiveEpicImport)
@@ -191,13 +191,21 @@ export function GameDetailsContextProvider({
       if (member.shop === "epic")
         void window.electron
           .syncEpicGameOnGamePage?.(member.objectId)
+          .then(async (ok) => {
+            if (!ok || pageSyncKey.current !== key || achievementShop !== member.shop || achievementObjectId !== member.objectId) return;
+            const entries = await window.electron.getUnlockedAchievements(member.objectId, member.shop);
+            if (pageSyncKey.current === key && entries) {
+              achievementUpdateCountRef.current += 1;
+              setAchievements(entries);
+            }
+          })
           .catch(() => {});
       else
         void window.electron
           .syncSteamGameOnGamePage?.(member.objectId)
           .catch(() => {});
     }
-  }, [presentation, game, shop, objectId, userDetails?.id]);
+  }, [presentation, game, shop, objectId, userDetails?.id, isNativeAccountRoute, achievementShop, achievementObjectId, setAchievements]);
 
   const updateGame = useCallback(async () => {
     const requestId = ++gameRequestId.current;
@@ -549,6 +557,7 @@ export function GameDetailsContextProvider({
   }, [location]);
 
   useEffect(() => {
+    if (isNativeAccountRoute) return;
     const members =
       presentation?.availableShops.includes("steam") &&
       presentation.availableShops.includes("epic")
@@ -585,6 +594,7 @@ export function GameDetailsContextProvider({
     userDetails,
     presentation,
     setAchievements,
+    isNativeAccountRoute,
   ]);
 
   useEffect(() => {

@@ -23,6 +23,7 @@ import {
 const COMBINED_ACHIEVEMENTS_TIMEOUT_MS = 5_000;
 
 const nativeAccountRecord = async (shop: GameShop, objectId: string) => {
+  if (shop !== "steam" && shop !== "custom") return undefined;
   const game = await gamesSublevel?.get(levelKeys.game(shop, objectId)).catch(() => undefined);
   if (!game || game.isDeleted || game.hasActiveSteamImport || game.hasActiveEpicImport ||
       game.epicInstallation || game.source === "steam" || game.source === "epic") return undefined;
@@ -313,6 +314,12 @@ const getUnlockedAchievementsEvent = async (
   shop: GameShop,
   force = false
 ): Promise<UserAchievement[]> => {
+  if (force === true && shop === "epic") {
+    const { syncEpicGameOnGamePage } = await import("@main/services/epic");
+    await syncEpicGameOnGamePage(objectId);
+    UnlockedAchievementsCache.invalidate(shop, objectId);
+    return getUnlockedAchievements(objectId, shop, false);
+  }
   if (force === true && shop === "steam") {
     const native = await nativeAccountRecord(shop, objectId);
     if (native?.ubisoftAchievementObjectId || native?.rockstarAchievementTitle)
