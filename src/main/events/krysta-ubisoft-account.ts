@@ -329,26 +329,49 @@ async function syncInternal() {
       ...patch,
     });
     }
-    // Existing catalogue entries are linked only through a verified installation,
-    // never by a matching name alone. Keep real Steam/Epic imports independent.
-    if (installed) {
-      const candidates = existing.filter(([otherKey, record]) => {
-        if (otherKey === key || record.isDeleted || !record.executablePath ||
-            record.hasActiveSteamImport || record.hasActiveEpicImport ||
-            record.epicInstallation || record.source === "steam" || record.source === "epic" ||
-            record.rockstarAchievementTitle || norm(record.title) !== norm(item.title)) return false;
-        const rel = win32.relative(installed.path, record.executablePath);
-        return !!rel && rel !== ".." && !rel.startsWith("..\\") && !win32.isAbsolute(rel);
-      });
-      if (candidates.length === 1 && account === current) {
-        await updateGameRecord(candidates[0][0], { ubisoftAchievementObjectId: objectId });
-      }
-    }
+
   };
   // Bounded artwork and database work: avoid hundreds of concurrent requests.
   for (let offset = 0; offset < games.length; offset += 3) {
     if (account !== current) throw Error("Account changed");
     await Promise.all(games.slice(offset, offset + 3).map(importItem));
+  }
+  // Match existing library entries against verified local installations,
+  // even when the catalogue title differs. Do not equate catalogue and account IDs.
+  const ownedByInstall = new Map<string, OwnedGame[]>();
+  for (const item of games) {
+    const installed = matchUbisoftInstallation(item.title, local.games);
+    if (!installed) continue;
+    const matches = ownedByInstall.get(installed.id) ?? [];
+    matches.push(item);
+    ownedByInstall.set(installed.id, matches);
+  }
+  for (const [key, record] of existing) {
+    if (account !== current) throw Error("Account changed");
+    if (record.isDeleted || !record.executablePath ||
+        record.hasActiveSteamImport || record.hasActiveEpicImport ||
+        record.epicInstallation || record.source === "steam" || record.source === "epic" ||
+        record.rockstarAchievementTitle || record.shop === "launchbox" ||
+        /^(?:ubi-owned-|ubisoft-)/.test(record.objectId)) continue;
+    const installations = local.games.filter(installed => {
+      const rel = win32.relative(installed.path, record.executablePath!);
+      return !!rel && rel !== ".." && !rel.startsWith("..\\") && !win32.isAbsolute(rel);
+    });
+    if (installations.length !== 1) continue;
+    const installed = installations[0];
+    const owned = ownedByInstall.get(installed.id) ?? [];
+    // A verified launcher path suffices for the platform icon. Account progress
+    // needs a separate unambiguous ownership and title match.
+    const matchingOwned = owned.filter(item => norm(item.title) === norm(record.title));
+    const accountGame = matchingOwned.length === 1 ? matchingOwned[0] : undefined;
+    const achievementId = accountGame
+      ? "ubi-owned-" + createHash("sha256").update(current.userId + ":" + accountGame.id).digest("hex").slice(0, 32)
+      : undefined;
+    await updateGameRecord(key, {
+      ubisoftInstallPath: installed.path,
+      ubisoftLauncherId: installed.id,
+      ...(achievementId ? { ubisoftAchievementObjectId: achievementId } : {}),
+    });
   }
   if (account !== current) throw Error("Account changed");
   lastSync = new Date().toISOString();
