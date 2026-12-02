@@ -1,4 +1,5 @@
 name: Krysta Release
+# Retry 1.0.66 from current main with aligned cloud IPC declarations, Steam category layout and renderer stability fixes.
 # Retry 1.0.66 after aligning renderer IPC type declarations.
 # Release achievement source diagnostics and preceding achievement/recording fixes.
 # Release auxiliary-window viewport and foreground-game fixes.
@@ -181,5 +182,5 @@ jobs:
           $files += 'dist/krysta-launcher-1.0.66-sha256.txt'
           if (Test-Path -LiteralPath 'dist/latest.yml') { $files += 'dist/latest.yml' }
           $files += @(Get-ChildItem -Path 'dist/*.blockmap' -File | ForEach-Object { $_.FullName })
-          gh release create $tag @files --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'Krysta Launcher 1.0.66 - Integracje i Krysta Cloud' --latest --notes 'Usprawniono synchronizacje startowa Steam, Epic Games, Ubisoft Connect i Rockstar Games, wykrywanie Ubisoft oraz GTA V Enhanced, odczyt osiagniec i polskie opisy, obsluge bledow Steam i Rockstar. Krysta Cloud: szybsze porownywanie zapisow, priorytet przy otwarciu gry i trwale zapamietywanie ostatniej synchronizacji. Instalator i portable Windows x64.'
+          gh release create $tag @files --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'Krysta Launcher 1.0.66 - Integracje i Krysta Cloud' --latest --notes 'Usprawniono synchronizacje startowa Steam, Epic Games, Ubisoft Connect i Rockstar Games, wykrywanie Ubisoft oraz GTA V Enhanced, odczyt osiagniec i polskie opisy, obsluge bledow Steam i Rockstar. Krysta Cloud: szybsze porownywanie zapisow, priorytet przy otwarciu gry i trwale zapamietywanie ostatniej synchronizacji. Poprawiono takze menu kategorii Steam oraz stabilnosc glownego okna. Instalator i portable Windows x64.'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
