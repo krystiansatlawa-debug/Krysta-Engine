@@ -50,6 +50,15 @@ const startGameDownload = async (
     const download: Download = {
       shop,
       objectId,
+      ...(payload.optionMetadata && typeof payload.optionMetadata.id === "string" &&
+        typeof payload.optionMetadata.title === "string" &&
+        typeof payload.optionMetadata.source === "string" ? {
+        optionMetadata: {
+          id: payload.optionMetadata.id.slice(0, 256),
+          title: payload.optionMetadata.title.slice(0, 512),
+          source: payload.optionMetadata.source.slice(0, 256),
+        },
+      } : {}),
       status: "paused",
       progress: 0,
       bytesDownloaded: 0,
