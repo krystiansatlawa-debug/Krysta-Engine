@@ -21,11 +21,25 @@ export function KrystaRockstarAchievements({ gameId }: { gameId: string }) {
   }, []);
   useEffect(() => {
     let alive = true;
-    void window.electron.getRockstarAccount().then((state) => {
-      if (alive) setAccount(state);
-    }).catch(() => {});
+    setSnapshot(null);
+    setError("");
+    setBusy(true);
+    void (async () => {
+      try {
+        const state = await window.electron.getRockstarAccount();
+        if (!alive) return;
+        setAccount(state);
+        if (!state.connected) return;
+        const result = await window.electron.getRockstarAccountAwards(gameId);
+        if (alive) setSnapshot(result);
+      } catch (err) {
+        if (alive) setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        if (alive) setBusy(false);
+      }
+    })();
     return () => { alive = false; };
-  }, []);
+  }, [gameId]);
   const sync = async () => {
     setBusy(true);
     setError("");
