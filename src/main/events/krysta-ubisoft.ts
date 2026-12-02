@@ -2,11 +2,21 @@ import { gamesSublevel, gamesShopAssetsSublevel, levelKeys } from "@main/level";
 import { ipcMain, shell } from "electron";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { existsSync, readdirSync } from "node:fs";
+import { readdirSync } from "node:fs";
+import { stat, readdir } from "node:fs/promises";
 import { win32 } from "node:path";
 
 const exec = promisify(execFile);
-export async function scanUbisoft() {
+let activeScan: ReturnType<typeof scanUbisoftInternal> | null = null;
+export function scanUbisoft() {
+  if (activeScan) return activeScan;
+  const task = scanUbisoftInternal();
+  activeScan = task;
+  const clear = () => { if (activeScan === task) activeScan = null; };
+  void task.then(clear, clear);
+  return task;
+}
+async function scanUbisoftInternal() {
   if (process.platform !== "win32")
     return { supported: false, installed: false, games: [] };
   const query = async (key: string, args: string[] = []) => {
@@ -37,8 +47,9 @@ export async function scanUbisoft() {
   for (const raw of results) {
     let entry: { id: string; path: string; title?: string } | undefined;
     const commit = () => {
-      if (!entry || !entry.path || !win32.isAbsolute(entry.path) || !existsSync(entry.path)) return;
-      if (!candidates.has(entry.id)) candidates.set(entry.id, entry);
+      if (!entry || !entry.path || !win32.isAbsolute(entry.path)) return;
+      const key = entry.id + ":" + entry.path.toLowerCase();
+      if (!candidates.has(key)) candidates.set(key, entry);
     };
     for (const line of raw.split(/\r?\n/)) {
       const key = line.trim();
@@ -64,15 +75,19 @@ export async function scanUbisoft() {
   ];
   // Limit concurrent registry processes; no whole-drive filesystem crawl.
   const entries = [...candidates.values()];
-  for (let offset = 0; offset < entries.length; offset += 8) {
-    await Promise.all(entries.slice(offset, offset + 8).map(async item => {
+  for (let offset = 0; offset < entries.length; offset += 3) {
+    await Promise.all(entries.slice(offset, offset + 3).map(async item => {
+      const info = await stat(item.path).catch(() => null);
+      if (!info?.isDirectory()) return;
       let title = item.title;
       if (!title) {
-        const names = await Promise.all(uninstallRoots.map(root =>
-          query(root + "\\Uplay Install " + item.id, ["/v", "DisplayName"])));
-        title = names.map(name => name.match(/DisplayName\s+REG_\w+\s+(.+)/i)?.[1]?.trim()).find(Boolean);
+        for (const root of uninstallRoots) {
+          const name = await query(root + "\\Uplay Install " + item.id, ["/v", "DisplayName"]);
+          title = name.match(/DisplayName\s+REG_\w+\s+(.+)/i)?.[1]?.trim();
+          if (title) break;
+        }
       }
-      games.set(item.id, { id: item.id, path: item.path, title: title || win32.basename(item.path) });
+      if (!games.has(item.id)) games.set(item.id, { id: item.id, path: item.path, title: title || win32.basename(item.path) });
     }));
   }
   const installed = Boolean(protocol.trim()) || games.size > 0;
@@ -133,7 +148,7 @@ ipcMain.handle("krysta:ubisoft-import", async () => {
       playTimeInMilliseconds: 0,
       lastTimePlayed: null,
       addedToLibraryAt: new Date(),
-      executablePath: findUbisoftExecutable(item.path, item.title),
+      executablePath: await findUbisoftExecutableAsync(item.path, item.title),
       executablePathUpdatedAt: new Date(),
       launchOptions: null,
       favorite: false,
@@ -178,6 +193,19 @@ export function findUbisoftExecutable(
     return null;
   }
 }
+export async function findUbisoftExecutableAsync(folder: string, title: string): Promise<string | null> {
+  const dirs = [folder, ...["bin", "bin64", "Binaries\\Win64", "Win64", "game"].map(dir => win32.join(folder, dir))];
+  const lists = await Promise.all(dirs.map(async dir => {
+    const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+    return entries.filter(e => e.isFile() && /\.exe$/i.test(e.name) &&
+      !/unins|setup|install|crash|report|redist|benchmark|launcher|updater|anticheat/i.test(e.name))
+      .map(e => win32.join(dir, e.name));
+  }));
+  const files = lists.flat();
+  const exact = files.filter(f => normalizeUbisoftTitle(win32.parse(f).name) === normalizeUbisoftTitle(title));
+  return exact.length === 1 ? exact[0] : files.length === 1 ? files[0] : null;
+}
+
 export function normalizeUbisoftTitle(title: string) {
   return title.replace(/[™®©]/g, "").normalize("NFKD").replace(/\p{M}/gu, "")
     .toLowerCase().replace(/[^a-z0-9]/g, "");
