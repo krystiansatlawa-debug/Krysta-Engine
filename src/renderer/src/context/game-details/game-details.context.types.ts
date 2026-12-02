@@ -40,6 +40,7 @@ export interface GameDetailsContext {
   achievementsRefreshing: boolean;
   achievementsRefreshFailed: boolean;
   accountAchievements: boolean;
+  achievementIdentity?: { shop: GameShop; objectId: string };
   refreshAchievements: () => Promise<boolean>;
   hasNSFWContentBlocked: boolean;
   lastDownloadedOption: GameRepack | null;
