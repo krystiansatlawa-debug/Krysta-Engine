@@ -15,48 +15,67 @@ export async function scanUbisoft() {
         await exec("reg.exe", ["query", key, ...args], {
           windowsHide: true,
           timeout: 10000,
+          maxBuffer: 4 * 1024 * 1024,
         })
       ).stdout;
     } catch {
       return "";
     }
   };
-  const base = "HKLM\\SOFTWARE\\WOW6432Node\\Ubisoft\\Launcher";
-  const roots = await Promise.all(
-    [base, "HKLM\\SOFTWARE\\Ubisoft\\Launcher"].map(async (root) => ({
-      root,
-      raw: await query(root + "\\Installs"),
-    }))
-  );
+  // Read each registry subtree once, including per-user and native installs.
+  const roots = [
+    "HKLM\\SOFTWARE\\WOW6432Node\\Ubisoft\\Launcher",
+    "HKLM\\SOFTWARE\\Ubisoft\\Launcher",
+    "HKCU\\SOFTWARE\\Ubisoft\\Launcher",
+    "HKCU\\SOFTWARE\\WOW6432Node\\Ubisoft\\Launcher",
+  ];
+  const [results, protocol] = await Promise.all([
+    Promise.all(roots.map(root => query(root + "\\Installs", ["/s"]))),
+    query("HKCR\\uplay\\shell\\open\\command"),
+  ]);
+  const candidates = new Map<string, { id: string; path: string; title?: string }>();
+  for (const raw of results) {
+    let entry: { id: string; path: string; title?: string } | undefined;
+    const commit = () => {
+      if (!entry || !entry.path || !win32.isAbsolute(entry.path) || !existsSync(entry.path)) return;
+      if (!candidates.has(entry.id)) candidates.set(entry.id, entry);
+    };
+    for (const line of raw.split(/\r?\n/)) {
+      const key = line.trim();
+      if (/^HKEY_/i.test(key)) {
+        commit();
+        const id = /\\Installs\\(\d+)\s*$/i.exec(key)?.[1];
+        entry = id ? { id, path: "" } : undefined;
+        continue;
+      }
+      if (!entry) continue;
+      const path = /^\s*(?:InstallDir|InstallLocation)\s+REG_(?:SZ|EXPAND_SZ)\s+(.+)\s*$/i.exec(line)?.[1]?.trim();
+      if (path) entry.path = path.replace(/%([^%]+)%/g, (original, name: string) => process.env[name] ?? original);
+      const title = /^\s*(?:DisplayName|GameName|Name)\s+REG_SZ\s+(.+)$/i.exec(line)?.[1]?.trim();
+      if (title) entry.title = title;
+    }
+    commit();
+  }
   const games = new Map<string, { id: string; title: string; path: string }>();
-  await Promise.all(
-    roots.flatMap(({ raw }) =>
-      raw
-        .split(/\r?\n/)
-        .filter((line) => /\\Installs\\\d+\s*$/.test(line))
-        .map(async (line) => {
-          const key = line.trim();
-          const id = key.split("\\").pop()!;
-          const rawPath = await query(key, ["/v", "InstallDir"]);
-          const path = rawPath
-            .match(/InstallDir\s+REG_\w+\s+(.+)/i)?.[1]
-            ?.trim();
-          if (!path || !existsSync(path)) return;
-          const name = await query(
-            "HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Uplay Install " +
-              id,
-            ["/v", "DisplayName"]
-          );
-          const title =
-            name.match(/DisplayName\s+REG_\w+\s+(.+)/i)?.[1]?.trim() ||
-            win32.basename(path);
-          games.set(id, { id, title, path });
-        })
-    )
-  );
-  const installed = Boolean(
-    (await query("HKCR\\uplay\\shell\\open\\command")).trim()
-  );
+  const uninstallRoots = [
+    "HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+    "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+    "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+  ];
+  // Limit concurrent registry processes; no whole-drive filesystem crawl.
+  const entries = [...candidates.values()];
+  for (let offset = 0; offset < entries.length; offset += 8) {
+    await Promise.all(entries.slice(offset, offset + 8).map(async item => {
+      let title = item.title;
+      if (!title) {
+        const names = await Promise.all(uninstallRoots.map(root =>
+          query(root + "\\Uplay Install " + item.id, ["/v", "DisplayName"])));
+        title = names.map(name => name.match(/DisplayName\s+REG_\w+\s+(.+)/i)?.[1]?.trim()).find(Boolean);
+      }
+      games.set(item.id, { id: item.id, path: item.path, title: title || win32.basename(item.path) });
+    }));
+  }
+  const installed = Boolean(protocol.trim()) || games.size > 0;
   return {
     supported: true,
     installed,
@@ -159,15 +178,25 @@ export function findUbisoftExecutable(
     return null;
   }
 }
+export function normalizeUbisoftTitle(title: string) {
+  return title.normalize("NFKD").replace(/[™®©]/g, "").replace(/\p{M}/gu, "")
+    .toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+export function matchUbisoftInstallation(
+  title: string,
+  games: Awaited<ReturnType<typeof scanUbisoft>>["games"]
+) {
+  const name = normalizeUbisoftTitle(title);
+  if (!name) return null;
+  const exact = games.filter(g => normalizeUbisoftTitle(g.title) === name);
+  if (exact.length) return exact.length === 1 ? exact[0] : null;
+  const folder = games.filter(g => normalizeUbisoftTitle(win32.basename(g.path)) === name);
+  return folder.length === 1 ? folder[0] : null;
+}
+
 export async function ubisoftLocalMatch(title: string) {
-  const norm = (s: string) =>
-    s
-      .normalize("NFKD")
-      .toLowerCase()
-      .replace(/[^a-z0-9]/g, "");
-  const result = await scanUbisoft();
-  const matches = result.games.filter((g) => norm(g.title) === norm(title));
-  return matches.length === 1 ? matches[0] : null;
+  return matchUbisoftInstallation(title, (await scanUbisoft()).games);
 }
 ipcMain.handle("krysta:ubisoft-install", async (_e, objectId: unknown) => {
   if (
@@ -180,7 +209,7 @@ ipcMain.handle("krysta:ubisoft-install", async (_e, objectId: unknown) => {
   const result = await scanUbisoft();
   if (!result.installed) throw Error("Install Ubisoft Connect first");
   // Numeric locally verified ID only; account GraphQL IDs are not necessarily launcher IDs.
-  const match = await ubisoftLocalMatch(game.title);
+  const match = matchUbisoftInstallation(game.title, result.games);
   if (match) {
     await shell.openExternal("uplay://launch/" + match.id + "/0");
     return "launched";
