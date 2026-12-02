@@ -383,7 +383,7 @@ async function syncInternal(signal?: AbortSignal) {
     // A verified launcher path suffices for the platform icon. Account progress
     // needs a separate unambiguous ownership and title match.
     const matchingOwned = owned.filter(item => norm(item.title) === norm(record.title));
-    const accountGame = matchingOwned.length === 1 ? matchingOwned[0] : undefined;
+    const accountGame = matchingOwned.length === 1 ? matchingOwned[0] : owned.length === 1 ? owned[0] : undefined;
     const achievementId = accountGame
       ? "ubi-owned-" + createHash("sha256").update(current.userId + ":" + accountGame.id).digest("hex").slice(0, 32)
       : undefined;
@@ -443,7 +443,16 @@ async function getUbisoftAchievementsInternal(
   if (!game || game.isDeleted) throw Error("Game not found");
   if (!games.length) await loadOwnedGames();
   if (account !== current) throw Error("Account changed");
-  const spaceId = resolveAchievementSpace(current.userId, objectId, game.title);
+  let spaceId: string;
+  try {
+    spaceId = resolveAchievementSpace(current.userId, objectId, game.title);
+  } catch {
+    // A persisted library can predate a game or its achievement space ID.
+    await loadOwnedGames();
+    if (account !== current) throw Error("Account changed");
+    spaceId = resolveAchievementSpace(current.userId, objectId, game.title);
+    persist();
+  }
   const locale = await achievementLocale();
   if (account !== current) throw Error("Account changed");
   const cacheKey = JSON.stringify([current.userId, spaceId, locale]);
