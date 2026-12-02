@@ -666,7 +666,10 @@ async function backupGame(
     if (files.length > 5000) throw Error("Too many save files");
     if (files.some((p) => within(root, p)))
       throw Error("Save files overlap cloud folder");
-    let comparison: Comparison = beforeUpdate
+    // For online Drive, check the authoritative manifest first. A matching
+    // remote snapshot does not need another full read of the staged local copy.
+    const deferLocalComparison = !beforeUpdate && provider === "google" && net.isOnline();
+    let comparison: Comparison = beforeUpdate || deferLocalComparison
       ? { state: "no-backup", version: undefined, localFiles: files.length, cloudFiles: 0 }
       : await compareSaves(base, root, files);
     // A smaller detected save set can indicate accidental deletion or a failed scan.
@@ -718,21 +721,11 @@ async function backupGame(
         throw Error("SAVE_CONFLICT: Brakuje lokalnych plików zapisów. Poprzednia kopia w chmurze została zachowana.");
       // Legacy Google snapshots already carry SHA-256 values. Avoid a new
       // upload when the verified current files match the remote manifest.
-      if(provider==="google" && head && head.files.length===files.length){
-        const localPaths=new Map(files.map(file=>[comparablePath(file),file]));
-        let same=true;
-        const seen=new Set<string>();
-        for(const entry of head.files){
-          const file=localPaths.get(comparablePath(entry.original));
-          if(!file||seen.has(file)||!entry.sha256||await fileHash(file)!==entry.sha256){same=false;break;}
-          seen.add(file);
-        }
-        if(same){
-          await rememberPrivateSyncHead(key,identity!,head.id).catch(()=>{});
-          confirmSaveSync(key,identity!,head.id);
-          await clearCloudIssue(identity!+":"+key,"Zapisy gry");
-          return false;
-        }
+      if (provider === "google" && head && await compareManifestHashes(files, head.files, key, signal) === true) {
+        await rememberPrivateSyncHead(key,identity!,head.id).catch(()=>{});
+        confirmSaveSync(key,identity!,head.id);
+        await clearCloudIssue(identity!+":"+key,"Zapisy gry");
+        return false;
       }
       if (comparison.state === "same" && remote[0] && remote[0].id === comparison.version) {
         await rememberPrivateSyncHead(key,identity!,remote[0].id).catch(error=>console.warn("[Krysta Cloud] Cannot store sync head",error));
@@ -745,6 +738,12 @@ async function backupGame(
       if (provider !== "google" && remote.length && remote[0]?.id !== comparison.version && await privateSyncHeads.get(privateSyncHeadKey(key,identity!)) !== remote[0]?.id)
         throw Error("SAVE_CONFLICT: Wykryto kopię z innego komputera. Wybierz wersję w menu Chmura.");
 
+    }
+    if (deferLocalComparison) {
+      const localComparison = await compareSaves(base, root, files);
+      if (automatic && localComparison.cloudFiles > files.length)
+        throw Error("SAVE_CONFLICT: Wykryto mniej plików zapisów niż w poprzedniej kopii. Sprawdź historię w menu Chmura.");
+      comparison = { ...localComparison, version: comparison.version ?? localComparison.version };
     }
     if (
       automatic &&
@@ -1739,6 +1738,48 @@ async function fileHash(file: string) {
   return h.digest("hex");
 }
 const comparablePath = (p: string) => nativePathKey(p);
+// null means the manifest or file state cannot prove equality; use the full
+// existing verification path. Never infer equality from a name or timestamp.
+async function compareManifestHashes(
+  files: string[],
+  entries: readonly {original: string; size: number; sha256?: string}[],
+  key: string,
+  signal?: AbortSignal
+): Promise<boolean | null> {
+  if (!files.length || entries.some(entry => !/^[a-f0-9]{64}$/i.test(entry.sha256 ?? ""))) return null;
+  if (files.length !== entries.length) return false;
+  const local = new Map(files.map(file => [comparablePath(file), file]));
+  if (local.size !== files.length) return null;
+  const seen = new Set<string>();
+  const verified: {file: string; before: Awaited<ReturnType<typeof fs.lstat>>}[] = [];
+  const unchanged = (a: Awaited<ReturnType<typeof fs.lstat>>, b: Awaited<ReturnType<typeof fs.lstat>>) =>
+    b.isFile() && !b.isSymbolicLink() && a.size === b.size && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs && a.ino === b.ino;
+  try {
+    for (const entry of entries) {
+      signal?.throwIfAborted();
+      if (isTrackedGameKeyRunning(key)) return null;
+      const file = local.get(comparablePath(entry.original));
+      if (!file) return false;
+      if (seen.has(file)) return null;
+      seen.add(file);
+      const before = await fs.lstat(file);
+      if (!before.isFile() || before.isSymbolicLink() || await fs.realpath(file) !== file) return null;
+      if (before.size !== entry.size) return false;
+      if (await fileHash(file) !== entry.sha256!.toLowerCase()) return false;
+      if (!unchanged(before, await fs.lstat(file))) return null;
+      verified.push({file,before});
+    }
+    for (const {file,before} of verified) {
+      signal?.throwIfAborted();
+      if (isTrackedGameKeyRunning(key) || !unchanged(before,await fs.lstat(file))) return null;
+    }
+    return !isTrackedGameKeyRunning(key);
+  } catch (error) {
+    signal?.throwIfAborted();
+    return null;
+  }
+}
+
 // Existing copies retain their old layout. For new native manifests use Hydra's
 // original approved-rule resolver. Do not write to paths supplied by Drive.
 async function resolvePrivateSaveMapping(
@@ -1927,6 +1968,20 @@ ipcMain.handle(
           return {...result,state:decision === "same" ? "same" : "different"};
         }
         if (!files.length) return result;
+        if (provider === "google") {
+          const same = await compareManifestHashes(files,remote.files,key);
+          if (same !== null && !isTrackedGameKeyRunning(key)) {
+            if (same) {
+              await rememberPrivateSyncHead(key,identity,remote.id).catch(()=>{});
+              confirmSaveSync(key,identity,remote.id);
+              await clearCloudIssue(identity+":"+key,"Zapisy gry");
+            } else {
+              confirmedSaveSync.delete(key);
+              await reportCloudIssue(identity+":"+key,"Zapisy gry","SAVE_CONFLICT","Krysta Cloud");
+            }
+            return {...result,state:same ? "same" : "different"};
+          }
+        }
         await safeDirectory(root, base);
         const temp = path.join(base, ".compare-" + randomUUID());
         await fs.mkdir(temp);
