@@ -40,6 +40,7 @@ import { isAchievementConcealed } from "@shared";
 import { ControllerSupportSection } from "./controller-support-section";
 import { LeaderboardSection } from "../leaderboard/leaderboard-section";
 import { AchievementsSkeletonList } from "./achievements-skeleton-list";
+import { AchievementSourceIndicator } from "./achievement-source-indicator";
 
 const ProtonDBSection = lazy(async () => {
   const mod = await import("./protondb-section");
@@ -132,6 +133,8 @@ export function Sidebar() {
 
   const {
     gameTitle,
+    game,
+    isGameRunning,
     shopDetails,
     objectId,
     shop,
@@ -303,6 +306,15 @@ export function Sidebar() {
               : t("achievements")
           }
         >
+          {achievementsCount > 0 && objectId && (
+            <AchievementSourceIndicator
+              key={`${game?.shop ?? shop}:${game?.objectId ?? objectId}`}
+              shop={game?.shop ?? shop}
+              objectId={game?.objectId ?? objectId}
+              running={isGameRunning}
+              pl={pl}
+            />
+          )}
           <ul className="list">
             <RetroAchievementsConnectBanner />
 

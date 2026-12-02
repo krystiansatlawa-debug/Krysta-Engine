@@ -2223,6 +2223,8 @@ contextBridge.exposeInMainWorld("electron", {
       shop,
       userId
     ),
+  getAchievementSourceStatus: (objectId: string, shop: GameShop): Promise<{ state: "detected" | "waiting" | "unavailable" | "account" | "paused" | "error"; sources: string[]; count: number }> =>
+    ipcRenderer.invoke("getAchievementSourceStatus", objectId, shop),
   getUnlockedAchievements: (objectId: string, shop: GameShop, force = false) =>
     ipcRenderer.invoke("getUnlockedAchievements", objectId, shop, force),
   deleteAchievementSouvenir: (payload: { souvenirId: string }) =>

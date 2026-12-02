@@ -1991,6 +1991,7 @@ declare global {
       shop: GameShop,
       userId: string
     ) => Promise<ComparedAchievements>;
+    getAchievementSourceStatus: (objectId: string, shop: GameShop) => Promise<{ state: "detected" | "waiting" | "unavailable" | "account" | "paused" | "error"; sources: string[]; count: number }>;
     getUnlockedAchievements: (
       objectId: string,
       shop: GameShop
