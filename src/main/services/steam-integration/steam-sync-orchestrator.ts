@@ -43,7 +43,7 @@ import {
   SteamWebApiHttpError,
   isSteamSyncAbortError,
 } from "./steam-sync-errors";
-import type { SteamWebApiToken } from "./steam-store-session-config";
+import { SteamSessionUnavailableError, type SteamWebApiToken } from "./steam-store-session-config";
 import {
   getSteamWebApiToken,
   readSteamCommunitySession,
@@ -535,11 +535,22 @@ class SteamSyncOrchestrator {
     steamSyncLogger.log("GET Steam GetOwnedGames");
 
     try {
-      const response = await fetchWithRetry(
+      const readLibrary = () => fetchWithRetry(
         "library",
         () => fetchSteamOwnedGames(token, signal),
         signal
       );
+      let response: Awaited<ReturnType<typeof readLibrary>>;
+      try {
+        response = await readLibrary();
+      } catch (error) {
+        if (!(error instanceof SteamWebApiHttpError) || ![401, 403].includes(error.status)) throw error;
+        // Revalidate the linked account before retrying with a refreshed token.
+        const refreshed = await this.resolveSteamSession(signal);
+        if (refreshed.steamId64 !== token.steamId64) throw new SteamAccountMismatchError();
+        token.accessToken = refreshed.accessToken;
+        response = await readLibrary();
+      }
 
       if (response != null && typeof response !== "object") {
         steamSyncLogger.log(
@@ -569,11 +580,10 @@ class SteamSyncOrchestrator {
       );
       return games;
     } catch (error) {
-      if (
-        error instanceof SteamWebApiHttpError &&
-        (error.status === 401 || error.status === 403)
-      ) {
-        throw new SteamSessionRequiredError();
+      if (error instanceof SteamWebApiHttpError && error.status === 401) {
+        // A fresh Store token was already obtained; an API rejection alone is
+        // not evidence that the browser session has been revoked.
+        throw new SteamSessionUnavailableError();
       }
 
       if (isSteamSourceLibraryFatal(error)) {
@@ -837,7 +847,9 @@ class SteamSyncOrchestrator {
           const detail = formatAchievementHttpDetail(error, status);
 
           if (status === 401) {
-            throw new SteamSessionRequiredError();
+            steamSyncLogger.log(`Skipping achievements for ${game.steamAppId} (HTTP 401); preserving previous progress`);
+            achievementsByAppId.set(game.steamAppId, undefined);
+            return;
           }
 
           if (isSteamSourceAchievementSkippable(error)) {
@@ -1004,7 +1016,7 @@ class SteamSyncOrchestrator {
       const communitySession = await readSteamCommunitySession(signal);
       const communityLogin = communitySession.login;
       if (communityLogin.status === "logged-out") {
-        throw new SteamSessionRequiredError();
+        steamSyncLogger.log("Steam Community session unavailable; preserving previous achievement progress");
       }
       if (
         communityLogin.status === "logged-in" &&
@@ -1029,12 +1041,9 @@ class SteamSyncOrchestrator {
         gamesProcessed: 0,
       });
 
-      const achievementsByAppId = await this.fetchAchievements(
-        token,
-        communitySession,
-        games,
-        signal
-      );
+      const achievementsByAppId = communityLogin.status === "logged-out"
+        ? new Map<string, SteamSourceAchievement[] | undefined>()
+        : await this.fetchAchievements(token, communitySession, games, signal);
       throwIfAborted(signal);
 
       const snapshot = buildSteamSnapshot(games, achievementsByAppId);

@@ -1,5 +1,7 @@
 import axios from "axios";
 import https from "node:https";
+import { setTimeout as delay } from "node:timers/promises";
+import { recoverSteamSession } from "./steam-session-recovery";
 import { BrowserWindow, session } from "electron";
 
 import { steamSyncLogger } from "../logger";
@@ -14,6 +16,7 @@ import {
   parseSteamCommunityPageSteamId,
   parseSteamStoreSessionConfig,
   resolveSteamCommunityLogin,
+  SteamSessionUnavailableError,
   type SteamCommunityLogin,
   type SteamWebApiToken,
 } from "./steam-store-session-config";
@@ -305,8 +308,19 @@ const loadHiddenSteamPage = async <T>(
       throw abortError();
     }
 
-    await window.loadURL(url);
-    return await read(window);
+    // Bound a stalled navigation. Do not retain hidden windows or interpret a
+    // timeout as a revoked account.
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        (async () => { await window.loadURL(url); return await read(window); })(),
+        new Promise<never>((_, reject) => {
+          timeout = setTimeout(() => reject(new SteamSessionUnavailableError()), 20_000);
+        }),
+      ]);
+    } finally {
+      if (timeout) clearTimeout(timeout);
+    }
   } catch (error) {
     // Destroying the window on abort rejects the load with ERR_ABORTED.
     if (signal?.aborted) {
@@ -383,7 +397,7 @@ export const readSteamCommunitySession = async (
   };
 };
 
-export const getSteamWebApiToken = (
+const readSteamWebApiToken = (
   signal?: AbortSignal
 ): Promise<SteamWebApiToken> =>
   loadHiddenSteamPage(STEAM_STORE_EXPLORE_URL, signal, async (window) => {
@@ -406,3 +420,10 @@ export const getSteamWebApiToken = (
       currentUrl,
     });
   });
+
+export const getSteamWebApiToken = (signal?: AbortSignal): Promise<SteamWebApiToken> =>
+  recoverSteamSession(
+    () => readSteamWebApiToken(signal),
+    () => delay(1200, undefined, { signal }),
+    signal
+  );

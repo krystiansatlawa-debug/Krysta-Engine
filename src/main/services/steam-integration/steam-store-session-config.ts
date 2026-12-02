@@ -7,6 +7,13 @@ export class SteamSessionRequiredError extends Error {
   }
 }
 
+export class SteamSessionUnavailableError extends Error {
+  constructor() {
+    super("steam-upstream-unavailable");
+    this.name = "SteamSessionUnavailableError";
+  }
+}
+
 export type SteamWebApiToken = {
   steamId64: string;
   accessToken: string;
@@ -32,37 +39,44 @@ const asTrimmedString = (value: unknown): string => {
 export const parseSteamStoreSessionConfig = (
   input: SteamStoreConfigAttributes
 ): SteamWebApiToken => {
-  if (input.currentUrl.includes("/login")) {
-    throw new SteamSessionRequiredError();
+  let url: URL;
+  try {
+    url = new URL(input.currentUrl);
+  } catch {
+    throw new SteamSessionUnavailableError();
   }
-
-  if (!input.userInfoRaw || !input.storeConfigRaw) {
-    throw new SteamSessionRequiredError();
-  }
+  // An intermediate JWT refresh page is not a login prompt.
+  const loginPath = url.pathname === "/login" || url.pathname.startsWith("/login/");
+  if (url.protocol === "https:" &&
+      (url.hostname === "store.steampowered.com" || url.hostname === "login.steampowered.com") &&
+      loginPath) throw new SteamSessionRequiredError();
+  if (url.protocol !== "https:" || url.hostname !== "store.steampowered.com" || !input.userInfoRaw)
+    throw new SteamSessionUnavailableError();
 
   let userInfo: unknown;
-  let storeConfig: unknown;
-
   try {
     userInfo = JSON.parse(input.userInfoRaw);
+  } catch {
+    throw new SteamSessionUnavailableError();
+  }
+  if (isRecord(userInfo) && userInfo.logged_in === false)
+    throw new SteamSessionRequiredError();
+  if (!isRecord(userInfo) || userInfo.logged_in !== true || !input.storeConfigRaw)
+    throw new SteamSessionUnavailableError();
+
+  let storeConfig: unknown;
+  try {
     storeConfig = JSON.parse(input.storeConfigRaw);
   } catch {
-    throw new SteamSessionRequiredError();
+    throw new SteamSessionUnavailableError();
   }
-
-  if (
-    !isRecord(userInfo) ||
-    !isRecord(storeConfig) ||
-    userInfo.logged_in !== true
-  ) {
-    throw new SteamSessionRequiredError();
-  }
+  if (!isRecord(storeConfig)) throw new SteamSessionUnavailableError();
 
   const steamId64 = asTrimmedString(userInfo.steamid);
   const accessToken = asTrimmedString(storeConfig.webapi_token);
 
   if (!STEAM_ID_64_PATTERN.test(steamId64) || !accessToken) {
-    throw new SteamSessionRequiredError();
+    throw new SteamSessionUnavailableError();
   }
 
   return { steamId64, accessToken };

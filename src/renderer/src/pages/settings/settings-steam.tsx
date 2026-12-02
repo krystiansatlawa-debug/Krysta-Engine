@@ -258,9 +258,8 @@ export function SettingsSteam() {
       } catch (error) {
         logger.error(error);
 
-        if (!options?.silent) {
-          setIntegration(DISCONNECTED_STATUS);
-        }
+        // A failed status request is not a confirmed unlink. Retain the last
+        // known integration state until the server supplies a new status.
       } finally {
         setIsLoading(false);
       }
