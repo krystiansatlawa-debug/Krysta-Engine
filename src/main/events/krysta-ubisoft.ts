@@ -1,5 +1,6 @@
 import { gamesSublevel, gamesShopAssetsSublevel, levelKeys } from "@main/level";
 import { ipcMain, shell } from "electron";
+import { updateGameRecord } from "@main/services/game-record-updater";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { readdirSync } from "node:fs";
@@ -122,7 +123,10 @@ ipcMain.handle("krysta:ubisoft-import", async () => {
     const shop = "custom" as const;
     const key = levelKeys.game(shop, objectId);
     const existing = await gamesSublevel.get(key);
-    if (existing && !existing.isDeleted) continue;
+    if (existing && !existing.isDeleted) {
+      await updateGameRecord(key, { ubisoftInstallPath: item.path, ubisoftLauncherId: item.id });
+      continue;
+    }
     await gamesShopAssetsSublevel.put(key, {
       updatedAt: Date.now(),
       objectId,
@@ -148,6 +152,8 @@ ipcMain.handle("krysta:ubisoft-import", async () => {
       playTimeInMilliseconds: 0,
       lastTimePlayed: null,
       addedToLibraryAt: new Date(),
+      ubisoftInstallPath: item.path,
+      ubisoftLauncherId: item.id,
       executablePath: await findUbisoftExecutableAsync(item.path, item.title),
       executablePathUpdatedAt: new Date(),
       launchOptions: null,
