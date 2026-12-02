@@ -1495,6 +1495,7 @@ async function enqueueExitedGames(keys:string[], priority = 1) {
     await invalidateSaveSync(key);
     if (!await selected(c,"backupSaves",key)) continue;
     await deferredGameBackups.put(key,{provider:c.provider,folder:c.folder,identity,generation:randomUUID(),attempts:0,nextAttemptAt:Date.now()+2000,priority});
+    if(priority>=2 && identity) pageSaveChecks.delete(JSON.stringify([c.provider,identity,key]));
   }
   metadataDue = 0;
 }
@@ -1616,7 +1617,7 @@ ipcMain.handle("krysta:cloud-auto", async (_e, enabled: unknown) => {
 ipcMain.handle("krysta:cloud-auto-status", (_e,shop:GameShop,id:string) => autoResults.get(levelKeys.game(shop,id)) ?? null);
 const pageSaveChecks = new Map<string,number>();
 async function prioritizePageSaveCheck(c:Config,key:string,identity:string) {
-  if (shuttingDown || !c.autoBackup || !await selected(c,"backupSaves",key)) return;
+  if (paused() || !c.autoBackup || !await selected(c,"backupSaves",key)) return;
   const game=await gamesSublevel.get(key);
   if(!game || game.isDeleted || (!game.executablePath && !(game.playTimeInMilliseconds>0) && !await customSaveFolders.get(key))) return;
   const scope=JSON.stringify([c.provider,identity,key]);
@@ -1633,7 +1634,7 @@ async function prioritizePageSaveCheck(c:Config,key:string,identity:string) {
     if(shuttingDown || !current.autoBackup || current.provider!==c.provider || current.folder!==c.folder ||
       (current.provider!=="google" && current.provider!=="synology") ||
       await directCloudIdentity(current.provider)!==identity || !await selected(current,"backupSaves",key))return;
-    if(isTrackedGameKeyRunning(key))return;
+    if(paused() || isTrackedGameKeyRunning(key)){pageSaveChecks.delete(scope);return;}
     const existing=await deferredGameBackups.get(key);
     if(existing?.identity===identity && existing.provider===c.provider && existing.folder===c.folder){
       if((existing.priority??0)<3)await deferredGameBackups.put(key,{...existing,priority:3});
@@ -1664,7 +1665,11 @@ ipcMain.handle("krysta:cloud-indicator", async (_e,shop:GameShop,id:string,prior
   for await (const item of pendingCloudSaves.values()) {
     if (item.shop===shop && item.id===id && item.provider===provider && item.identity===identity) { pendingUpload=true; break; }
   }
-  if(prioritize===true && !pendingUpload && context && net.isOnline()) await prioritizePageSaveCheck(c,key,identity);
+  if(prioritize===true && !pendingUpload && context && net.isOnline() && !paused()) {
+    // Do not repeatedly scan a verified game while its page stays open.
+    const verified=confirmedSaveSync.get(key);
+    if(verified?.identity!==identity) await prioritizePageSaveCheck(c,key,identity);
+  }
   const job = await deferredGameBackups.get(key).catch(()=>undefined);
   const queued = !!job && c.autoBackup === true && job.identity === identity && job.provider === provider;
   if (!net.isOnline()) return {provider,state:"unavailable" as const};
@@ -1673,8 +1678,8 @@ ipcMain.handle("krysta:cloud-indicator", async (_e,shop:GameShop,id:string,prior
   const confirmed=confirmedSaveSync.get(key);
   if (confirmed?.identity===identity && !queued) return {provider,state:"synced" as const,at:confirmed.at};
   const saved=await lastSaveSyncReceipt(key,identity);
-  if (saved && context) return {provider,state:"synced" as const,at:saved.at,previous:true};
   if (queued) return {provider,state:"waiting" as const};
+  if (saved && context) return {provider,state:"synced" as const,at:saved.at,previous:true};
   if (!c.autoBackup && !c.syncBeforeLaunch) return {provider,state:"disabled" as const};
   return {provider,state:"waiting" as const};
 });
@@ -1775,7 +1780,7 @@ onTrackedGamesRunningChange(() => {
   // the game exits, the next idle startup can still capture its saves.
   const changed=[...new Set([...started,...exited])];
   if (changed.length && !shuttingDown) {
-    enqueueChain = enqueueChain.then(async()=>{ await enqueueExitedGames(started,1); await enqueueExitedGames(exited,2); }).catch(error=>{ console.warn("[Krysta Cloud] Cannot persist game backup job",error); });
+    enqueueChain = enqueueChain.then(async()=>{ await enqueueExitedGames(started,1); await enqueueExitedGames(exited,4); }).catch(error=>{ console.warn("[Krysta Cloud] Cannot persist game backup job",error); });
   }
   if (!hasTrackedGamesRunning() && !shuttingDown) void enqueueChain.then(()=>{const timer=setTimeout(wakeBackgroundSync,2200);timer.unref();});
 });
