@@ -121,9 +121,6 @@ export function App() {
   const navigate = useNavigate();
   const location = useLocation();
 
-  const draggingDisabled = useAppSelector(
-    (state) => state.window.draggingDisabled
-  );
 
   const toast = useAppSelector((state) => state.toast);
 
