@@ -359,6 +359,19 @@ function sync() {
   return serialized(syncInternal);
 }
 
+function resolveAchievementSpace(userId: string, objectId: string, title: string) {
+  const ownedId = (id: string) =>
+    "ubi-owned-" + createHash("sha256").update(userId + ":" + id).digest("hex").slice(0, 32);
+  const exact = games.filter(g => objectId.startsWith("ubi-owned-")
+    ? ownedId(g.id) === objectId
+    : g.id === objectId.slice("ubisoft-".length));
+  const matches = exact.length || objectId.startsWith("ubi-owned-")
+    ? exact : games.filter(g => cleanTitle(title) === cleanTitle(g.title));
+  if (matches.length !== 1 || !matches[0].spaceId)
+    throw Error("No unique Ubisoft game ID; synchronize the library first.");
+  return matches[0].spaceId;
+}
+
 async function getUbisoftAchievementsInternal(
   objectId: unknown,
   force: boolean
@@ -375,26 +388,9 @@ async function getUbisoftAchievementsInternal(
   if (!game || game.isDeleted) throw Error("Game not found");
   if (!games.length) await loadOwnedGames();
   if (account !== current) throw Error("Account changed");
-  const ownedId = (id: string) =>
-    "ubi-owned-" +
-    createHash("sha256")
-      .update(current.userId + ":" + id)
-      .digest("hex")
-      .slice(0, 32);
-  const exact = games.filter((g) => objectId.startsWith("ubi-owned-")
-    ? ownedId(g.id) === objectId
-    : g.id === objectId.slice("ubisoft-".length));
-  const matches = exact.length || objectId.startsWith("ubi-owned-")
-    ? exact
-    : games.filter(g => cleanTitle(game.title) === cleanTitle(g.title));
-  const spaceIds = [
-    ...new Set(matches.map((g) => g.spaceId).filter((v): v is string => !!v)),
-  ];
-  if (matches.length !== 1 || spaceIds.length !== 1)
-    throw Error("No unique Ubisoft game ID; synchronize the library first.");
-  const spaceId = spaceIds[0],
-    cacheKey = current.userId + ":" + spaceId,
-    cached = achievementCache.get(cacheKey);
+  const spaceId = resolveAchievementSpace(current.userId, objectId, game.title);
+  const cacheKey = current.userId + ":" + spaceId;
+  const cached = achievementCache.get(cacheKey);
   if (!force && cached && Date.now() - Date.parse(cached.updatedAt) < 60000)
     return cached;
   const data = await graphRequest(
@@ -473,19 +469,42 @@ async function getUbisoftAchievementsInternal(
  * Ubisoft's trophy state is a read-only display projection. Never insert
  * these unlocks into Steam/Epic's achievement caches or sync records.
  */
-export const getUbisoftAchievementsForLibrary = (
+export const getUbisoftAchievementsForLibrary = async (
   objectId: string,
   force = false,
   observe?: AccountObserver
-) => serialized(async () => {
+) => {
   restore();
+  // A recent, account-scoped snapshot need not wait behind a lengthy library import.
   const owner = account;
-  const snapshot = await getUbisoftAchievementsInternal(objectId, force);
-  if (!owner || account !== owner) throw Error("Account changed");
   const generation = accountGeneration;
-  observe?.({ scope: "ubisoft:" + owner.userId + ":" + generation, current: () => account === owner && !pending && accountGeneration === generation });
-  return snapshot;
-});
+  if (!force && owner && !pending && !requiresReconnect &&
+      /^(?:ubi-owned-[a-f0-9]{32}|ubisoft-\d+)$/.test(objectId)) {
+    const game = await gamesSublevel.get(levelKeys.game("custom", objectId)).catch(() => undefined);
+    if (game && !game.isDeleted && account === owner && generation === accountGeneration && !pending && !requiresReconnect) {
+      let cached: AchievementSnapshot | undefined;
+      try {
+        const spaceId = resolveAchievementSpace(owner.userId, objectId, game.title);
+        cached = achievementCache.get(owner.userId + ":" + spaceId);
+      } catch {
+        // Missing or ambiguous identity is resolved only by the normal serialized read.
+      }
+      if (cached && Date.now() - Date.parse(cached.updatedAt) < 60_000) {
+        observe?.({ scope: "ubisoft:" + owner.userId + ":" + generation, current: () => account === owner && !pending && accountGeneration === generation });
+        return cached;
+      }
+    }
+  }
+  return serialized(async () => {
+    restore();
+    const owner = account;
+    const generation = accountGeneration;
+    const snapshot = await getUbisoftAchievementsInternal(objectId, force);
+    if (!owner || account !== owner || generation !== accountGeneration) throw Error("Account changed");
+    observe?.({ scope: "ubisoft:" + owner.userId + ":" + generation, current: () => account === owner && !pending && accountGeneration === generation });
+    return snapshot;
+  });
+};
 
 ipcMain.handle("krysta:ubi-achievements", (_e, id: unknown, force: unknown) =>
   getUbisoftAchievementsForLibrary(id as string, force === true)
