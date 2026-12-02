@@ -52,6 +52,7 @@ import { initializeScreenshots } from "./services/screenshots";
 import { setTrackedGamesRunningListenerErrorReporter } from "./services/game-running-state";
 import { syncXboxGuideGameShortcut } from "./services/xbox-guide-game-shortcut";
 import { syncGameBoostPreferences } from "./services/game-boost";
+import { enqueueStartupIntegration, enableStartupIntegrationQueue } from "./services/startup-integration-queue";
 
 const hasMissingSeedFiles = async (download: Download): Promise<boolean> => {
   if (!download.folderName) return false;
@@ -257,6 +258,19 @@ export const loadState = async () => {
       void startSteamSyncOnStartup();
       void startEpicSyncOnStartup();
     }
+    if (process.platform === "win32") {
+      enqueueStartupIntegration("ubisoft", async signal => {
+        const { syncUbisoftOnStartup } = await import("./events/krysta-ubisoft-account");
+        await syncUbisoftOnStartup(signal);
+        WindowManager.sendToAppWindows("on-library-batch-complete");
+      });
+      enqueueStartupIntegration("rockstar", async signal => {
+        const { syncRockstarOnStartup } = await import("./events/krysta-rockstar");
+        await syncRockstarOnStartup(signal);
+        WindowManager.sendToAppWindows("on-library-batch-complete");
+      });
+    }
+    enableStartupIntegrationQueue();
     if (process.platform === "win32") {
       CommonRedistManager.downloadCommonRedist();
     }
