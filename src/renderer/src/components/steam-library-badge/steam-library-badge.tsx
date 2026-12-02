@@ -25,7 +25,7 @@ export function SteamIcon({ size = 14, className }: SteamIconProps) {
 }
 
 interface SteamLibraryBadgeProps {
-  source?: "steam" | "epic" | "ubisoft";
+  source?: "steam" | "epic" | "ubisoft" | "rockstar";
   availableShops?: readonly string[];
   hasActiveSteamImport?: boolean;
   hasActiveEpicImport?: boolean;
@@ -59,7 +59,8 @@ export function SteamLibraryBadge({
     labelKey =
       badgeSource === "epic" ? "imported_from_epic" : "imported_from_steam";
   }
-  const label = badgeSource === "ubisoft" ? "Ubisoft Connect" : t(labelKey);
+  const label = badgeSource === "ubisoft" ? "Ubisoft Connect" : badgeSource === "rockstar" ? "Rockstar Games" : t(labelKey);
+  const nativeIconSize = variant === "sidebar" ? 8 : variant === "large" ? 13 : 12;
   const classes = [
     "steam-library-badge",
     `steam-library-badge--${variant}`,
@@ -78,11 +79,16 @@ export function SteamLibraryBadge({
         aria-label={label}
         role="img"
       >
-        {badgeSource === "ubisoft" ? (
+        {badgeSource === "rockstar" ? (
+          <svg viewBox="0 0 24 24" width={nativeIconSize} height={nativeIconSize} aria-hidden="true" fill="currentColor">
+            <path d="M2 3h8.8c4.2 0 6.2 2.2 6.2 5.2 0 2.3-1.3 4.1-3.3 5L18 21h-5.3L8.7 14H6.5v7H2V3zm4.5 4v3h4c1.3 0 1.9-.5 1.9-1.5S11.8 7 10.5 7h-4z"/>
+            <path d="m19.2 13.2 1.1 3.2h3.4l-2.7 2 1.1 3.2-2.9-1.9-2.7 1.9 1-3.2-2.7-2h3.4z"/>
+          </svg>
+        ) : badgeSource === "ubisoft" ? (
           <svg
             viewBox="0 0 24 24"
-            width="14"
-            height="14"
+            width={nativeIconSize}
+            height={nativeIconSize}
             fill="none"
             stroke="currentColor"
             strokeWidth="2"

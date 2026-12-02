@@ -19,6 +19,9 @@ export const FAVORITES_COLLECTION_ID = "__favorites__";
 
 export interface LibraryCategoryGame {
   shop: string;
+  objectId?: string;
+  ubisoftAchievementObjectId?: string;
+  rockstarAchievementTitle?: string;
   isDeleted?: boolean;
   hasActiveSteamImport?: boolean;
   hasActiveEpicImport?: boolean;
@@ -246,15 +249,26 @@ export const getLibraryPresentationImportSources = (
   };
 };
 
+export const getLibraryNativeBadgeSources = (game: LibraryCategoryGame) => {
+  const members = (game.members ?? [game]).filter(member => !member.isDeleted &&
+    !member.hasActiveSteamImport && !member.hasActiveEpicImport);
+  return {
+    ubisoft: members.some(member => !!member.ubisoftAchievementObjectId ||
+      (member.shop === "custom" && /^(?:ubi-owned-[a-f0-9]{32}|ubisoft-\d+)$/.test(member.objectId ?? ""))),
+    rockstar: members.some(member => !!member.rockstarAchievementTitle ||
+      (member.shop === "custom" && /^rockstar-[a-z0-9-]+$/.test(member.objectId ?? ""))),
+  };
+};
+
 export const getLibraryPresentationBadgeSource = (
   game: LibraryCategoryGame
-): "steam" | "epic" | null => {
+): "steam" | "epic" | "ubisoft" | "rockstar" | null => {
   const activeMembers = (game.members ?? [game]).filter(
     (member) => !member.isDeleted
   );
   if (activeMembers.some((member) => member.hasActiveSteamImport === true))
     return "steam";
-  return activeMembers.some((member) => member.hasActiveEpicImport === true)
-    ? "epic"
-    : null;
+  if (activeMembers.some((member) => member.hasActiveEpicImport === true)) return "epic";
+  const native = getLibraryNativeBadgeSources(game);
+  return native.ubisoft ? "ubisoft" : native.rockstar ? "rockstar" : null;
 };

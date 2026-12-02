@@ -142,6 +142,9 @@ export const SidebarGameItem = memo(function SidebarGameItem({
             ) : (
               getFallbackIcon()
             )}
+            {(badgeSource === "ubisoft" || badgeSource === "rockstar") && (
+              <SteamLibraryBadge source={badgeSource} variant="sidebar" />
+            )}
             {badgeSource === "epic" &&
               !userPreferences?.hideEpicLibraryBadges && (
                 <SteamLibraryBadge

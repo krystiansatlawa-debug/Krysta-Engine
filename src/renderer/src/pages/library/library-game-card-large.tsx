@@ -4,7 +4,7 @@ import {
   useKrystaPendingPatches,
 } from "./krysta-patch-badge";
 import cn from "classnames";
-import { getLibraryPresentationImportSources } from "./library-category";
+import { getLibraryPresentationImportSources, getLibraryNativeBadgeSources } from "./library-category";
 
 import { LibraryGame } from "@types";
 import {
@@ -112,14 +112,9 @@ export const LibraryGameCardLarge = memo(function LibraryGameCardLarge({
   const hideClassicsBadges =
     userPreferences?.hideLibraryClassicsBadges ?? false;
   const importSources = getLibraryPresentationImportSources(game);
-  const showUbisoftBadge = (
-    "members" in game && Array.isArray(game.members)
-      ? (game.members as LibraryGame[])
-      : [game]
-  ).some(
-    (member) =>
-      member.shop === "custom" && /^(ubi-owned-|ubisoft-)/.test(member.objectId)
-  );
+  const nativeSources = getLibraryNativeBadgeSources(game);
+  const showUbisoftBadge = nativeSources.ubisoft;
+  const showRockstarBadge = nativeSources.rockstar;
   const showEpicLibraryBadge =
     importSources.epic && !userPreferences?.hideEpicLibraryBadges;
   const showSteamLibraryBadge =
@@ -501,11 +496,15 @@ export const LibraryGameCardLarge = memo(function LibraryGameCardLarge({
               </div>
             )}
             {(showUbisoftBadge ||
+                showRockstarBadge ||
               showSteamLibraryBadge ||
               showEpicLibraryBadge) && (
               <div className="library-game-card-large__import-badges">
                 {showUbisoftBadge && (
                   <SteamLibraryBadge source="ubisoft" variant="large" />
+                )}
+                {showRockstarBadge && (
+                  <SteamLibraryBadge source="rockstar" variant="large" />
                 )}
                 {showSteamLibraryBadge && (
                   <SteamLibraryBadge
