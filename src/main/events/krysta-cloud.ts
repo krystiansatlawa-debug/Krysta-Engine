@@ -1510,6 +1510,10 @@ async function seedInitialSaveChecks(c:Config, identity:string, signal:AbortSign
     if (!await selected(c,"backupSaves",key)) continue;
     const marker=identity+":"+key;
     if (await initialSaveChecks.get(marker)) continue;
+    if (await lastSaveSyncReceipt(key,identity)) {
+      await initialSaveChecks.put(marker,true);
+      continue;
+    }
     const existing=await deferredGameBackups.get(key);
     if (!existing || existing.provider!==c.provider || existing.identity!==identity) {
       await deferredGameBackups.put(key,{provider:c.provider,folder:c.folder,identity,generation:randomUUID(),attempts:0,nextAttemptAt:Date.now()});
@@ -1541,6 +1545,13 @@ async function runBackgroundSync() {
     for (const [key,job] of queuedJobs) {
       if (paused() || signal.aborted) return;
       if (job.nextAttemptAt > Date.now() || job.provider !== c.provider || job.folder !== c.folder || job.identity !== identity) continue;
+      // Older versions could queue a redundant page/seed check even when a
+      // successful receipt was still valid. Drop only these redundant jobs,
+      // not launch/exit intents or staged uploads.
+      if (identity && ((job.priority??0)===0 || job.priority===3) && await lastSaveSyncReceipt(key,identity)) {
+        if ((await deferredGameBackups.get(key))?.generation === job.generation) await deferredGameBackups.del(key);
+        continue;
+      }
       // Bound work per pass so a large initial queue cannot starve media sync.
       if (processed++>=3) break;
       const game = await gamesSublevel.get(key);
@@ -1622,8 +1633,11 @@ async function prioritizePageSaveCheck(c:Config,key:string,identity:string) {
   if(!game || game.isDeleted || (!game.executablePath && !(game.playTimeInMilliseconds>0) && !await customSaveFolders.get(key))) return;
   const scope=JSON.stringify([c.provider,identity,key]);
   const now=Date.now();
+  // A verified receipt is durable across restarts. Opening a page is not
+  // evidence that saves changed; launch/exit and explicit settings changes
+  // invalidate the receipt and schedule real work separately.
   const recent=confirmedSaveSync.get(key);
-  if(recent?.identity===identity && now-Date.parse(recent.at)<60_000) return;
+  if(recent?.identity===identity || await lastSaveSyncReceipt(key,identity)) return;
   if(now-(pageSaveChecks.get(scope)??0)<60_000)return;
   if(pageSaveChecks.size>=1000)pageSaveChecks.delete(pageSaveChecks.keys().next().value!);
   pageSaveChecks.set(scope,now);
@@ -1635,6 +1649,7 @@ async function prioritizePageSaveCheck(c:Config,key:string,identity:string) {
       (current.provider!=="google" && current.provider!=="synology") ||
       await directCloudIdentity(current.provider)!==identity || !await selected(current,"backupSaves",key))return;
     if(paused() || isTrackedGameKeyRunning(key)){pageSaveChecks.delete(scope);return;}
+    if(confirmedSaveSync.get(key)?.identity===identity || await lastSaveSyncReceipt(key,identity)) return;
     const existing=await deferredGameBackups.get(key);
     if(existing?.identity===identity && existing.provider===c.provider && existing.folder===c.folder){
       if((existing.priority??0)<3)await deferredGameBackups.put(key,{...existing,priority:3});
@@ -1676,7 +1691,7 @@ ipcMain.handle("krysta:cloud-indicator", async (_e,shop:GameShop,id:string,prior
   if (confirmed?.identity===identity && !queued) return {provider,state:"synced" as const,at:confirmed.at};
   const saved=await lastSaveSyncReceipt(key,identity);
   if (queued) return {provider,state:"waiting" as const};
-  if (saved && context) return {provider,state:"synced" as const,at:saved.at,previous:true};
+  if (saved && context) return {provider,state:"synced" as const,at:saved.at};
   if (!c.autoBackup && !c.syncBeforeLaunch) return {provider,state:"disabled" as const};
   return {provider,state:"waiting" as const};
 });
