@@ -56,7 +56,8 @@ export function matchRockstarCatalogue(tables: readonly string[][], catalogue: r
 }
 
 export async function presentNativeRockstarAchievements(
-  catalogue: readonly SteamAchievement[], awards: readonly RockstarAward[]
+  catalogue: readonly SteamAchievement[], awards: readonly RockstarAward[],
+  loadEnglishCatalogue?: () => Promise<readonly SteamAchievement[]>
 ): Promise<UserAchievement[]> {
   const directory = join(app.getPath("documents"), "Rockstar Games", "Social Club", "Titles");
   const folders = await readdir(directory, { withFileTypes: true }).catch(() => []);
@@ -69,7 +70,22 @@ export async function presentNativeRockstarAchievements(
       tables.push(...parseRockstarNames(await readFile(file)));
     } catch { /* Missing or invalid local metadata is not proof of a locked achievement. */ }
   }
-  const definitions = matchRockstarCatalogue(tables, catalogue);
+  let definitions = matchRockstarCatalogue(tables, catalogue);
+  if (!definitions && loadEnglishCatalogue && tables.length) {
+    // Match the local Rockstar table in English, then use the translated
+    // display strings by the stable Steam catalogue key, never by list order.
+    const english = await loadEnglishCatalogue();
+    const verified = matchRockstarCatalogue(tables, english);
+    if (verified) {
+      const byName = new Map(catalogue.map(row => [row.name, row]));
+      definitions = verified.map((definition, index) => {
+        const localized = byName.get(english[index].name);
+        return localized ? { ...definition, title: localized.displayName,
+          description: localized.description ?? definition.description,
+          icon: localized.icon || definition.icon } : definition;
+      });
+    }
+  }
   if (!definitions || awards.some(a => !definitions.some(d => d.id === a.id)))
     throw Error("Rockstar achievement catalogue could not be verified against local Social Club metadata");
   return presentRockstarAwards(definitions, awards);
