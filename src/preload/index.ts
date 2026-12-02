@@ -265,7 +265,7 @@ contextBridge.exposeInMainWorld("electron", {
     ipcRenderer.invoke("krysta:cloud-auto", enabled),
   krystaCloudSyncBeforeLaunch: (enabled: boolean) =>
     ipcRenderer.invoke("krysta:cloud-sync-before-launch", enabled),
-  krystaCloudIndicator: (shop:string,id:string): Promise<{provider:string;state:"native"|"unavailable"|"syncing"|"error"|"waiting"|"synced"|"disabled";at?:string;reason?:string}> => ipcRenderer.invoke("krysta:cloud-indicator",shop,id),
+  krystaCloudIndicator: (shop:string,id:string,prioritize=false): Promise<{provider:string;state:"native"|"unavailable"|"syncing"|"error"|"waiting"|"synced"|"disabled";at?:string;reason?:string;previous?:boolean}> => ipcRenderer.invoke("krysta:cloud-indicator",shop,id,prioritize),
   krystaGameMediaStatus: (shop:string,id:string):Promise<{screenshots:{state:"empty"|"disabled"|"unavailable"|"synced"|"error"|"syncing"|"waiting";total:number;synced:number};recordings:{state:"empty"|"disabled"|"unavailable"|"synced"|"error"|"syncing"|"waiting";total:number;synced:number};clips:{id:string;game:string;achievement:string;duration:number;createdAt:string;thumbnail?:string}[]}>=>ipcRenderer.invoke("krysta:game-media-status",shop,id),
   krystaCloudWarningStatus: (shop: string,id: string): Promise<{provider:string;enabled:boolean;achievementVerified:boolean;issues:{category:string;reason:string;at:string}[]}> => ipcRenderer.invoke("krysta:cloud-warning-status",shop,id),
   krystaCloudAutoStatus: (shop: string, id: string) =>
