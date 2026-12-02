@@ -125,6 +125,18 @@ export const parseSteamSourceLibrary = (
     return game ? [game] : [];
   });
 
+// Only an explicitly complete owned-library response may replace a snapshot.
+export const isCompleteSteamOwnedLibrary = (payload: unknown): boolean => {
+  const root = isRecord(payload) && isRecord(payload.response) ? payload.response : payload;
+  if (!isRecord(root)) return false;
+  const count = root.game_count;
+  if (!Number.isSafeInteger(count) || typeof count !== "number" || count < 0) return false;
+  if (count === 0 && root.games === undefined) return true;
+  if (!Array.isArray(root.games) || root.games.length !== count) return false;
+  const parsed = parseSteamSourceLibrary(root);
+  return parsed.length === count && new Set(parsed.map(game => game.steamAppId)).size === count;
+};
+
 export const parseSteamSourceAchievements = (
   payload: unknown
 ): SteamSourceAchievement[] =>
