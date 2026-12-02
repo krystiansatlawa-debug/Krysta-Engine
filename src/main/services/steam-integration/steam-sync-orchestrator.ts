@@ -19,6 +19,7 @@ import type {
 } from "@types";
 import {
   isSkippedSteamLibraryTitle,
+  isCompleteSteamOwnedLibrary,
   parseSteamSourceAchievements,
   parseSteamSourceLibrary,
 } from "./steam-source-payload";
@@ -28,6 +29,7 @@ import {
   isSteamSourceAchievementSkippable,
   isSteamSourceLibraryFatal,
   isSteamSourceRateLimited,
+  isSteamSourceTransportError,
   isSteamSyncConflict,
   withSteamSourceRetry,
   isSteamRateLimitStatus,
@@ -171,6 +173,8 @@ const getSteamSyncFailureMessage = (error: unknown): string => {
   if (isSteamSourceRateLimited(error)) {
     return "profile/steam-rate-limited";
   }
+  if (isSteamSourceTransportError(error) || [408, 500, 502, 503, 504].includes(getSteamSourceHttpStatus(error) ?? 0))
+    return "steam-upstream-unavailable";
 
   return getHydraApiErrorMessage(error) ?? "steam-sync-failed";
 };
@@ -537,7 +541,17 @@ class SteamSyncOrchestrator {
     try {
       const readLibrary = () => fetchWithRetry(
         "library",
-        () => fetchSteamOwnedGames(token, signal),
+        async () => {
+          const payload = await fetchSteamOwnedGames(token, signal);
+          if (isSteamPrivateProfilePayload(payload)) throw new SteamPrivateProfileError();
+          if (isSteamSourceRateLimited(payload)) throw new SteamRateLimitedError();
+          if (!isCompleteSteamOwnedLibrary(payload)) {
+            steamSyncLogger.log("Steam returned an incomplete owned-games response");
+            // Invalid upstream responses are temporary, never authoritative empty libraries.
+            throw new SteamSessionUnavailableError();
+          }
+          return payload;
+        },
         signal
       );
       let response: Awaited<ReturnType<typeof readLibrary>>;
@@ -1158,7 +1172,7 @@ class SteamSyncOrchestrator {
 
       const message = getSteamSyncFailureMessage(error);
 
-      steamSyncLogger.error("Steam sync failed", message);
+      steamSyncLogger.error("Steam sync failed", { message, phase: this.state.status === "running" ? this.state.phase : this.state.status, httpStatus: getSteamSourceHttpStatus(error), errorType: error instanceof Error ? error.name : "unknown" });
       this.setState(
         isSteamReconnectRequired(message)
           ? { status: "idle", requiresReconnect: true }
