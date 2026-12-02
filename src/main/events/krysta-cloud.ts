@@ -1640,6 +1640,8 @@ async function prioritizePageSaveCheck(c:Config,key:string,identity:string) {
     }else{
       await deferredGameBackups.put(key,{provider:c.provider,folder:c.folder,identity,generation:randomUUID(),attempts:0,nextAttemptAt:now,priority:3});
     }
+    // The durable page job also satisfies the initial library seed intent.
+    if(c.provider==="google") await initialSaveChecks.put(identity+":"+key,true);
   }).catch(error=>{pageSaveChecks.delete(scope);console.warn("[Krysta Cloud] Cannot enqueue page verification",error);});
   await enqueueChain;
   wakeBackgroundSync();
