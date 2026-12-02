@@ -12,11 +12,8 @@ import { PrivateAchievementCaptureStore } from "./grouped-souvenir-store";
 import { publishAchievementUnlockNotifications } from "./achievement-unlock-notifications";
 import { advanceAccountBaseline, isAccountAchievementGame, type AccountBaseline, type AccountObservation } from "./account-achievement-baseline";
 
-import { isBlackFlagResyncedTitle } from "./profiles/black-flag-resynced";
-
 const intervalMs = 15_000;
-const fastIntervalMs = 2_000;
-const sessions = new Map<string, { started: number; baseline?: AccountBaseline; fast: boolean; nextReadAt: number; nextFullSyncAt: number }>();
+const sessions = new Map<string, { started: number; baseline?: AccountBaseline }>();
 let timer: ReturnType<typeof setTimeout> | undefined;
 let busy = false;
 
@@ -25,7 +22,7 @@ export function startAccountAchievementWatch(game: Game) {
   const key = levelKeys.game(game.shop, game.objectId);
   const started = gamesPlaytime.get(key)?.firstTick;
   if (started === undefined) return;
-  if (sessions.get(key)?.started !== started) sessions.set(key, { started, fast: isBlackFlagResyncedTitle(game.title), nextReadAt: 0, nextFullSyncAt: 0 });
+  if (sessions.get(key)?.started !== started) sessions.set(key, { started });
   if (!busy && !timer) schedule(0);
 }
 
@@ -35,7 +32,7 @@ onTrackedGamesRunningChange(() => {
   if (!sessions.size && timer) { clearTimeout(timer); timer = undefined; }
 });
 
-function schedule(delay = [...sessions.values()].some(session => session.fast) ? fastIntervalMs : intervalMs) {
+function schedule(delay = intervalMs) {
   if (timer || !sessions.size) return;
   timer = setTimeout(() => { timer = undefined; void tick(); }, delay);
   timer.unref?.();
@@ -49,8 +46,7 @@ async function tick() {
     if (match.status !== "resolved" || !match.foreground?.windowHandle || match.foreground.processId === null) return;
     const key = match.target.gameKey;
     const session = sessions.get(key);
-    if (!session || Date.now() < session.nextReadAt) return;
-    session.nextReadAt = Date.now() + (session.fast ? fastIntervalMs : intervalMs);
+    if (!session) return;
     const game = await gamesSublevel.get(key);
     if (!game || game.isDeleted || !isAccountAchievementGame(game)) return;
     const auth = HydraApi.getAuthContext();
@@ -59,11 +55,7 @@ async function tick() {
       (auth ? HydraApi.isAuthContextCurrent(auth) : HydraApi.getAuthContext() === null);
     let account: AccountObservation | undefined;
     const { getUnlockedAchievements } = await import("@main/events/user/get-unlocked-achievements");
-    // Fast Resynced reads use the existing account catalogue and re-read local
-    // events. Full provider requests remain on the normal interval.
-    const useCachedData = session.fast && Date.now() < session.nextFullSyncAt;
-    if (!useCachedData) session.nextFullSyncAt = Date.now() + intervalMs;
-    const rows = await getUnlockedAchievements(game.objectId, game.shop, useCachedData, currentSession, value => { account = value; });
+    const rows = await getUnlockedAchievements(game.objectId, game.shop, false, currentSession, value => { account = value; });
     const observation = account as AccountObservation | undefined;
     const current = () => currentSession() && observation?.current() === true;
     if (!observation || !current()) return;

@@ -14,10 +14,6 @@ import { updateGameRecord } from "@main/services/game-record-updater";
 import { scanUbisoft, findUbisoftExecutable } from "./krysta-ubisoft";
 import { randomUUID, createHash } from "node:crypto";
 import type { AccountObserver } from "@main/services/achievements/account-achievement-baseline";
-import { resolveResyncedProduct } from "@main/services/achievements/profiles/black-flag-resynced";
-import { readUbisoftSpool, applyVerifiedSpool } from "@main/services/achievements/profiles/ubisoft-spool";
-import { saveObservedAchievements } from "@main/services/achievements/profiles/local-achievement-journal";
-import { achievementsLogger } from "@main/services/logger";
 
 const appId = "f68a4bb5-608a-4ff2-8123-be8ef797e0a6";
 const origin = "https://connect.ubisoft.com";
@@ -35,7 +31,6 @@ let lastSync: string | null = null;
 type OwnedGame = { id: string; title: string; spaceId?: string };
 type UbisoftAchievement = {
   id: string;
-  objectiveId?: string;
   title: string;
   description: string;
   icon: string | null;
@@ -395,24 +390,8 @@ async function getUbisoftAchievementsInternal(
   const spaceId = spaceIds[0],
     cacheKey = current.userId + ":" + spaceId,
     cached = achievementCache.get(cacheKey);
-  const product = resolveResyncedProduct(matches[0].title, matches[0].id, game.ubisoftLauncherId);
-  const withLocalProgress = async (snapshot: AchievementSnapshot): Promise<AchievementSnapshot> => {
-    if (!product) return snapshot;
-    const records = await readUbisoftSpool(current.userId, product);
-    if (account !== current) throw Error("Account changed");
-    const observed = applyVerifiedSpool(snapshot.items, records);
-    const valid = () => account === current && !pending;
-    const items = await saveObservedAchievements(
-      app.getPath("userData"), JSON.stringify(["ubisoft", current.userId, spaceId, product]), observed, valid
-    ).catch(error => {
-      achievementsLogger.error("Resynced local achievement journal unavailable", error);
-      return observed;
-    });
-    if (!valid()) throw Error("Account changed");
-    return { ...snapshot, items, completed: items.filter(item => item.unlocked).length };
-  };
   if (!force && cached && Date.now() - Date.parse(cached.updatedAt) < 60000)
-    return withLocalProgress(cached);
+    return cached;
   const data = await graphRequest(
     "GetAchievements",
     `query GetAchievements { game(spaceId: ${JSON.stringify(spaceId)}) { id viewer { meta { id achievements { totalCount completedCount nodes { id achievementId title description icon viewer { meta { id completionDate isCompleted } } } } } } } }`
@@ -453,7 +432,6 @@ async function getUbisoftAchievementsInternal(
     }
     items.push({
       id: node.id,
-      objectiveId: /^(?:[1-9]\d{0,14})$/.test(String(node.achievementId ?? "")) ? String(node.achievementId) : undefined,
       title: node.title.slice(0, 500),
       description:
         typeof node.description === "string"
@@ -484,7 +462,7 @@ async function getUbisoftAchievementsInternal(
     updatedAt: new Date().toISOString(),
   };
   achievementCache.set(cacheKey, snapshot);
-  return withLocalProgress(snapshot);
+  return snapshot;
 }
 /**
  * Ubisoft's trophy state is a read-only display projection. Never insert
