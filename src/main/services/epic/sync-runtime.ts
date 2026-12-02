@@ -124,7 +124,7 @@ export class EpicSyncRuntime {
       (auth, connection) => this.current({ auth, connection })
     );
     this.source = new EpicPlaytimeSource(this.session);
-    const achievementSource = new EpicAchievementSource(this.session);
+    const achievementSource = new EpicAchievementSource(this.session, fetch, (stage, reason, count) => logger.error("Epic achievement read failed", { stage, reason, count }));
     const options = (context: EpicSyncContext, signal: AbortSignal) => ({
       authContext: context.auth,
       signal,
@@ -519,7 +519,7 @@ export class EpicSyncRuntime {
   async readGameAchievements(objectId: string) {
     if (!isEpicObjectId(objectId)) throw new EpicIntegrationError("invalid-response");
     const context = await this.capture();
-    const signal = AbortSignal.timeout(EPIC_SYNC_TIMEOUT_MS);
+    const signal = AbortSignal.timeout(45_000);
     const game = await gamesSublevel.get(levelKeys.game("epic", objectId));
     if (!game || game.isDeleted || !game.hasActiveEpicImport ||
         !matchesEpicImportScope(game, context.auth, context.connection.connectionId))
@@ -527,7 +527,7 @@ export class EpicSyncRuntime {
     const owned = await this.ownGame(context, objectId, signal);
     if (!owned?.epicImport || !this.current(context)) throw new EpicIntegrationError("stale-connection");
     const [namespace, catalogItemId] = objectId.split(":");
-    const result = await new EpicAchievementSource(this.session).collect(
+    const result = await new EpicAchievementSource(this.session, fetch, (stage, reason, count) => logger.error("Epic achievement read failed", { stage, reason, count })).collect(
       context,
       [{ namespace, catalogItemId, name: game.title, artifactIds: owned.epicImport.artifactIds, playTimeInSeconds: 0 }],
       signal,
@@ -538,7 +538,8 @@ export class EpicSyncRuntime {
           { authContext: context.auth, signal: sourceSignal, timeout: EPIC_HYDRA_TIMEOUT_MS, logResponseBody: false }
         ),
         objectIds
-      )
+      ),
+      [], undefined, 30_000
     );
     if (!this.current(context) || signal.aborted) throw new EpicIntegrationError("operation-cancelled");
     if (result.requiresReconnect) throw new EpicIntegrationError("session-expired");
