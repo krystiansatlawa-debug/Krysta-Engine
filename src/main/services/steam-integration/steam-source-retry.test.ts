@@ -188,3 +188,14 @@ describe("Steam source retry policy", () => {
     );
   });
 });
+
+describe("temporary Steam failures", () => {
+  it("retries network and server errors with a bounded delay", () => {
+    for(const error of [axiosError(408),axiosError(500),axiosError(503),axiosError(504),Object.assign(new Error("timeout"),{name:"TimeoutError"}),Object.assign(new Error("network"),{code:"ECONNRESET"}),Object.assign(new Error("unavailable"),{name:"SteamSessionUnavailableError"})]){
+      assert.equal(shouldRetrySteamSource(error,1),true);
+      assert.equal(shouldRetrySteamSource(error,3),false);
+      assert.equal(getSteamSourceRetryDelayMs(error,2),1000);
+    }
+    assert.equal(shouldRetrySteamSource(axiosError(401),1),false);
+  });
+});
