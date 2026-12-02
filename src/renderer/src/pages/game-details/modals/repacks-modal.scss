@@ -82,6 +82,27 @@
     font-size: globals.$small-font-size;
   }
 
+  &__last-download {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: calc(globals.$spacing-unit * 1.5);
+    border: 1px solid globals.$border-color;
+    border-radius: 6px;
+    font-size: globals.$small-font-size;
+    overflow-wrap: anywhere;
+
+    small {
+      color: globals.$muted-color;
+    }
+  }
+
+  &__achievement-status {
+    color: globals.$muted-color;
+    font-size: globals.$tiny-font-size;
+    overflow-wrap: anywhere;
+  }
+
   &__separator {
     height: 1px;
     width: 100%;
