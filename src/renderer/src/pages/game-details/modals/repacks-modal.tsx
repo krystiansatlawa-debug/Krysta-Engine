@@ -35,6 +35,7 @@ import {
 import { clearNewDownloadOptions } from "@renderer/features";
 import { levelDBService } from "@renderer/services/leveldb.service";
 import { getRepackAvailabilityStatus } from "./repack-availability";
+import { getRepackAchievementHint } from "./repack-achievement-status";
 import {
   canDownloadOnSteam,
   getGameKey,
@@ -270,7 +271,7 @@ export function RepacksModal({
     row.title === lastCompleted.title && row.downloadSourceName === lastCompleted.source;
   const gameHasAchievements = (achievements?.length ?? 0) > 0 ||
     !!shopDetails?.categories?.some(category => category.id === 22);
-  const achievementLabel = gameHasAchievements
+  const unknownAchievementLabel = gameHasAchievements
     ? (pl ? "Gra ma osiągnięcia · wersja niezweryfikowana" : "Game has achievements · package unverified")
     : (pl ? "Osiągnięcia: niezweryfikowane" : "Achievements: unverified");
 
@@ -525,6 +526,12 @@ export function RepacksModal({
             : filteredRepacks.map((repack) => {
                 const isLastDownloadedOption =
                   checkIfLastDownloadedOption(repack);
+                const hint = getRepackAchievementHint(repack);
+                const achievementLabel = hint === "likely"
+                  ? (pl ? "Osiągnięcia: prawdopodobne (deklaracja źródła)" : "Achievements: likely (source declaration)")
+                  : hint === "reported-unavailable"
+                    ? (pl ? "Osiągnięcia: brak według źródła" : "Achievements: unavailable according to source")
+                    : unknownAchievementLabel;
                 const availabilityStatus = getRepackAvailabilityStatus(repack);
                 const tooltipId = `availability-orb-${repack.id}`;
 
@@ -561,7 +568,7 @@ export function RepacksModal({
                       {repack.fileSize} - {repack.downloadSourceName} -{" "}
                       {repack.uploadDate ? formatDate(repack.uploadDate) : ""}
                     </p>
-                    <span className="repacks-modal__achievement-status" title={pl ? "Sama nazwa pakietu nie potwierdza odblokowywania osiągnięć." : "A package name alone cannot verify achievement unlocks."}>
+                    <span className={`repacks-modal__achievement-status repacks-modal__achievement-status--${hint}`} title={pl ? "Ocena z dostępnych metadanych. Nie jest testem działania osiągnięć." : "Assessment from available metadata. Not a functional achievement test."}>
                       {achievementLabel}
                     </span>
                   </Button>
