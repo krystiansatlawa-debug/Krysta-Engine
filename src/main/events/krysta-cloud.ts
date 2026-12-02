@@ -107,7 +107,7 @@ ipcMain.handle("krysta:cloud-game-selection",async(_e,shop:GameShop,id:string,ki
   const overrides={...(await gameSyncOverrides.get(key) ?? {})};
   if(value===null) delete overrides[kind as SyncKind]; else overrides[kind as SyncKind]=value as boolean;
   await gameSyncOverrides.put(key,overrides);
-  if(kind==="backupSaves") confirmedSaveSync.delete(key);
+  if(kind==="backupSaves") await invalidateSaveSync(key);
   syncSelectionChanged();
   return {global:globalSelection(c),overrides,effective:await effectiveSelection(c,key)};
 });
@@ -346,13 +346,39 @@ async function discoverLocalFiles(shop: GameShop, id: string, signal?: AbortSign
   if(paths.size===nativeCount)onSnapshot?.({...snapshot, sourceFiles:canonicalSources});
   return [...paths.values()].sort();
 }
-// A green status means a confirmed save backup/comparison in this session,
- // not merely a connected account or an offline local snapshot.
-const confirmedSaveSync = new Map<string,{identity:string;version:string;at:string}>();
+// Persist verified receipts immediately, never merely a staged/offline upload.
+type SaveSyncReceipt = {identity:string;version:string;at:string};
+const confirmedSaveSync = new Map<string,SaveSyncReceipt>();
+const savedSyncReceipts = db.sublevel<string,SaveSyncReceipt>("krysta-save-sync-receipts-v1",{valueEncoding:"json"});
 const privateSyncHeads = db.sublevel<string, string>("krysta-native-sync-head-v1", {valueEncoding:"json"});
 const privateSyncHeadKey = (key: string, identity: string) => JSON.stringify([identity,key]);
-function confirmSaveSync(key:string,identity:string,version:string) {
-  confirmedSaveSync.set(key,{identity,version,at:new Date().toISOString()});
+const receiptWrites = new Map<string,Promise<void>>();
+function writeReceipt(key:string,write:()=>Promise<unknown>) {
+  const operation = (receiptWrites.get(key) ?? Promise.resolve()).catch(()=>{}).then(async()=>{await write();});
+  receiptWrites.set(key,operation);
+  const clear=()=>{if(receiptWrites.get(key)===operation)receiptWrites.delete(key);};
+  void operation.then(clear,clear);
+  return operation.catch(error=>console.warn("[Krysta Cloud] Cannot persist save sync status",error));
+}
+async function confirmSaveSync(key:string,identity:string,version:string) {
+  if(isTrackedGameKeyRunning(key))return;
+  const receipt={identity,version,at:new Date().toISOString()};
+  confirmedSaveSync.set(key,receipt);
+  await writeReceipt(key,()=>savedSyncReceipts.put(key,receipt));
+}
+function invalidateSaveSync(key:string) {
+  confirmedSaveSync.delete(key);
+  return writeReceipt(key,()=>savedSyncReceipts.del(key));
+}
+async function clearSaveSyncReceipts() {
+  confirmedSaveSync.clear();
+  await Promise.allSettled([...receiptWrites.values()]);
+  await savedSyncReceipts.clear();
+}
+async function lastSaveSyncReceipt(key:string,identity:string) {
+  await receiptWrites.get(key)?.catch(()=>{});
+  const receipt=await savedSyncReceipts.get(key).catch(()=>undefined);
+  return receipt?.identity===identity && Number.isFinite(Date.parse(receipt.at)) ? receipt : undefined;
 }
 async function rememberPrivateSyncHead(key: string, identity: string, version: string) {
   await privateSyncHeads.put(privateSyncHeadKey(key,identity),version);
@@ -426,7 +452,7 @@ ipcMain.handle("krysta:save-folder-change",async(_e,shop:GameShop,id:string,acti
     } else {
       await customSaveFolders.del(key);
     }
-    confirmedSaveSync.delete(key);
+    await invalidateSaveSync(key);
     savePreviews.delete(key);
     await storedSavePreviews.del(key).catch(()=>{});
     initialScanScope=undefined;
@@ -460,7 +486,7 @@ ipcMain.handle("krysta:cloud-provider", async (_e, p: unknown) => {
   const current = await config();
   if (current.provider === p) return current;
   backgroundController?.abort();
-  confirmedSaveSync.clear();
+  await clearSaveSyncReceipts();
   initialScanScope = undefined;
   metadataDue = 0;
   return save({ provider: p, autoBackup: false });
@@ -560,7 +586,7 @@ async function flushPendingCloudSaves() {
         await locked(ctx.remoteKey,async () => {
           if (hasTrackedGamesRunning()) return;
           const remote = await listRemoteCloudSnapshots(item.provider,item.identity,ctx.remoteKey);
-          if (item.provider !== "google" && remote.some(m=>m.id===item.version)) { await pendingCloudSaves.del(queueKey); if (remote[0]?.id===item.version) { await rememberPrivateSyncHead(ctx.key,item.identity,item.version).catch(error=>console.warn("[Krysta Cloud] Cannot store sync head",error)); confirmSaveSync(ctx.key,item.identity,item.version); } await clearCloudIssue(item.identity+":"+ctx.key,"Zapisy gry"); return; }
+          if (item.provider !== "google" && remote.some(m=>m.id===item.version)) { await pendingCloudSaves.del(queueKey); if (remote[0]?.id===item.version) { await rememberPrivateSyncHead(ctx.key,item.identity,item.version).catch(error=>console.warn("[Krysta Cloud] Cannot store sync head",error)); await confirmSaveSync(ctx.key,item.identity,item.version); } await clearCloudIssue(item.identity+":"+ctx.key,"Zapisy gry"); return; }
           if (item.provider !== "google" && (remote[0]?.id ?? null) !== item.expectedRemote && remote[0]?.id !== item.version) {
             await reportCloudIssue(item.identity+":"+ctx.key,"Zapisy gry","SAVE_CONFLICT",ctx.game.title);
             await pendingCloudSaves.put(queueKey,{...item,nextAttemptAt:Date.now()+15*60_000});
@@ -610,7 +636,7 @@ async function flushPendingCloudSaves() {
           await uploadCloudSnapshot(item.provider,item.identity,ctx.remoteKey,item.version,dir,names, () => hasTrackedGamesRunning() || isGameBoostBackgroundSyncPaused(),ctx.game.title);
           await pendingCloudSaves.del(queueKey);
           await rememberPrivateSyncHead(ctx.key,item.identity,item.version).catch(error=>console.warn("[Krysta Cloud] Cannot store sync head",error));
-          confirmSaveSync(ctx.key,item.identity,item.version);
+          await confirmSaveSync(ctx.key,item.identity,item.version);
           await clearCloudIssue(item.identity+":"+ctx.key,"Zapisy gry");
         });
       } catch (error) {
@@ -707,7 +733,7 @@ async function backupGame(
         const decision = planPrivateNativePreLaunch(local,manifest,anchor);
         if (decision === "same") {
           await rememberPrivateSyncHead(key,identity!,head.id).catch(error=>console.warn("[Krysta Cloud] Cannot store sync head",error));
-          confirmSaveSync(key,identity!,head.id);
+          await confirmSaveSync(key,identity!,head.id);
           await clearCloudIssue(identity!+":"+key,"Zapisy gry");
           return false;
         }
@@ -723,13 +749,13 @@ async function backupGame(
       // upload when the verified current files match the remote manifest.
       if (provider === "google" && head && await compareManifestHashes(files, head.files, key, signal) === true) {
         await rememberPrivateSyncHead(key,identity!,head.id).catch(()=>{});
-        confirmSaveSync(key,identity!,head.id);
+        await confirmSaveSync(key,identity!,head.id);
         await clearCloudIssue(identity!+":"+key,"Zapisy gry");
         return false;
       }
       if (comparison.state === "same" && remote[0] && remote[0].id === comparison.version) {
         await rememberPrivateSyncHead(key,identity!,remote[0].id).catch(error=>console.warn("[Krysta Cloud] Cannot store sync head",error));
-        confirmSaveSync(key,identity!,remote[0].id);
+        await confirmSaveSync(key,identity!,remote[0].id);
         await clearCloudIssue(identity!+":"+key,"Zapisy gry");
         return false;
       }
@@ -843,13 +869,13 @@ async function backupGame(
         const destination = path.join(base,uuid);
         await fs.rename(temp,destination);
         await pendingCloudSaves.put(queueKey,item);
-        confirmedSaveSync.delete(key);
+        await invalidateSaveSync(key);
         if (net.isOnline()) {
           try {
             await uploadCloudSnapshot(provider,identity!,remoteKey,uuid,destination,entries.map(e=>e.name), () => !!signal?.aborted || (automatic && (hasTrackedGamesRunning() || isGameBoostBackgroundSyncPaused())),game.title);
             await pendingCloudSaves.del(queueKey);
             await rememberPrivateSyncHead(key,identity!,uuid).catch(error=>console.warn("[Krysta Cloud] Cannot store sync head",error));
-            confirmSaveSync(key,identity!,uuid);
+            await confirmSaveSync(key,identity!,uuid);
             await clearCloudIssue(identity!+":"+key,"Zapisy gry");
             return true;
           } catch { /* keep the same snapshot ID for retry */ }
@@ -1181,9 +1207,9 @@ async function restoreGame(shop: GameShop, id: string, version: unknown, automat
         const head = await listRemoteCloudSnapshots(provider,identity,remoteKey).then(items=>items[0]).catch(()=>undefined);
         if(head?.id===version){
           await rememberPrivateSyncHead(key,identity,version).catch(error=>console.warn("[Krysta Cloud] Cannot store sync head",error));
-          confirmSaveSync(key,identity,version);
+          await confirmSaveSync(key,identity,version);
           await clearCloudIssue(identity+":"+key,"Zapisy gry").catch(()=>{});
-        }else confirmedSaveSync.delete(key);
+        }else await invalidateSaveSync(key);
       }
       return true;
     } catch (e) {
@@ -1408,7 +1434,7 @@ ipcMain.handle("krysta:cloud-media", async (_e, kind: unknown, enabled: unknown)
   if (c.provider !== "google") throw Error("Select Google Drive");
   if (enabled) await directCloudIdentity("google");
   const result=await save({...c, [kind as SyncKind]: enabled});
-  if(kind==="backupSaves") confirmedSaveSync.clear();
+  if(kind==="backupSaves") await clearSaveSyncReceipts();
   syncSelectionChanged();
   return result;
 });
@@ -1466,7 +1492,7 @@ async function enqueueExitedGames(keys:string[], priority = 1) {
   if (!c.autoBackup || c.provider === "hydra" || (c.provider === "local" && !c.folder)) return;
   const identity = c.provider === "google" || c.provider === "synology" ? await directCloudIdentity(c.provider) : undefined;
   for (const key of keys) {
-    confirmedSaveSync.delete(key);
+    await invalidateSaveSync(key);
     if (!await selected(c,"backupSaves",key)) continue;
     await deferredGameBackups.put(key,{provider:c.provider,folder:c.folder,identity,generation:randomUUID(),attempts:0,nextAttemptAt:Date.now()+2000,priority});
   }
@@ -1704,7 +1730,7 @@ ipcMain.handle("krysta:cloud-warning-status", async (_e,shop:GameShop,id:string)
 onTrackedGamesRunningChange(() => {
   const now = getTrackedGameKeys();
   if (hasTrackedGamesRunning()) { backgroundController?.abort(); savePreviewController?.abort(); }
-  for (const key of now) { confirmedSaveSync.delete(key); }
+  for (const key of now) { void invalidateSaveSync(key); }
   const exited = [...previousRunning].filter(key=>!now.has(key));
   const started = [...now].filter(key=>!previousRunning.has(key));
   previousRunning = now;
@@ -1962,9 +1988,9 @@ ipcMain.handle(
           const decision = planPrivateNativePreLaunch(local,manifest,null);
           if (decision === "same") {
             await rememberPrivateSyncHead(key,identity,remote.id).catch(error=>console.warn("[Krysta Cloud] Cannot store sync head",error));
-            confirmSaveSync(key,identity,remote.id);
+            await confirmSaveSync(key,identity,remote.id);
             await clearCloudIssue(identity+":"+key,"Zapisy gry");
-          } else confirmedSaveSync.delete(key);
+          } else await invalidateSaveSync(key);
           return {...result,state:decision === "same" ? "same" : "different"};
         }
         if (!files.length) return result;
@@ -1973,10 +1999,10 @@ ipcMain.handle(
           if (same !== null && !isTrackedGameKeyRunning(key)) {
             if (same) {
               await rememberPrivateSyncHead(key,identity,remote.id).catch(()=>{});
-              confirmSaveSync(key,identity,remote.id);
+              await confirmSaveSync(key,identity,remote.id);
               await clearCloudIssue(identity+":"+key,"Zapisy gry");
             } else {
-              confirmedSaveSync.delete(key);
+              await invalidateSaveSync(key);
               await reportCloudIssue(identity+":"+key,"Zapisy gry","SAVE_CONFLICT","Krysta Cloud");
             }
             return {...result,state:same ? "same" : "different"};
@@ -1999,8 +2025,8 @@ ipcMain.handle(
             const after = await fs.lstat(target);
             if (before.size !== after.size || before.mtimeMs !== after.mtimeMs) return result;
           }
-          if (same) { await rememberPrivateSyncHead(key,identity,remote.id).catch(error=>console.warn("[Krysta Cloud] Cannot store sync head",error)); confirmSaveSync(key,identity,remote.id); await clearCloudIssue(identity+":"+key,"Zapisy gry"); }
-          else { confirmedSaveSync.delete(key); await reportCloudIssue(identity+":"+key,"Zapisy gry","SAVE_CONFLICT","Krysta Cloud"); }
+          if (same) { await rememberPrivateSyncHead(key,identity,remote.id).catch(error=>console.warn("[Krysta Cloud] Cannot store sync head",error)); await confirmSaveSync(key,identity,remote.id); await clearCloudIssue(identity+":"+key,"Zapisy gry"); }
+          else { await invalidateSaveSync(key); await reportCloudIssue(identity+":"+key,"Zapisy gry","SAVE_CONFLICT","Krysta Cloud"); }
           return {...result,state:same ? "same" : "different"};
         } finally { await fs.rm(temp,{recursive:true,force:true}); }
       } catch {
@@ -2093,7 +2119,7 @@ export async function syncKrystaCloudBeforeLaunch(
         nativeDecision = planPrivateNativePreLaunch(local,manifest,anchor);
         if (nativeDecision === "same") {
           await rememberPrivateSyncHead(key,identity,remote.id);
-          confirmSaveSync(key,identity,remote.id);
+          await confirmSaveSync(key,identity,remote.id);
           await clearCloudIssue(identity+":"+key,"Zapisy gry");
           return null;
         }
@@ -2145,9 +2171,9 @@ export async function syncKrystaCloudBeforeLaunch(
         });
         if (!targetInfo || !targetInfo.isFile() || targetInfo.isSymbolicLink() || (await fileHash(target)) !== (await fileHash(source))) same = false;
       }
-      if (same) { await rememberPrivateSyncHead(key,identity,remote.id); confirmSaveSync(key,identity,remote.id); await clearCloudIssue(identity+":"+key,"Zapisy gry"); }
+      if (same) { await rememberPrivateSyncHead(key,identity,remote.id); await confirmSaveSync(key,identity,remote.id); await clearCloudIssue(identity+":"+key,"Zapisy gry"); }
       else {
-        confirmedSaveSync.delete(key);
+        await invalidateSaveSync(key);
         if(!remote.native && latestVersion?.remoteKey===remoteKey &&
           current.length>=remote.files.length &&
           await privateSyncHeads.get(privateSyncHeadKey(key,identity))===remote.id){
