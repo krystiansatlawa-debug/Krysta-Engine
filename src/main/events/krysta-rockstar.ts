@@ -425,7 +425,15 @@ ipcMain.handle("krysta:rockstar-import", async () => {
         const matches = rows.filter(
           ([k, g]) => k === catalogueKey || names.has(normalize(g.title))
         );
-        if (exact.length === 1) return "existing";
+        if (exact.length === 1) {
+          const [key, g] = exact[0];
+          if (!g.hasActiveSteamImport && !g.hasActiveEpicImport && !g.epicInstallation &&
+              g.source !== "steam" && g.source !== "epic" && !g.ubisoftAchievementObjectId &&
+              names.has(normalize(g.title))) {
+            await gamesSublevel.put(key, { ...g, rockstarAchievementTitle: item.id, rockstarCatalogueId: item.steamId });
+          }
+          return "existing";
+        }
         if (exact.length > 1 || matches.length > 1) return "skipped";
         if (matches.length === 1) {
           const [key, g] = matches[0];
@@ -443,6 +451,8 @@ ipcMain.handle("krysta:rockstar-import", async () => {
             ...g,
             executablePath: item.executablePath,
             executablePathUpdatedAt: new Date(),
+            rockstarAchievementTitle: item.id,
+            rockstarCatalogueId: item.steamId,
           });
           return "linked";
         }
@@ -460,6 +470,8 @@ ipcMain.handle("krysta:rockstar-import", async () => {
           logoImageUrl: validatedAssets?.logoImageUrl ?? null,
           objectId,
           shop,
+          rockstarAchievementTitle: item.id,
+          rockstarCatalogueId: item.steamId,
           remoteId: old?.remoteId ?? null,
           isDeleted: false,
           playTimeInMilliseconds: old?.playTimeInMilliseconds ?? 0,

@@ -8,7 +8,7 @@ import {
 } from "electron";
 import { gamesSublevel, gamesShopAssetsSublevel, levelKeys } from "@main/level";
 import { readFileSync, writeFileSync, rmSync, renameSync } from "node:fs";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import { getGameAssets } from "./catalogue/get-game-assets";
 import { updateGameRecord } from "@main/services/game-record-updater";
 import { scanUbisoft, findUbisoftExecutable } from "./krysta-ubisoft";
@@ -319,8 +319,7 @@ async function syncInternal() {
     };
     if (old) {
       await updateGameRecord(key, patch);
-      continue;
-    }
+    } else {
     await gamesSublevel.put(key, {
       title: item.title,
       iconUrl: null,
@@ -340,6 +339,22 @@ async function syncInternal() {
       hasManuallyUpdatedPlaytime: false,
       ...patch,
     });
+    }
+    // Existing catalogue entries are linked only through a verified installation,
+    // never by a matching name alone. Keep real Steam/Epic imports independent.
+    if (installed) {
+      const candidates = existing.filter(([otherKey, record]) => {
+        if (otherKey === key || record.isDeleted || !record.executablePath ||
+            record.hasActiveSteamImport || record.hasActiveEpicImport ||
+            record.epicInstallation || record.source === "steam" || record.source === "epic" ||
+            record.rockstarAchievementTitle || norm(record.title) !== norm(item.title)) return false;
+        const rel = win32.relative(installed.path, record.executablePath);
+        return !!rel && rel !== ".." && !rel.startsWith("..\\") && !win32.isAbsolute(rel);
+      });
+      if (candidates.length === 1 && account === current) {
+        await updateGameRecord(candidates[0][0], { ubisoftAchievementObjectId: objectId });
+      }
+    }
   }
   lastSync = new Date().toISOString();
   persist();

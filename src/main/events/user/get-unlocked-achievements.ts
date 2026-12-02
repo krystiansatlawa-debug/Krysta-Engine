@@ -22,6 +22,13 @@ import {
 
 const COMBINED_ACHIEVEMENTS_TIMEOUT_MS = 5_000;
 
+const nativeAccountRecord = async (shop: GameShop, objectId: string) => {
+  const game = await gamesSublevel?.get(levelKeys.game(shop, objectId)).catch(() => undefined);
+  if (!game || game.isDeleted || game.hasActiveSteamImport || game.hasActiveEpicImport ||
+      game.epicInstallation || game.source === "steam" || game.source === "epic") return undefined;
+  return game;
+};
+
 const indexByUpperCaseName = <T extends { name: string }>(items: T[]) => {
   const byName = new Map<string, T>();
   for (const item of items) {
@@ -71,6 +78,33 @@ export const getUnlockedAchievements = async (
     );
     assertCurrent();
     return presentUbisoftAchievements(snapshot.items);
+  }
+
+  const nativeGame = await nativeAccountRecord(shop, objectId);
+  if (nativeGame?.ubisoftAchievementObjectId) {
+    const [{ getUbisoftAchievementsForLibrary }, { presentUbisoftAchievements }] = await Promise.all([
+      import("../krysta-ubisoft-account"),
+      import("@main/services/achievements/ubisoft-achievement-presentation"),
+    ]);
+    const snapshot = await getUbisoftAchievementsForLibrary(nativeGame.ubisoftAchievementObjectId, !useCachedData);
+    assertCurrent();
+    return presentUbisoftAchievements(snapshot.items);
+  }
+  if (nativeGame?.rockstarAchievementTitle && nativeGame.rockstarCatalogueId) {
+    const [{ readRockstarAccountAwards }, { rockstarAchievementTitles }, { presentNativeRockstarAchievements }] = await Promise.all([
+      import("@main/services/rockstar-account-achievements"),
+      import("@main/services/achievements/rockstar-achievement-client"),
+      import("@main/services/achievements/rockstar-native-presentation"),
+    ]);
+    const title = nativeGame.rockstarAchievementTitle;
+    if (!Object.hasOwn(rockstarAchievementTitles, title)) throw Error("Unsupported Rockstar achievement title");
+    const [snapshot, catalogue] = await Promise.all([
+      readRockstarAccountAwards(title as keyof typeof rockstarAchievementTitles),
+      getGameAchievementData(nativeGame.rockstarCatalogueId, "steam", true, valid),
+    ]);
+    const rows = await presentNativeRockstarAchievements(catalogue, snapshot.awards);
+    assertCurrent();
+    return rows;
   }
 
   const userPreferences = await db.get<string, UserPreferences | null>(
@@ -255,20 +289,23 @@ export const getUnlockedAchievements = async (
     });
 };
 
-export const syncAndGetUnlockedAchievements = (
+export const syncAndGetUnlockedAchievements = async (
   objectId: string,
   shop: GameShop
-): Promise<UserAchievement[]> =>
-  shop === "custom" &&
-  /^(?:ubi-owned-[a-f0-9]{32}|ubisoft-\d+)$/.test(objectId)
-    ? getUnlockedAchievements(objectId, shop, false)
-    : UnlockedAchievementsCache.load(
+): Promise<UserAchievement[]> => {
+  if (shop === "custom" && /^(?:ubi-owned-[a-f0-9]{32}|ubisoft-\d+)$/.test(objectId))
+    return getUnlockedAchievements(objectId, shop, false);
+  const native = await nativeAccountRecord(shop, objectId);
+  if (native?.ubisoftAchievementObjectId || native?.rockstarAchievementTitle)
+    return getUnlockedAchievements(objectId, shop, false);
+  return UnlockedAchievementsCache.load(
     shop,
     objectId,
     captureAchievementView(shop, objectId),
     () => AchievementWatcherManager.firstSyncWithRemoteIfNeeded(shop, objectId),
     () => getUnlockedAchievements(objectId, shop, false)
   );
+};
 
 const getUnlockedAchievementsEvent = async (
   _event: Electron.IpcMainInvokeEvent,
@@ -277,6 +314,9 @@ const getUnlockedAchievementsEvent = async (
   force = false
 ): Promise<UserAchievement[]> => {
   if (force === true && shop === "steam") {
+    const native = await nativeAccountRecord(shop, objectId);
+    if (native?.ubisoftAchievementObjectId || native?.rockstarAchievementTitle)
+      return getUnlockedAchievements(objectId, shop, false);
     UnlockedAchievementsCache.invalidate(shop, objectId);
     await AchievementWatcherManager.syncGameAchievementFiles(shop, objectId);
     UnlockedAchievementsCache.invalidate(shop, objectId);

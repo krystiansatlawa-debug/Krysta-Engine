@@ -33,7 +33,7 @@ export function AchievementSourceIndicator({shop,objectId,running,pl}: {shop:Gam
   const detail=result && detected
     ? (pl? `Pliki: ${result.count}. Format: ${result.sources.join(", ")}. Odblokowanie wymaga testu w grze.` : `Files: ${result.count}. Format: ${result.sources.join(", ")}. Unlocks require an in-game test.`)
     : state==="account"
-      ? (pl?"Status lokalnego zapisu nie potwierdza synchronizacji konta.":"Local file status does not verify account sync.")
+      ? (result?.sources.filter(Boolean).length ? result.sources.filter(Boolean).join(", ") + (pl?" — postęp z konta.":" — account progress.") : (pl?"Status lokalnego zapisu nie potwierdza synchronizacji konta.":"Local file status does not verify account sync."))
       : state==="waiting"
         ? (pl?"Plik może powstać po pierwszym odblokowaniu.":"The file may appear after the first unlock.")
         : (pl?"Brak potwierdzonego źródła postępu.":"No confirmed progress source.");

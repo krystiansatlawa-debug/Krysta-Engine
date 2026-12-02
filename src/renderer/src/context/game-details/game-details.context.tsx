@@ -143,14 +143,15 @@ export function GameDetailsContextProvider({
   const isUbisoftRoute =
     shop === "custom" &&
     /^(?:ubi-owned-[a-f0-9]{32}|ubisoft-\d+)$/.test(objectId);
+  const isNativeAccountRoute = isUbisoftRoute || Boolean(game && !game.hasActiveSteamImport && !game.hasActiveEpicImport && !game.epicInstallation && game.source !== "steam" && game.source !== "epic" && (game.ubisoftAchievementObjectId || game.rockstarAchievementTitle));
   // A Ubisoft entry can share Steam catalogue artwork without sharing
   // Steam unlocks. Use the Ubisoft identity for its own achievements.
   const achievementShop =
-    lockAchievementIdentity || isUbisoftRoute
+    lockAchievementIdentity || isNativeAccountRoute
       ? shop
       : (presentation?.achievementGame?.shop ?? operationalShop);
   const achievementObjectId =
-    lockAchievementIdentity || isUbisoftRoute
+    lockAchievementIdentity || isNativeAccountRoute
       ? objectId
       : (presentation?.achievementGame?.objectId ?? operationalObjectId);
   const achievementKey = JSON.stringify([
@@ -237,7 +238,7 @@ export function GameDetailsContextProvider({
         // statistics and achievement requests do not gate the initial render.
         setIsLoading(false);
 
-        if ((userDetailsId && shop !== "custom") || isUbisoftRoute) {
+        if ((userDetailsId && shop !== "custom") || isNativeAccountRoute) {
           const achievementUpdateCount = achievementUpdateCountRef.current;
           const isStaleAchievementResult = () =>
             abortController.signal.aborted ||
@@ -334,6 +335,7 @@ export function GameDetailsContextProvider({
     achievementObjectId,
     setAchievements,
     userDetailsId,
+    isNativeAccountRoute,
     isUbisoftRoute,
     userPreferences?.disableNsfwAlert,
     userPreferences?.retroAchievementsWebApiKey,

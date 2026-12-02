@@ -83,6 +83,10 @@ export interface Game extends LibraryCatalogueMetadata {
   shop: GameShop;
   remoteId: string | null;
   source?: "hydra" | "steam" | "epic";
+  /** Native account progress is independent from catalogue identity. */
+  ubisoftAchievementObjectId?: string;
+  rockstarAchievementTitle?: string;
+  rockstarCatalogueId?: string;
   collectionIds?: string[];
   collectionPositions?: Record<string, number>;
   isDeleted: boolean;

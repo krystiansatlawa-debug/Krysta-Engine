@@ -36,7 +36,7 @@ export async function fetchRockstarAwardedAchievements(
     "https://scapi.rockstargames.com/achievements/awardedAchievements"
   );
   url.searchParams.set("title", titleId);
-  url.searchParams.set("platform", "pc");
+  url.searchParams.set("platform", title === "gtav-enhanced" ? "pcalt" : "pc");
   url.searchParams.set("rockstarId", rockstarId);
 
   const response = await request(url, {
