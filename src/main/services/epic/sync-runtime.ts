@@ -1,3 +1,4 @@
+import { enqueueStartupIntegration } from "../startup-integration-queue";
 import { resolveEpicSessionPlaytimePolicy } from "./playtime-policy";
 import { createHash } from "node:crypto";
 import type { Game } from "@types";
@@ -400,23 +401,39 @@ export class EpicSyncRuntime {
     return this.orchestrator.start(connectionId, trigger);
   }
   async startup(firstLink = false) {
-    try {
-      const context = await this.capture();
-      const key = JSON.stringify([
-        context.auth.environment,
-        context.auth.userId,
-        context.auth.generation,
-        context.connection.connectionId,
-      ]);
-      if (this.attemptedStartup.has(key)) return;
-      this.attemptedStartup.add(key);
-      await this.start(
-        context.connection.connectionId,
-        firstLink ? "FIRST_LINK" : "STARTUP"
-      );
-    } catch {
-      /* Automatic sync leaves errors on the integration card. */
-    }
+    enqueueStartupIntegration("epic", async signal => {
+      let key: string | undefined;
+      try {
+        signal.throwIfAborted();
+        const context = await this.capture();
+        signal.throwIfAborted();
+        key = JSON.stringify([
+          context.auth.environment,
+          context.auth.userId,
+          context.auth.generation,
+          context.connection.connectionId,
+        ]);
+        if (this.attemptedStartup.has(key)) return;
+        this.attemptedStartup.add(key);
+        if (this.orchestrator.getState().status !== "idle") {
+          await this.orchestrator.wait();
+          return;
+        }
+        const cancel = () => { void this.orchestrator.abortAndWait().catch(() => {}); };
+        signal.addEventListener("abort", cancel, { once: true });
+        try {
+          await this.start(context.connection.connectionId, firstLink ? "FIRST_LINK" : "STARTUP");
+          if (signal.aborted) await this.orchestrator.abortAndWait();
+          await this.orchestrator.wait();
+        } finally {
+          signal.removeEventListener("abort", cancel);
+        }
+      } catch {
+        /* Automatic sync leaves errors on the integration card. */
+      } finally {
+        if (signal.aborted && key) this.attemptedStartup.delete(key);
+      }
+    });
   }
   async authenticated(firstLink: boolean) {
     const auth = HydraApi.getAuthContext();
