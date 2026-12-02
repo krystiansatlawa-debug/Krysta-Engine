@@ -4,7 +4,7 @@ import {
   achievementSyncCoordinator,
   AchievementSyncCancelledError,
 } from "@main/services/achievements/achievement-sync-coordinator";
-import type { GameShop, UserAchievement, UserPreferences } from "@types";
+import type { GameShop, SteamAchievement, UserAchievement, UserPreferences } from "@types";
 import { registerEvent } from "../register-event";
 import { getGameAchievementData } from "@main/services/achievements/get-game-achievement-data";
 import { db, gamesSublevel, levelKeys } from "@main/level";
@@ -123,9 +123,18 @@ export const getUnlockedAchievements = async (
     if (!Object.hasOwn(rockstarAchievementTitles, title)) throw Error("Unsupported Rockstar achievement title");
     const [snapshot, catalogue] = await Promise.all([
       readRockstarAccountAwards(title as keyof typeof rockstarAchievementTitles, observeAccount),
-      getGameAchievementData(nativeGame.rockstarCatalogueId, "steam", true, valid),
+      getGameAchievementData(nativeGame.rockstarCatalogueId, "steam", true, valid, { timeout: 10000 }),
     ]);
-    const rows = await presentNativeRockstarAchievements(catalogue, snapshot.awards);
+    const rows = await presentNativeRockstarAchievements(catalogue, snapshot.awards, async () => {
+      assertCurrent();
+      const english = await HydraApi.get<SteamAchievement[]>(
+        `/games/steam/${nativeGame.rockstarCatalogueId}/achievements`,
+        { language: "en" },
+        { timeout: 10000 }
+      );
+      assertCurrent();
+      return Array.isArray(english) ? english : [];
+    });
     assertCurrent();
     return rows;
   }
