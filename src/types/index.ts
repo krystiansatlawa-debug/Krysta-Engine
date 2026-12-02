@@ -34,6 +34,9 @@ export interface DiskUsage {
 }
 
 export interface GameRepack {
+  /** Optional declarations supplied by the existing metadata provider. */
+  description?: string;
+  achievementSupport?: boolean;
   id: string;
   title: string;
   fileSize: string | null;
