@@ -233,3 +233,13 @@ test("budget timeout returns pending facets while parent cancellation rejects th
     source.collect(context, [game()], controller.signal, targets)
   );
 });
+
+test("Epic accepts several verified records without losing awards from separate sets", () => {
+  const value = payload();
+  const records = value.data.PlayerAchievement.playerAchievementGameRecordsBySandbox.records;
+  records.push({ totalUnlocked: 1, playerAchievements: [{ playerAchievement: { ...unlock, achievementSetId: "dlc" } }] });
+  const result = parseEpicPlayerAchievements(value, context.connection.epicAccountId, "primary");
+  assert.deepEqual(result.map(row => row.externalSetId), ["base", "dlc"]);
+  records[1].totalUnlocked = 2;
+  assert.throws(() => parseEpicPlayerAchievements(value, context.connection.epicAccountId, "primary"));
+});
