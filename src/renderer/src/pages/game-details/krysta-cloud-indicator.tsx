@@ -98,6 +98,16 @@ function KrystaCloudPopup({shop,objectId,status,onClose}:{shop:string;objectId:s
     if(busy)return;
     setBusy(true);setError(false);setNotice("");setComparison(null);
     try{
+      // Drive backup already compares the verified remote head before writing.
+      // Avoid running the save discovery and comparison twice in one action.
+      if(provider==="google"){
+        const created=await window.electron.krystaCloudBackup(shop,objectId);
+        setHistoryRevision(v=>v+1);
+        setNotice(created
+          ? (pl?"Kopia przygotowana. Status chmury potwierdzi przesłanie.":"Backup prepared. Cloud status confirms upload.")
+          : (pl?"Sprawdzono zapisy — bez nowej kopii.":"Saves checked — no new backup."));
+        return;
+      }
       const result=await window.electron.krystaCloudCompare(shop,objectId);
       setComparison(result);
       if(result.state==="same")setNotice(pl?"Zapisy są zgodne z kopią w chmurze.":"Saves match the cloud backup.");
@@ -110,7 +120,7 @@ function KrystaCloudPopup({shop,objectId,status,onClose}:{shop:string;objectId:s
         setNotice(pl?"Utworzono kopię. Ikona chmury potwierdzi przesłanie po weryfikacji.":"Backup created. The cloud icon confirms upload after verification.");
       }
     }catch{setError(true);}
-    finally{setBusy(false);}
+    finally{setBusy(false);window.dispatchEvent(new Event("krysta:cloud-status-refresh"));}
   };
   const resolveConflict=async(useLocal:boolean)=>{
     if(busy||comparison?.state!=="different")return;
@@ -251,7 +261,8 @@ export function KrystaCloudIndicator({shop,objectId,native}:{shop:string;objectI
     void refresh();
     const timer=setInterval(()=>void refresh(),5000);
     document.addEventListener("visibilitychange",refresh);
-    return ()=>{active=false;clearInterval(timer);document.removeEventListener("visibilitychange",refresh);};
+    window.addEventListener("krysta:cloud-status-refresh",refresh);
+    return ()=>{active=false;clearInterval(timer);document.removeEventListener("visibilitychange",refresh);window.removeEventListener("krysta:cloud-status-refresh",refresh);};
   },[shop,objectId,key]);
   const status=result?.key===key?result.status:null;
   if(status?.state==="native") return <>{native}</>;
