@@ -1,4 +1,5 @@
 import { HydraApi } from "@main/services/hydra-api";
+import type { AccountObserver } from "@main/services/achievements/account-achievement-baseline";
 import {
   achievementSyncCoordinator,
   AchievementSyncCancelledError,
@@ -54,7 +55,8 @@ export const getUnlockedAchievements = async (
   objectId: string,
   shop: GameShop,
   useCachedData: boolean,
-  current?: () => boolean
+  current?: () => boolean,
+  observeAccount?: AccountObserver
 ): Promise<UserAchievement[]> => {
   const valid = current ?? captureAchievementView(shop, objectId);
   const assertCurrent = () => {
@@ -75,7 +77,8 @@ export const getUnlockedAchievements = async (
       ]);
     const snapshot = await getUbisoftAchievementsForLibrary(
       objectId,
-      !useCachedData
+      !useCachedData,
+      observeAccount
     );
     assertCurrent();
     return presentUbisoftAchievements(snapshot.items);
@@ -91,10 +94,11 @@ export const getUnlockedAchievements = async (
       ]);
       const [snapshot, catalogue] = await Promise.all([
         readEpicAccountGameAchievements(objectId),
-        getGameAchievementData(objectId, shop, useCachedData, valid),
+        getGameAchievementData(objectId, shop, observeAccount ? true : useCachedData, valid),
       ]);
       assertCurrent();
       if (!snapshot.current()) throw new AchievementSyncCancelledError();
+      observeAccount?.({ scope: snapshot.scope, current: snapshot.current });
       return presentEpicAccountAchievements(catalogue, snapshot.achievements, objectId);
     }
   }
@@ -105,7 +109,7 @@ export const getUnlockedAchievements = async (
       import("../krysta-ubisoft-account"),
       import("@main/services/achievements/ubisoft-achievement-presentation"),
     ]);
-    const snapshot = await getUbisoftAchievementsForLibrary(nativeGame.ubisoftAchievementObjectId, !useCachedData);
+    const snapshot = await getUbisoftAchievementsForLibrary(nativeGame.ubisoftAchievementObjectId, !useCachedData, observeAccount);
     assertCurrent();
     return presentUbisoftAchievements(snapshot.items);
   }
@@ -118,7 +122,7 @@ export const getUnlockedAchievements = async (
     const title = nativeGame.rockstarAchievementTitle;
     if (!Object.hasOwn(rockstarAchievementTitles, title)) throw Error("Unsupported Rockstar achievement title");
     const [snapshot, catalogue] = await Promise.all([
-      readRockstarAccountAwards(title as keyof typeof rockstarAchievementTitles),
+      readRockstarAccountAwards(title as keyof typeof rockstarAchievementTitles, observeAccount),
       getGameAchievementData(nativeGame.rockstarCatalogueId, "steam", true, valid),
     ]);
     const rows = await presentNativeRockstarAchievements(catalogue, snapshot.awards);

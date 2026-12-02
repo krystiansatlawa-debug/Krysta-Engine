@@ -617,6 +617,15 @@ export function GameDetailsContextProvider({
   }, [location]);
 
   useEffect(() => {
+    if (!accountAchievements || typeof window.electron.onAccountAchievements !== "function") return;
+    return window.electron.onAccountAchievements(achievementObjectId, achievementShop, rows => {
+      achievementUpdateCountRef.current += 1;
+      setAchievements(rows);
+      setRefreshStatus({ key: achievementKey, pending: false, failed: false });
+    });
+  }, [accountAchievements, achievementObjectId, achievementShop, achievementKey, setAchievements]);
+
+  useEffect(() => {
     if (isNativeAccountRoute) return;
     const members =
       presentation?.availableShops.includes("steam") &&

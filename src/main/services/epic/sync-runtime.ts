@@ -527,7 +527,7 @@ export class EpicSyncRuntime {
     if (result.requiresReconnect) throw new EpicIntegrationError("session-expired");
     const achievements = result.games[0]?.achievements;
     if (!Array.isArray(achievements)) throw new EpicIntegrationError("invalid-response");
-    return { achievements, current: () => this.current(context) };
+    return { achievements, scope: "epic:" + context.connection.epicAccountId + ":" + context.connection.connectionId, current: () => this.current(context) };
   }
 
   async syncGame(

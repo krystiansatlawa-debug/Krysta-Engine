@@ -575,6 +575,9 @@ async function onOpenGame(game: Game, matchedPath: string) {
   });
 
   void onScreenshotGameStarted(gameKey);
+  void import("./achievements/account-achievement-watcher")
+    .then(({ startAccountAchievementWatch }) => startAccountAchievementWatch(game))
+    .catch(() => {});
 
   // On Linux, keep the launcher visible briefly and let it auto-close itself.
   if (process.platform !== "linux") {

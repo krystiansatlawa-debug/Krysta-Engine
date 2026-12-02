@@ -729,6 +729,12 @@ contextBridge.exposeInMainWorld("electron", {
     shop: GameShop,
     options?: GameAssetsOptions
   ) => ipcRenderer.invoke("getGameAssets", objectId, shop, options),
+  onAccountAchievements: (objectId: string, shop: GameShop, cb: (achievements: UserAchievement[]) => void) => {
+    const channel = `on-account-achievements-${objectId}-${shop}`;
+    const listener = (_event: Electron.IpcRendererEvent, rows: UserAchievement[]) => cb(rows);
+    ipcRenderer.on(channel, listener);
+    return () => ipcRenderer.removeListener(channel, listener);
+  },
   onUpdateAchievements: (
     objectId: string,
     shop: GameShop,

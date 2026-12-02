@@ -1,4 +1,5 @@
 import { BrowserWindow, session } from "electron";
+import type { AccountObserver } from "./achievements/account-achievement-baseline";
 import {
   fetchRockstarAwardedAchievements,
   type RockstarAchievementTitle,
@@ -131,7 +132,8 @@ export async function rockstarAccountState() {
 }
 
 export async function readRockstarAccountAwards(
-  title: RockstarAchievementTitle
+  title: RockstarAchievementTitle,
+  observe?: AccountObserver
 ) {
   if (process.platform !== "win32") throw Error("Windows only");
   const generation = accountGeneration;
@@ -147,6 +149,7 @@ export async function readRockstarAccountAwards(
     for (const award of awards) merged.set(award.id, award);
     const snapshot = { awards: [...merged.values()].sort((a,b) => (b.unlockTime ?? 0) - (a.unlockTime ?? 0)), updatedAt: new Date().toISOString() };
     awardCache.set(key, snapshot);
+    observe?.({ scope: "rockstar:" + profile.rockstarId + ":" + generation, current: () => generation === accountGeneration });
     return { title, username: profile.username, ...snapshot };
   } catch (error) {
     // A cached result is not proof of a successful account refresh.
