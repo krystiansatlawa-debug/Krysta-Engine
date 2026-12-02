@@ -174,6 +174,7 @@ export default function GameDetails() {
               automaticallyExtract,
               automaticallyDeleteArchiveFiles,
               fileSize: repack.fileSize,
+              optionMetadata: { id: repack.id, title: repack.title, source: repack.downloadSourceName },
               fileIndices,
               selectedFilesSize,
             };
