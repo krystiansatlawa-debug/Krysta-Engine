@@ -12,6 +12,22 @@ const supportedAwards = new Set([
   "gtav-legacy", "gtav-enhanced", "rdr2", "gtaiv", "maxpayne3", "lanoire",
 ]);
 
+// IPC errors can include a wrapper and internal details; only display known safe reasons.
+function awardErrorReason(error: unknown, pl: boolean) {
+  const message = error instanceof Error ? error.message : String(error);
+  const status = /\bHTTP (\d{3})\b/.exec(message)?.[1];
+  if (status === "401") return pl ? "sesja wygasła (401)" : "session expired (401)";
+  if (status === "403") return pl ? "Rockstar odmówił dostępu (403)" : "Rockstar denied access (403)";
+  if (status === "429") return pl ? "limit zapytań (429), spróbuj później" : "rate limited (429), try later";
+  if (status) return `HTTP ${status}`;
+  if (/account changed/i.test(message)) return pl ? "zmieniło się konto lub sesja" : "account or session changed";
+  if (/not JSON|invalid Rockstar achievements JSON|achievement data missing|invalid Rockstar achievements response/i.test(message))
+    return pl ? "nieoczekiwany format odpowiedzi Rockstar" : "unexpected Rockstar response format";
+  if (/fetch failed|network|timeout|timed out|abort/i.test(message))
+    return pl ? "błąd sieci lub przekroczony czas" : "network error or timeout";
+  return pl ? "nie udało się odczytać danych osiągnięć" : "could not read achievement data";
+}
+
 export function SettingsRockstar() {
   const { i18n } = useTranslation("settings");
   const pl = i18n.language.startsWith("pl");
@@ -110,17 +126,20 @@ export function SettingsRockstar() {
         return;
       }
       const titles = [...new Set(scan.games.map((game) => game.id))].filter((id) => supportedAwards.has(id));
-      let succeeded = 0, failed = 0, unlocks = 0;
+      let succeeded = 0, unlocks = 0;
+      const failures: string[] = [];
       for (const id of titles) {
         try {
           const result = await window.electron.getRockstarAccountAwards(id);
           unlocks += result.awards.length;
           succeeded++;
-        } catch { failed++; }
+        } catch (error) {
+          failures.push(`${id}: ${awardErrorReason(error, pl)}`);
+        }
       }
       setNotice(pl
-        ? `Gry wykryte: ${scan.games.length}. Odczyt osiągnięć: ${succeeded}/${titles.length} obsługiwanych gier, ${unlocks} odblokowań.${failed ? " Niepełna synchronizacja — ponów próbę." : ""}`
-        : `Games detected: ${scan.games.length}. Achievement reads: ${succeeded}/${titles.length} supported games, ${unlocks} unlocks.${failed ? " Partial sync — try again." : ""}`);
+        ? `Gry wykryte: ${scan.games.length}. Odczyt osiągnięć: ${succeeded}/${titles.length} obsługiwanych gier, ${unlocks} odblokowań.${failures.length ? ` Niepełna synchronizacja. ${failures.join("; ")}. Poprzednie osiągnięcia nie są usuwane przy błędzie odczytu.` : ""}`
+        : `Games detected: ${scan.games.length}. Achievement reads: ${succeeded}/${titles.length} supported games, ${unlocks} unlocks.${failures.length ? ` Partial sync. ${failures.join("; ")}. Previous achievements are not removed on read failure.` : ""}`);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : String(error));
     } finally { setBusy(false); }
