@@ -1,4 +1,4 @@
-import { SteamSessionRequiredError, SteamSessionUnavailableError } from "./steam-store-session-config.ts";
+import { SteamSessionRequiredError, SteamSessionUnavailableError } from "./steam-store-session-config.js";
 
 // Require two explicit logout observations before asking for credentials.
 // A missing token, transport failure, or redirect in progress is not proof of logout.
