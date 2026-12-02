@@ -179,7 +179,7 @@ export function findUbisoftExecutable(
   }
 }
 export function normalizeUbisoftTitle(title: string) {
-  return title.normalize("NFKD").replace(/[™®©]/g, "").replace(/\p{M}/gu, "")
+  return title.replace(/[™®©]/g, "").normalize("NFKD").replace(/\p{M}/gu, "")
     .toLowerCase().replace(/[^a-z0-9]/g, "");
 }
 
