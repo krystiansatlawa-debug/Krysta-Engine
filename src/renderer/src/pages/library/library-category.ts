@@ -21,6 +21,8 @@ export interface LibraryCategoryGame {
   shop: string;
   objectId?: string;
   ubisoftAchievementObjectId?: string;
+  ubisoftInstallPath?: string;
+  ubisoftLauncherId?: string;
   rockstarAchievementTitle?: string;
   isDeleted?: boolean;
   hasActiveSteamImport?: boolean;
@@ -250,13 +252,18 @@ export const getLibraryPresentationImportSources = (
 };
 
 export const getLibraryNativeBadgeSources = (game: LibraryCategoryGame) => {
-  const members = (game.members ?? [game]).filter(member => !member.isDeleted &&
-    !member.hasActiveSteamImport && !member.hasActiveEpicImport);
+  const members = [game, ...(game.members ?? [])].filter(member => !member.isDeleted);
   return {
-    ubisoft: members.some(member => !!member.ubisoftAchievementObjectId ||
-      (member.shop === "custom" && /^(?:ubi-owned-[a-f0-9]{32}|ubisoft-\d+)$/.test(member.objectId ?? ""))),
-    rockstar: members.some(member => !!member.rockstarAchievementTitle ||
-      (member.shop === "custom" && /^rockstar-[a-z0-9-]+$/.test(member.objectId ?? ""))),
+    ubisoft: members.some(member => {
+      // A real Ubisoft library member keeps its source even in a mixed-store group.
+      if (member.shop === "custom" && /^(?:ubi-owned-[a-f0-9]{32}|ubisoft-\d+)$/.test(member.objectId ?? "")) return true;
+      if (member.hasActiveSteamImport || member.hasActiveEpicImport) return false;
+      return !!member.ubisoftAchievementObjectId ||
+        (!!member.ubisoftInstallPath && /^\d+$/.test(member.ubisoftLauncherId ?? ""));
+    }),
+    rockstar: members.some(member => !member.hasActiveSteamImport && !member.hasActiveEpicImport &&
+      (!!member.rockstarAchievementTitle ||
+       (member.shop === "custom" && /^rockstar-[a-z0-9-]+$/.test(member.objectId ?? "")))),
   };
 };
 
