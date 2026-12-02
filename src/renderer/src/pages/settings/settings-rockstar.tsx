@@ -128,14 +128,18 @@ export function SettingsRockstar() {
       const titles = [...new Set(scan.games.map((game) => game.id))].filter((id) => supportedAwards.has(id));
       let succeeded = 0, unlocks = 0;
       const failures: string[] = [];
-      for (const id of titles) {
-        try {
-          const result = await window.electron.getRockstarAccountAwards(id);
-          unlocks += result.awards.length;
-          succeeded++;
-        } catch (error) {
-          failures.push(`${id}: ${awardErrorReason(error, pl)}`);
-        }
+      // Only two concurrent requests; reuse the verified profile in the main process.
+      for (let offset = 0; offset < titles.length; offset += 2) {
+        const batch = titles.slice(offset, offset + 2);
+        const results = await Promise.allSettled(batch.map(id => window.electron.getRockstarAccountAwards(id)));
+        results.forEach((result, index) => {
+          if (result.status === "fulfilled") {
+            unlocks += result.value.awards.length;
+            succeeded++;
+          } else {
+            failures.push(`${batch[index]}: ${awardErrorReason(result.reason, pl)}`);
+          }
+        });
       }
       setNotice(pl
         ? `Gry wykryte: ${scan.games.length}. Odczyt osiągnięć: ${succeeded}/${titles.length} obsługiwanych gier, ${unlocks} odblokowań.${failures.length ? ` Niepełna synchronizacja. ${failures.join("; ")}. Poprzednie osiągnięcia nie są usuwane przy błędzie odczytu.` : ""}`
