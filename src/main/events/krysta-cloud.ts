@@ -1614,7 +1614,37 @@ ipcMain.handle("krysta:cloud-auto", async (_e, enabled: unknown) => {
   return result;
 });
 ipcMain.handle("krysta:cloud-auto-status", (_e,shop:GameShop,id:string) => autoResults.get(levelKeys.game(shop,id)) ?? null);
-ipcMain.handle("krysta:cloud-indicator", async (_e,shop:GameShop,id:string) => {
+const pageSaveChecks = new Map<string,number>();
+async function prioritizePageSaveCheck(c:Config,key:string,identity:string) {
+  if (shuttingDown || !c.autoBackup || !await selected(c,"backupSaves",key)) return;
+  const game=await gamesSublevel.get(key);
+  if(!game || game.isDeleted || (!game.executablePath && !(game.playTimeInMilliseconds>0) && !await customSaveFolders.get(key))) return;
+  const scope=JSON.stringify([c.provider,identity,key]);
+  const now=Date.now();
+  const recent=confirmedSaveSync.get(key);
+  if(recent?.identity===identity && now-Date.parse(recent.at)<60_000) return;
+  if(now-(pageSaveChecks.get(scope)??0)<60_000)return;
+  if(pageSaveChecks.size>=1000)pageSaveChecks.delete(pageSaveChecks.keys().next().value!);
+  pageSaveChecks.set(scope,now);
+  // Serialize against launch/exit job creation. Preserve retry deadlines and
+  // existing generations, and never replace an upload already in progress.
+  enqueueChain=enqueueChain.then(async()=>{
+    const current=await config();
+    if(shuttingDown || !current.autoBackup || current.provider!==c.provider || current.folder!==c.folder ||
+      (current.provider!=="google" && current.provider!=="synology") ||
+      await directCloudIdentity(current.provider)!==identity || !await selected(current,"backupSaves",key))return;
+    if(isTrackedGameKeyRunning(key))return;
+    const existing=await deferredGameBackups.get(key);
+    if(existing?.identity===identity && existing.provider===c.provider && existing.folder===c.folder){
+      if((existing.priority??0)<3)await deferredGameBackups.put(key,{...existing,priority:3});
+    }else{
+      await deferredGameBackups.put(key,{provider:c.provider,folder:c.folder,identity,generation:randomUUID(),attempts:0,nextAttemptAt:now,priority:3});
+    }
+  }).catch(error=>{pageSaveChecks.delete(scope);console.warn("[Krysta Cloud] Cannot enqueue page verification",error);});
+  await enqueueChain;
+  wakeBackgroundSync();
+}
+ipcMain.handle("krysta:cloud-indicator", async (_e,shop:GameShop,id:string,prioritize?:unknown) => {
   const c = await config();
   const provider = c.provider ?? "hydra";
   if (provider !== "google" && provider !== "synology")
@@ -1627,16 +1657,21 @@ ipcMain.handle("krysta:cloud-indicator", async (_e,shop:GameShop,id:string) => {
   const context = await gameContext(shop,id).catch(()=>null);
   if (locks.has(key) || (context && locks.has(context.remoteKey)) || launchSyncs.has(key)) return {provider,state:"syncing" as const};
   const issue = await cloudIssues.get(identity+":"+key+":Zapisy gry").catch(()=>undefined);
-  const job = await deferredGameBackups.get(key).catch(()=>undefined);
-  let queued = !!job && c.autoBackup === true && job.identity === identity && job.provider === provider;
-  if (!queued) for await (const item of pendingCloudSaves.values()) {
-    if (item.shop===shop && item.id===id && item.provider===provider && item.identity===identity && (!item.automatic || c.autoBackup)) { queued=true; break; }
-  }
   if (isTrackedGameKeyRunning(key)) return {provider,state:"waiting" as const};
+  let pendingUpload=false;
+  for await (const item of pendingCloudSaves.values()) {
+    if (item.shop===shop && item.id===id && item.provider===provider && item.identity===identity) { pendingUpload=true; break; }
+  }
+  if(prioritize===true && !pendingUpload && context && net.isOnline()) await prioritizePageSaveCheck(c,key,identity);
+  const job = await deferredGameBackups.get(key).catch(()=>undefined);
+  const queued = !!job && c.autoBackup === true && job.identity === identity && job.provider === provider;
   if (!net.isOnline()) return {provider,state:"unavailable" as const};
-  const confirmed=confirmedSaveSync.get(key);
-  if (confirmed?.identity===identity && !issue) return {provider,state:"synced" as const,at:confirmed.at};
   if (issue) return {provider,state:"error" as const,reason:issue.reason};
+  if (pendingUpload || (queued && (job?.attempts??0)>0)) return {provider,state:"waiting" as const};
+  const confirmed=confirmedSaveSync.get(key);
+  if (confirmed?.identity===identity && !queued) return {provider,state:"synced" as const,at:confirmed.at};
+  const saved=await lastSaveSyncReceipt(key,identity);
+  if (saved && context) return {provider,state:"synced" as const,at:saved.at,previous:true};
   if (queued) return {provider,state:"waiting" as const};
   if (!c.autoBackup && !c.syncBeforeLaunch) return {provider,state:"disabled" as const};
   return {provider,state:"waiting" as const};
