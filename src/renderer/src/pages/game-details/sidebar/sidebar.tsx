@@ -141,6 +141,10 @@ export function Sidebar() {
     catalogueGame,
     stats,
     achievements,
+    accountAchievements,
+    achievementsRefreshing,
+    achievementsRefreshFailed,
+    refreshAchievements,
   } = useContext(gameDetailsContext);
   const userPreferences = useAppSelector(
     (state) => state.userPreferences.value
@@ -174,7 +178,7 @@ export function Sidebar() {
     useGlobalLeaderboardsFeature();
   const achievementsCount = achievements?.length ?? 0;
   const shouldRenderAchievementsSection =
-    (!!userDetails && achievementsCount > 0) ||
+    accountAchievements || (!!userDetails && achievementsCount > 0) ||
     (shop === "launchbox" &&
       !!shopDetails?.retroAchievementsGameId &&
       !userPreferences?.retroAchievementsWebApiKey);
@@ -306,15 +310,20 @@ export function Sidebar() {
               : t("achievements")
           }
         >
-          {achievementsCount > 0 && objectId && (
+          {(achievementsCount > 0 || accountAchievements) && objectId && (
             <AchievementSourceIndicator
               key={`${game?.shop ?? shop}:${game?.objectId ?? objectId}`}
               shop={game?.shop ?? shop}
               objectId={game?.objectId ?? objectId}
               running={isGameRunning}
               pl={pl}
+              refreshingAchievements={achievementsRefreshing}
+              onRefreshAchievements={refreshAchievements}
             />
           )}
+          {achievementsRefreshing && <p role="status">{pl ? "Odświeżanie osiągnięć…" : "Refreshing achievements…"}</p>}
+          {achievementsRefreshFailed && <p role="alert">{pl ? "Nie udało się odczytać postępu. Sprawdź połączenie konta i ponów synchronizację." : "Could not read progress. Check the account connection and retry."}</p>}
+          {accountAchievements && achievements?.length === 0 && !achievementsRefreshFailed && !achievementsRefreshing && <p>{pl ? "Brak dostępnych osiągnięć dla tej gry." : "No achievements available for this game."}</p>}
           <ul className="list">
             <RetroAchievementsConnectBanner />
 

@@ -10,9 +10,13 @@ import {
 import { SkeletonTheme } from "react-loading-skeleton";
 import { AchievementsSkeleton } from "./achievements-skeleton";
 import { AchievementsContent } from "./achievements-content";
+import { useTranslation } from "react-i18next";
+import { Button } from "@renderer/components";
 
 export default function Achievements() {
   const [searchParams] = useSearchParams();
+  const { i18n } = useTranslation("achievement");
+  const pl = i18n.language.startsWith("pl");
   const objectId = searchParams.get("objectId");
   const shop = searchParams.get("shop");
   const title = searchParams.get("title");
@@ -70,7 +74,7 @@ export default function Achievements() {
       lockAchievementIdentity
     >
       <GameDetailsContextConsumer>
-        {({ isLoading, achievements }) => {
+        {({ isLoading, achievements, achievementsRefreshFailed, achievementsRefreshing, refreshAchievements }) => {
           const showSkeleton =
             isLoading ||
             achievements === null ||
@@ -78,7 +82,12 @@ export default function Achievements() {
 
           return (
             <SkeletonTheme baseColor="#1c1c1c" highlightColor="#444">
-              {showSkeleton ? (
+              {achievements === null && achievementsRefreshFailed && !otherUserId ? (
+                <div role="alert" style={{ padding: 24 }}>
+                  <p>{pl ? "Nie udało się odczytać osiągnięć. Sprawdź połączenie konta." : "Could not read achievements. Check the account connection."}</p>
+                  <Button theme="outline" disabled={achievementsRefreshing} onClick={() => void refreshAchievements()}>{pl ? "Ponów synchronizację" : "Retry sync"}</Button>
+                </div>
+              ) : showSkeleton ? (
                 <AchievementsSkeleton />
               ) : (
                 <AchievementsContent

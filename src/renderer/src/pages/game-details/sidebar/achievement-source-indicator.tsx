@@ -4,7 +4,7 @@ import type { GameShop } from "@types";
 
 type SourceStatus = Awaited<ReturnType<typeof window.electron.getAchievementSourceStatus>>;
 
-export function AchievementSourceIndicator({shop,objectId,running,pl}: {shop:GameShop;objectId:string;running:boolean;pl:boolean}) {
+export function AchievementSourceIndicator({shop,objectId,running,pl,refreshingAchievements=false,onRefreshAchievements}: {shop:GameShop;objectId:string;running:boolean;pl:boolean;refreshingAchievements?:boolean;onRefreshAchievements?:()=>Promise<boolean>}) {
   const [result,setResult] = useState<SourceStatus | null>(null);
   const [refresh,setRefresh] = useState(0);
   const [loading,setLoading] = useState(false);
@@ -44,7 +44,7 @@ export function AchievementSourceIndicator({shop,objectId,running,pl}: {shop:Gam
           {detected?<CheckCircleIcon size={16}/>:caution?<AlertIcon size={16}/>:<InfoIcon size={16}/>}
         </span>
         <span style={{flex:1}}>{label}</span>
-        <button type="button" disabled={loading||running} onClick={()=>setRefresh(x=>x+1)} title={pl?"Sprawdź ponownie":"Check again"} aria-label={pl?"Sprawdź ponownie":"Check again"} style={{background:"none",border:0,color:"inherit",cursor:loading||running?"default":"pointer",padding:4}}><SyncIcon size={14}/></button>
+        <button type="button" disabled={loading||running||refreshingAchievements} onClick={()=>{setRefresh(x=>x+1);void onRefreshAchievements?.();}} title={pl?"Odśwież osiągnięcia":"Refresh achievements"} aria-label={pl?"Odśwież osiągnięcia":"Refresh achievements"} style={{background:"none",border:0,color:"inherit",cursor:loading||running?"default":"pointer",padding:4}}><SyncIcon size={14}/></button>
       </div>
       {!loading && <small style={{opacity:.75,overflowWrap:"anywhere"}}>{detail}{running && result ? (pl?" Ostatni wynik przed grą.":"Last result before gameplay."):""}</small>}
     </div>

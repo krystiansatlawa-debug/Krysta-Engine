@@ -54,6 +54,10 @@ export const gameDetailsContext = createContext<GameDetailsContext>({
   gameOptionsInitialCategory: "general",
   stats: null,
   achievements: null,
+  achievementsRefreshing: false,
+  achievementsRefreshFailed: false,
+  accountAchievements: false,
+  refreshAchievements: async () => false,
   hasNSFWContentBlocked: false,
   lastDownloadedOption: null,
   isTransferring: false,
@@ -154,12 +158,16 @@ export function GameDetailsContextProvider({
     lockAchievementIdentity || isNativeAccountRoute
       ? objectId
       : (presentation?.achievementGame?.objectId ?? operationalObjectId);
+  const accountAchievements = isNativeAccountRoute || (achievementShop === "epic" && Boolean(userDetailsId));
   const achievementKey = JSON.stringify([
     shop,
     objectId,
     achievementShop,
     achievementObjectId,
     userDetails?.id,
+    isNativeAccountRoute,
+    game?.ubisoftAchievementObjectId,
+    game?.rockstarAchievementTitle,
   ]);
   const achievements =
     achievementSnapshot?.key === achievementKey
@@ -170,6 +178,64 @@ export function GameDetailsContextProvider({
       setAchievementSnapshot({ key: achievementKey, entries }),
     [achievementKey]
   );
+  const refreshIdentity = useRef(achievementKey);
+  refreshIdentity.current = achievementKey;
+  const pendingAchievementRefresh = useRef<{ key: string; promise: Promise<boolean> } | null>(null);
+  const [refreshStatus, setRefreshStatus] = useState<{ key: string; pending: boolean; failed: boolean } | null>(null);
+  const achievementsRefreshing = refreshStatus?.key === achievementKey && refreshStatus.pending;
+  const achievementsRefreshFailed = refreshStatus?.key === achievementKey && refreshStatus.failed;
+
+  const refreshAchievements = useCallback((): Promise<boolean> => {
+    const existing = pendingAchievementRefresh.current;
+    if (existing?.key === achievementKey) return existing.promise;
+    setRefreshStatus({ key: achievementKey, pending: true, failed: false });
+    // Invalidate older catalogue responses. Only the current game/account may update the view.
+    achievementUpdateCountRef.current += 1;
+    const task = { key: achievementKey, promise: Promise.resolve(false) };
+    pendingAchievementRefresh.current = task;
+    const current = () => refreshIdentity.current === achievementKey && pendingAchievementRefresh.current === task;
+    task.promise = Promise.resolve().then(async () => {
+      try {
+        const rows = await window.electron.getUnlockedAchievements(achievementObjectId, achievementShop, true);
+        if (!current()) return false;
+        if (!Array.isArray(rows)) throw Error("Achievement data unavailable");
+        achievementUpdateCountRef.current += 1;
+        setAchievements(rows);
+        setRefreshStatus({ key: achievementKey, pending: false, failed: false });
+        return true;
+      } catch {
+        if (current()) {
+          // A failed account request is not a confirmed zero, and may refer to a signed-out account.
+          if (accountAchievements) setAchievementSnapshot(null);
+          setRefreshStatus({ key: achievementKey, pending: false, failed: true });
+        }
+        return false;
+      } finally {
+        if (pendingAchievementRefresh.current === task) pendingAchievementRefresh.current = null;
+      }
+    });
+    return task.promise;
+  }, [achievementKey, achievementObjectId, achievementShop, accountAchievements, setAchievements]);
+
+  useEffect(() => () => { pendingAchievementRefresh.current = null; }, []);
+
+  useEffect(() => {
+    if (accountAchievements) void refreshAchievements();
+  }, [accountAchievements, refreshAchievements]);
+
+  // Read only the active game page, with a second bounded retry after exit
+  // to allow the store to upload the final progress. No polling during gameplay.
+  const previousAchievementRun = useRef<{ key: string; running: boolean } | null>(null);
+  useEffect(() => {
+    const previous = previousAchievementRun.current;
+    previousAchievementRun.current = { key: achievementKey, running: isGameRunning };
+    if (!accountAchievements || previous?.key !== achievementKey || !previous.running || isGameRunning) return;
+    const timers = [3000, 18000].map(delay => window.setTimeout(() => {
+      if (refreshIdentity.current === achievementKey) void refreshAchievements();
+    }, delay));
+    return () => timers.forEach(timer => window.clearTimeout(timer));
+  }, [achievementKey, accountAchievements, isGameRunning, refreshAchievements]);
+
   const pageSyncKey = useRef("");
 
   useEffect(() => {
@@ -191,14 +257,6 @@ export function GameDetailsContextProvider({
       if (member.shop === "epic")
         void window.electron
           .syncEpicGameOnGamePage?.(member.objectId)
-          .then(async (ok) => {
-            if (!ok || pageSyncKey.current !== key || achievementShop !== member.shop || achievementObjectId !== member.objectId) return;
-            const entries = await window.electron.getUnlockedAchievements(member.objectId, member.shop);
-            if (pageSyncKey.current === key && entries) {
-              achievementUpdateCountRef.current += 1;
-              setAchievements(entries);
-            }
-          })
           .catch(() => {});
       else
         void window.electron
@@ -246,7 +304,7 @@ export function GameDetailsContextProvider({
         // statistics and achievement requests do not gate the initial render.
         setIsLoading(false);
 
-        if ((userDetailsId && shop !== "custom") || isNativeAccountRoute) {
+        if (!accountAchievements && userDetailsId && shop !== "custom") {
           const achievementUpdateCount = achievementUpdateCountRef.current;
           const isStaleAchievementResult = () =>
             abortController.signal.aborted ||
@@ -343,6 +401,7 @@ export function GameDetailsContextProvider({
     achievementObjectId,
     setAchievements,
     userDetailsId,
+    accountAchievements,
     isNativeAccountRoute,
     isUbisoftRoute,
     userPreferences?.disableNsfwAlert,
@@ -482,12 +541,13 @@ export function GameDetailsContextProvider({
   useEffect(() => {
     const unsubscribe = window.electron.onLibraryBatchComplete(() => {
       refreshGameDetails().catch(() => {});
+      if (accountAchievements && !isGameRunning) void refreshAchievements();
     });
 
     return () => {
       unsubscribe();
     };
-  }, [refreshGameDetails]);
+  }, [refreshGameDetails, accountAchievements, isGameRunning, refreshAchievements]);
 
   useEffect(() => {
     const handler = (ev: Event) => {
@@ -713,6 +773,10 @@ export function GameDetailsContextProvider({
         showRepacksModal,
         stats,
         achievements,
+        achievementsRefreshing,
+        achievementsRefreshFailed,
+        accountAchievements,
+        refreshAchievements,
         hasNSFWContentBlocked,
         lastDownloadedOption: null,
         isTransferring,

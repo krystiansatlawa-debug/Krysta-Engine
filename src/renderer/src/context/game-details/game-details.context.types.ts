@@ -37,6 +37,10 @@ export interface GameDetailsContext {
   gameOptionsInitialCategory: GameOptionsCategoryId;
   stats: GameStats | null;
   achievements: UserAchievement[] | null;
+  achievementsRefreshing: boolean;
+  achievementsRefreshFailed: boolean;
+  accountAchievements: boolean;
+  refreshAchievements: () => Promise<boolean>;
   hasNSFWContentBlocked: boolean;
   lastDownloadedOption: GameRepack | null;
   isTransferring: boolean;
