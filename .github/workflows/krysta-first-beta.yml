@@ -1,7 +1,7 @@
 name: Krysta Release
-# Retry 1.0.68 with Epic startup queue regression fixture aligned; retain all release checks.
-# Retry 1.0.68 from current main with aligned cloud IPC declarations, Steam category layout and renderer stability fixes.
-# Retry 1.0.68 after aligning renderer IPC type declarations.
+# Retry 1.0.69 with Epic startup queue regression fixture aligned; retain all release checks.
+# Retry 1.0.69 from current main with aligned cloud IPC declarations, Steam category layout and renderer stability fixes.
+# Retry 1.0.69 after aligning renderer IPC type declarations.
 # Release achievement source diagnostics and preceding achievement/recording fixes.
 # Release auxiliary-window viewport and foreground-game fixes.
 # Release local achievement, save discovery, capture and recording fixes.
@@ -40,7 +40,7 @@ jobs:
       - name: Install dependencies
         run: yarn --frozen-lockfile
       # Validate the game-details effect cleanup fix before packaging.
-      - name: Type-check Krysta 1.0.68 Windows release
+      - name: Type-check Krysta 1.0.69 Windows release
         run: yarn typecheck
       - name: Run Windows release regressions
         run: >
@@ -112,6 +112,7 @@ jobs:
           src/main/services/steam-integration/steam-store-session.test.ts
           src/main/services/epic/source-retry.test.ts
           src/main/services/epic/achievement-source.test.ts
+          src/renderer/src/pages/game-details/modals/repack-achievement-status.test.ts
           src/main/services/epic/account-achievement-presentation.test.ts
           src/main/services/epic/session-read.test.ts
           src/main/services/achievements/account-achievement-baseline.test.ts
@@ -141,8 +142,8 @@ jobs:
           $base = (Get-Content package.json -Raw | ConvertFrom-Json).version
           if ($base -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid Hydra base package version' }
           "MAIN_VITE_KRYSTA_HYDRA_BASE=$base" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      - name: Set Krysta 1.0.68 version
-        run: npm version 1.0.68 --no-git-tag-version --ignore-scripts
+      - name: Set Krysta 1.0.69 version
+        run: npm version 1.0.69 --no-git-tag-version --ignore-scripts
       - name: Check optional desktop Google OAuth configuration
         shell: pwsh
         env:
@@ -190,25 +191,25 @@ jobs:
       - name: Upload test installers
         uses: actions/upload-artifact@v4
         with:
-          name: Krysta-1.0.68-windows
+          name: Krysta-1.0.69-windows
           path: dist/*.exe
           if-no-files-found: error
           retention-days: 7
 
-      - name: Publish Krysta 1.0.68 stable release
+      - name: Publish Krysta 1.0.69 stable release
         shell: pwsh
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.KRYSTA_RELEASE_TOKEN || github.token }}
         run: |
-          $tag = 'v1.0.68'
-          $files = @('dist/krysta-launcher-1.0.68-setup.exe', 'dist/krysta-launcher-1.0.68-portable.exe')
+          $tag = 'v1.0.69'
+          $files = @('dist/krysta-launcher-1.0.69-setup.exe', 'dist/krysta-launcher-1.0.69-portable.exe')
           foreach ($file in $files) { if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing release installer: $file" } }
           gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null
           if ($LASTEXITCODE -eq 0) { throw 'Release already exists; refusing to overwrite' }
           $hashes = $files | ForEach-Object { $h = Get-FileHash -LiteralPath $_ -Algorithm SHA256; "$($h.Hash.ToLowerInvariant())  $(Split-Path $_ -Leaf)" }
-          $hashes | Set-Content -LiteralPath 'dist/krysta-launcher-1.0.68-sha256.txt' -Encoding ascii
-          $files += 'dist/krysta-launcher-1.0.68-sha256.txt'
+          $hashes | Set-Content -LiteralPath 'dist/krysta-launcher-1.0.69-sha256.txt' -Encoding ascii
+          $files += 'dist/krysta-launcher-1.0.69-sha256.txt'
           if (Test-Path -LiteralPath 'dist/latest.yml') { $files += 'dist/latest.yml' }
           $files += @(Get-ChildItem -Path 'dist/*.blockmap' -File | ForEach-Object { $_.FullName })
-          gh release create $tag @files --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'Krysta Launcher 1.0.68 - Osiagniecia i synchronizacja zapisow' --latest --notes 'Poprawiono identyfikacje zrodla osiagniec dla gier Ubisoft, Epic i Rockstar, obsluge wielu zestawow Epic, wyszukiwanie metadanych Rockstar oraz ograniczono powtorne zapytania. Krysta Cloud zachowuje potwierdzony status po restarcie i ponownym otwarciu karty, sprawdza zapisy przed gra i po jej zakonczeniu. Zachowano poprzednie poprawki uruchamiania, katalogu i interfejsu. Instalator i portable Windows x64.'
+          gh release create $tag @files --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'Krysta Launcher 1.0.69 - Osiagniecia i historia pobierania' --latest --notes 'Zawiera poprawki wersji 1.0.68: integracje, osiagniecia, synchronizacja zapisow i trwaly status chmury. Dodano historie ostatniego ukonczonego pobrania wraz z nazwa wersji i zrodlem oraz ocene deklaracji osiagniec na podstawie dostepnych metadanych. Ocena nie potwierdza dzialania osiagniec. Instalator i portable Windows x64.'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
