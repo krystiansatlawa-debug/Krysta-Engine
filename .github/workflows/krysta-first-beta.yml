@@ -1,5 +1,5 @@
 name: Krysta Release
-# Retry 1.0.65 after aligning renderer IPC type declarations.
+# Retry 1.0.66 after aligning renderer IPC type declarations.
 # Release achievement source diagnostics and preceding achievement/recording fixes.
 # Release auxiliary-window viewport and foreground-game fixes.
 # Release local achievement, save discovery, capture and recording fixes.
@@ -38,7 +38,7 @@ jobs:
       - name: Install dependencies
         run: yarn --frozen-lockfile
       # Validate the game-details effect cleanup fix before packaging.
-      - name: Type-check Krysta 1.0.65 Windows release
+      - name: Type-check Krysta 1.0.66 Windows release
         run: yarn typecheck
       - name: Run Windows release regressions
         run: >
@@ -113,6 +113,8 @@ jobs:
           src/main/services/achievements/account-achievement-baseline.test.ts
           src/renderer/src/pages/game-details/modals/achievement-file-preview.test.ts
           src/renderer/src/pages/library/native-library-badges.test.ts
+          src/main/services/steam-integration/steam-source-retry.test.ts
+          src/main/services/steam-integration/steam-source-payload.test.ts
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -135,8 +137,8 @@ jobs:
           $base = (Get-Content package.json -Raw | ConvertFrom-Json).version
           if ($base -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid Hydra base package version' }
           "MAIN_VITE_KRYSTA_HYDRA_BASE=$base" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      - name: Set Krysta 1.0.65 version
-        run: npm version 1.0.65 --no-git-tag-version --ignore-scripts
+      - name: Set Krysta 1.0.66 version
+        run: npm version 1.0.66 --no-git-tag-version --ignore-scripts
       - name: Check optional desktop Google OAuth configuration
         shell: pwsh
         env:
@@ -159,25 +161,25 @@ jobs:
       - name: Upload test installers
         uses: actions/upload-artifact@v4
         with:
-          name: Krysta-1.0.65-windows
+          name: Krysta-1.0.66-windows
           path: dist/*.exe
           if-no-files-found: error
           retention-days: 7
 
-      - name: Publish Krysta 1.0.65 stable release
+      - name: Publish Krysta 1.0.66 stable release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = 'v1.0.65'
-          $files = @('dist/krysta-launcher-1.0.65-setup.exe', 'dist/krysta-launcher-1.0.65-portable.exe')
+          $tag = 'v1.0.66'
+          $files = @('dist/krysta-launcher-1.0.66-setup.exe', 'dist/krysta-launcher-1.0.66-portable.exe')
           foreach ($file in $files) { if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing release installer: $file" } }
           gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null
           if ($LASTEXITCODE -eq 0) { throw 'Release already exists; refusing to overwrite' }
           $hashes = $files | ForEach-Object { $h = Get-FileHash -LiteralPath $_ -Algorithm SHA256; "$($h.Hash.ToLowerInvariant())  $(Split-Path $_ -Leaf)" }
-          $hashes | Set-Content -LiteralPath 'dist/krysta-launcher-1.0.65-sha256.txt' -Encoding ascii
-          $files += 'dist/krysta-launcher-1.0.65-sha256.txt'
+          $hashes | Set-Content -LiteralPath 'dist/krysta-launcher-1.0.66-sha256.txt' -Encoding ascii
+          $files += 'dist/krysta-launcher-1.0.66-sha256.txt'
           if (Test-Path -LiteralPath 'dist/latest.yml') { $files += 'dist/latest.yml' }
           $files += @(Get-ChildItem -Path 'dist/*.blockmap' -File | ForEach-Object { $_.FullName })
-          gh release create $tag @files --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'Krysta Launcher 1.0.65 - Integracje platform' --latest --notes 'Poprawiono utrzymywanie sesji Steam, Epic Games, Ubisoft Connect i Rockstar Games. Dodano ikony platform przy wykrytych grach, odswiezanie osiagniec kont oraz powiadomienia i zrzuty podczas rozgrywki. Dodano wskazowki na podstawie nazw plikow w podgladzie listy plikow. Instalator i portable Windows x64.'
+          gh release create $tag @files --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'Krysta Launcher 1.0.66 - Integracje i Krysta Cloud' --latest --notes 'Usprawniono synchronizacje startowa Steam, Epic Games, Ubisoft Connect i Rockstar Games, wykrywanie Ubisoft oraz GTA V Enhanced, odczyt osiagniec i polskie opisy, obsluge bledow Steam i Rockstar. Krysta Cloud: szybsze porownywanie zapisow, priorytet przy otwarciu gry i trwale zapamietywanie ostatniej synchronizacji. Instalator i portable Windows x64.'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
