@@ -215,16 +215,23 @@ async function loadOwnedGames() {
   games = parseOwnedGames(nodes);
   return games;
 }
-async function syncInternal() {
+async function syncInternal(signal?: AbortSignal) {
+  signal?.throwIfAborted();
   restore();
   const current = account;
   if (!current) throw Error("Not connected");
-  const [, local, existing] = await Promise.all([
+  const [ownedResult, localResult, existingResult] = await Promise.allSettled([
     loadOwnedGames(), scanUbisoft(), gamesSublevel.iterator().all(),
   ]);
+  signal?.throwIfAborted();
+  if (ownedResult.status === "rejected") throw ownedResult.reason;
+  if (localResult.status === "rejected") throw localResult.reason;
+  if (existingResult.status === "rejected") throw existingResult.reason;
+  const local = localResult.value, existing = existingResult.value;
   const records = new Map(existing);
   const norm = normalizeUbisoftTitle;
   const importItem = async (item: OwnedGame) => {
+    signal?.throwIfAborted();
     if (account !== current) throw new Error("Account changed");
     const shop = "custom" as const;
     const objectId =
@@ -243,14 +250,14 @@ async function syncInternal() {
     let catalogueGame = old?.catalogueGame;
     let cover = oldAssets?.coverImageUrl ?? "",
       hero = oldAssets?.libraryHeroImageUrl ?? "";
-    if (!catalogueGame || !cover || !hero) {
+    if ((!catalogueGame || !cover || !hero) && (!signal || !old || !oldAssets)) {
       try {
         const url = new URL("https://store.steampowered.com/api/storesearch/");
         url.searchParams.set("term", item.title);
         url.searchParams.set("l", "english");
         url.searchParams.set("cc", "US");
         const response = await net.fetch(url.toString(), {
-          signal: AbortSignal.timeout(7000),
+          signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(7000)]) : AbortSignal.timeout(7000),
         });
         if (response.ok) {
           const data = await response.json();
@@ -281,7 +288,10 @@ async function syncInternal() {
         /* artwork not available */
       }
     }
-    await gamesShopAssetsSublevel.put(key, {
+    signal?.throwIfAborted();
+    if (account !== current) throw Error("Account changed");
+    if (!oldAssets || cover !== oldAssets.coverImageUrl || hero !== oldAssets.libraryHeroImageUrl)
+      await gamesShopAssetsSublevel.put(key, {
       updatedAt: Date.now(),
       objectId,
       shop,
@@ -310,8 +320,10 @@ async function syncInternal() {
           }
         : {}),
     };
+    signal?.throwIfAborted();
     if (old) {
-      await updateGameRecord(key, patch);
+      if (Object.entries(patch).some(([field, value]) => JSON.stringify(old[field as keyof typeof old]) !== JSON.stringify(value)))
+        await updateGameRecord(key, patch);
     } else {
     await gamesSublevel.put(key, {
       title: item.title,
@@ -338,7 +350,10 @@ async function syncInternal() {
   // Bounded artwork and database work: avoid hundreds of concurrent requests.
   for (let offset = 0; offset < games.length; offset += 3) {
     if (account !== current) throw Error("Account changed");
-    await Promise.all(games.slice(offset, offset + 3).map(importItem));
+    signal?.throwIfAborted();
+    const results = await Promise.allSettled(games.slice(offset, offset + 3).map(importItem));
+    const failed = results.find(result => result.status === "rejected");
+    if (failed?.status === "rejected") throw failed.reason;
   }
   // Match existing library entries against verified local installations,
   // even when the catalogue title differs. Do not equate catalogue and account IDs.
@@ -351,6 +366,7 @@ async function syncInternal() {
     ownedByInstall.set(installed.id, matches);
   }
   for (const [key, record] of existing) {
+    signal?.throwIfAborted();
     if (account !== current) throw Error("Account changed");
     if (record.isDeleted || !record.executablePath ||
         record.hasActiveSteamImport || record.hasActiveEpicImport ||
@@ -371,6 +387,8 @@ async function syncInternal() {
     const achievementId = accountGame
       ? "ubi-owned-" + createHash("sha256").update(current.userId + ":" + accountGame.id).digest("hex").slice(0, 32)
       : undefined;
+    if (record.ubisoftInstallPath === installed.path && record.ubisoftLauncherId === installed.id &&
+        (!achievementId || record.ubisoftAchievementObjectId === achievementId)) continue;
     await updateGameRecord(key, {
       ubisoftInstallPath: installed.path,
       ubisoftLauncherId: installed.id,
@@ -378,12 +396,22 @@ async function syncInternal() {
     });
   }
   if (account !== current) throw Error("Account changed");
+  signal?.throwIfAborted();
   lastSync = new Date().toISOString();
   persist();
   return state();
 }
 function sync() {
-  return serialized(syncInternal);
+  return serialized(() => syncInternal());
+}
+
+export async function syncUbisoftOnStartup(signal: AbortSignal) {
+  await serialized(async () => {
+    restore();
+    signal.throwIfAborted();
+    if (!account || pending || requiresReconnect) return;
+    await syncInternal(signal);
+  });
 }
 
 function resolveAchievementSpace(userId: string, objectId: string, title: string) {
