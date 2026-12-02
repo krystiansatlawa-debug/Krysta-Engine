@@ -142,6 +142,7 @@ export function Sidebar() {
     stats,
     achievements,
     accountAchievements,
+    achievementIdentity,
     achievementsRefreshing,
     achievementsRefreshFailed,
     refreshAchievements,
@@ -312,9 +313,9 @@ export function Sidebar() {
         >
           {(achievementsCount > 0 || accountAchievements) && objectId && (
             <AchievementSourceIndicator
-              key={`${game?.shop ?? shop}:${game?.objectId ?? objectId}`}
-              shop={game?.shop ?? shop}
-              objectId={game?.objectId ?? objectId}
+              key={`${achievementIdentity?.shop ?? game?.shop ?? shop}:${achievementIdentity?.objectId ?? game?.objectId ?? objectId}`}
+              shop={achievementIdentity?.shop ?? game?.shop ?? shop}
+              objectId={achievementIdentity?.objectId ?? game?.objectId ?? objectId}
               running={isGameRunning}
               pl={pl}
               refreshingAchievements={achievementsRefreshing}
