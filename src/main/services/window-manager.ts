@@ -42,6 +42,7 @@ import path from "node:path";
 import UserAgent from "user-agents";
 import { HydraApi } from "./hydra-api";
 import { logger } from "./logger";
+import { hasTrackedGamesRunning, onTrackedGamesRunningChange } from "./game-running-state";
 import {
   isGameBoostBackgroundSyncPaused,
   onGameBoostBackgroundSyncChange,
@@ -376,6 +377,58 @@ export class WindowManager {
     });
     this.mainWindowInstance = mainWindow;
 
+    // Recover only the main launcher renderer, without restarting downloads,
+    // native games, save synchronization or the Electron main process.
+    const contents = mainWindow.webContents;
+    let recoveryPending = false;
+    let recoveryAttempts: number[] = [];
+    let lastReloadAt = 0;
+    let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
+    const recoverRenderer = (manual = false) => {
+      if (mainWindow.isDestroyed() || contents.isDestroyed() || this.mainWindowInstance !== mainWindow) return;
+      if (!manual && (!recoveryPending || !mainWindow.isVisible() || mainWindow.isMinimized() ||
+          !mainWindow.isFocused() || hasTrackedGamesRunning())) return;
+      const now = Date.now();
+      recoveryAttempts = recoveryAttempts.filter(at => now - at < 300_000);
+      if (!manual && (recoveryAttempts.length >= 2 || now - lastReloadAt < 5000)) return;
+      recoveryPending = false;
+      lastReloadAt = now;
+      recoveryAttempts.push(now);
+      logger.warn("[Krysta UI] Reloading main renderer", { manual });
+      contents.reload();
+    };
+    const scheduleRecovery = () => {
+      recoveryPending = true;
+      clearTimeout(recoveryTimer);
+      recoveryTimer = setTimeout(() => recoverRenderer(), 5500);
+      recoveryTimer.unref();
+    };
+    contents.on("render-process-gone", (_event, details) => {
+      logger.error("[Krysta UI] Main renderer terminated", {reason:details.reason,exitCode:details.exitCode});
+      if (details.reason !== "clean-exit") scheduleRecovery();
+    });
+    contents.on("did-fail-load", (_event, code, _description, _url, isMainFrame) => {
+      if (isMainFrame && code !== -3) {
+        logger.warn("[Krysta UI] Main frame load failed", {code});
+        scheduleRecovery();
+      }
+    });
+    contents.on("did-finish-load", () => { recoveryPending = false; clearTimeout(recoveryTimer); });
+    mainWindow.on("unresponsive", () => logger.warn("[Krysta UI] Main window unresponsive"));
+    mainWindow.on("responsive", () => logger.info("[Krysta UI] Main window responsive again"));
+    const onRecoveryFocus = () => { if (recoveryPending) scheduleRecovery(); };
+    mainWindow.on("focus", onRecoveryFocus);
+    const unsubscribeRecovery = onTrackedGamesRunningChange(() => {
+      if (recoveryPending && !hasTrackedGamesRunning()) scheduleRecovery();
+    });
+    contents.on("before-input-event", (event, input) => {
+      if (input.type === "keyDown" && !input.isAutoRepeat && input.control && input.shift && input.key.toLowerCase() === "r") {
+        event.preventDefault();
+        recoverRenderer(true);
+      }
+    });
+    mainWindow.once("closed", () => { clearTimeout(recoveryTimer); unsubscribeRecovery(); });
+
     // Sleep only the main launcher window, never capture or FPS windows.
     // Do not steal focus from the game or minimize a window the user is using.
     let sleptDuringGame = false;
@@ -589,7 +642,7 @@ export class WindowManager {
     mainWindow.removeMenu();
 
     const rendererStartedAt = performance.now();
-    mainWindow.on("ready-to-show", () => {
+    mainWindow.once("ready-to-show", () => {
       logger.info("[Krysta Startup] Window ready", { ms: Math.round(performance.now() - rendererStartedAt) });
       if (!app.isPackaged || isStaging)
         WindowManager.mainWindow?.webContents.openDevTools();
