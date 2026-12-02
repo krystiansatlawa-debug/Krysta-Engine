@@ -395,11 +395,13 @@ ipcMain.handle("krysta:rockstar-open", async () => {
   const error = await shell.openPath(result.launcher);
   if (error) throw Error("Cannot open Rockstar Games Launcher");
 });
-ipcMain.handle("krysta:rockstar-import", async () => {
+async function importRockstar(signal?: AbortSignal) {
+  signal?.throwIfAborted();
   if (importing) throw Error("Rockstar import already running");
   importing = true;
   try {
     const scan = await scanRockstar();
+    signal?.throwIfAborted();
     if (!scan.supported || (!scan.installed && scan.games.length === 0))
       throw Error("Rockstar Games Launcher and installed games not detected");
     let added = 0,
@@ -408,13 +410,25 @@ ipcMain.handle("krysta:rockstar-import", async () => {
       skipped = 0;
     // Fetch metadata before acquiring the library write queue.
     for (const item of scan.games) {
+      signal?.throwIfAborted();
+      // A verified, unchanged native installation does not need another artwork request.
+      const known = (await gamesSublevel.iterator().all()).filter(([, game]) =>
+        !game.isDeleted && game.executablePath && inside(game.executablePath, item.folder));
+      if (known.length === 1 && known[0][1].rockstarAchievementTitle === item.id &&
+          known[0][1].rockstarCatalogueId === item.steamId) {
+        existing++;
+        continue;
+      }
+      signal?.throwIfAborted();
       const assets = await getGameAssets(item.steamId, "steam").catch(
         () => null
       );
       const names = new Set([item.title, ...item.aliases].map(normalize));
       const validatedAssets =
         assets && names.has(normalize(assets.title)) ? assets : null;
+      signal?.throwIfAborted();
       const result = await libraryWriteQueue.run(async () => {
+        signal?.throwIfAborted();
         const rows = (await gamesSublevel.iterator().all()).filter(
           ([, g]) => !g.isDeleted
         );
@@ -506,6 +520,7 @@ ipcMain.handle("krysta:rockstar-import", async () => {
       else if (result === "existing") existing++;
       else skipped++;
     }
+    signal?.throwIfAborted();
     lastSync = new Date().toISOString();
     return {
       added,
@@ -518,4 +533,15 @@ ipcMain.handle("krysta:rockstar-import", async () => {
   } finally {
     importing = false;
   }
-});
+}
+
+ipcMain.handle("krysta:rockstar-import", () => importRockstar());
+
+export async function syncRockstarOnStartup(signal: AbortSignal) {
+  if (process.platform !== "win32") return;
+  signal.throwIfAborted();
+  const profile = await rockstarAccountState();
+  signal.throwIfAborted();
+  if (!profile.connected || profile.requiresReconnect || profile.unverified) return;
+  await importRockstar(signal);
+}
