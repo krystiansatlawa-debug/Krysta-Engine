@@ -1,88 +1,90 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { SyncIcon, LinkExternalIcon } from "@primer/octicons-react";
+import { SyncIcon, LinkExternalIcon, PersonIcon } from "@primer/octicons-react";
 import { Button } from "@renderer/components";
 import { useLibrary } from "@renderer/hooks";
 import {
   SettingsIntegrationCard,
   SettingsIntegrationLastSynced,
 } from "./settings-integration-card";
+
+const supportedAwards = new Set([
+  "gtav-legacy", "gtav-enhanced", "rdr2", "gtaiv", "maxpayne3", "lanoire",
+]);
+
 export function SettingsRockstar() {
   const { i18n } = useTranslation("settings");
   const pl = i18n.language.startsWith("pl");
   const { updateLibrary } = useLibrary();
-  const [state, setState] = useState<Awaited<
-    ReturnType<typeof window.electron.scanRockstar>
-  > | null>(null);
-  const [account, setAccount] = useState<{connected: boolean; username: string | null} | null>(null);
-  const [awards, setAwards] = useState<Awaited<ReturnType<typeof window.electron.getRockstarAccountAwards>> | null>(null);
-  const [selectedGame, setSelectedGame] = useState("gtav-legacy");
-  const [accountBusy, setAccountBusy] = useState(false);
-  const [accountMessage, setAccountMessage] = useState("");
-  const refreshAccount = async () => {
-    setAccount(await window.electron.getRockstarAccount());
-  };
-  const accountAction = async (action: "connect" | "refresh" | "disconnect" | "sync") => {
-    if (accountBusy) return;
-    setAccountBusy(true);
-    setAccountMessage("");
-    try {
-      if (action === "connect") {
-        await window.electron.connectRockstarAccount();
-        setAccountMessage(pl
-          ? "Zaloguj się w oknie Rockstar, zamknij je, a następnie kliknij Sprawdź połączenie."
-          : "Sign in in the Rockstar window, close it, then click Check connection.");
-      } else if (action === "disconnect") {
-        await window.electron.disconnectRockstarAccount();
-        setAwards(null);
-        await refreshAccount();
-      } else if (action === "sync") {
-        const result = await window.electron.getRockstarAccountAwards(selectedGame);
-        setAwards(result);
-        setAccountMessage(pl
-          ? `Pobrano ${result.awards.length} potwierdzonych osiągnięć.`
-          : `Fetched ${result.awards.length} verified unlocks.`);
-      } else {
-        await refreshAccount();
-      }
-    } catch (error) {
-      setAccountMessage(error instanceof Error ? error.message : String(error));
-    } finally {
-      setAccountBusy(false);
-    }
-  };
-  const [loading, setLoading] = useState(true),
-    [busy, setBusy] = useState(false),
-    [notice, setNotice] = useState("");
+  const [state, setState] = useState<Awaited<ReturnType<typeof window.electron.scanRockstar>> | null>(null);
+  const [account, setAccount] = useState<Awaited<ReturnType<typeof window.electron.getRockstarAccount>> | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [awaitingLogin, setAwaitingLogin] = useState(false);
+  const [notice, setNotice] = useState("");
   useEffect(() => {
     let active = true;
-    void window.electron.getRockstarAccount().then((value) => {
-      if (active) setAccount(value);
-    }).catch(() => {});
-    void window.electron
-      .scanRockstar()
-      .then((v) => {
-        if (active) setState(v);
-      })
-      .catch(() => {
-        if (active)
-          setNotice(
-            pl
-              ? "Nie udało się wykryć launchera Rockstar."
-              : "Rockstar discovery failed."
-          );
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
+    void Promise.allSettled([
+      window.electron.getRockstarAccount(),
+      window.electron.scanRockstar(),
+    ]).then(([profile, scan]) => {
+      if (!active) return;
+      if (profile.status === "fulfilled") setAccount(profile.value);
+      if (scan.status === "fulfilled") setState(scan.value);
+      if (profile.status === "rejected" || scan.status === "rejected")
+        setNotice(pl ? "Nie udało się sprawdzić integracji Rockstar." : "Could not check Rockstar integration.");
+      setLoading(false);
+    });
+    return () => { active = false; };
   }, [pl]);
-  const run = async (action: "sync" | "open" | "chooseLauncher" | "chooseGame") => {
+
+  // Check only while a user-initiated sign-in is pending. Never poll in the background.
+  useEffect(() => {
+    if (!awaitingLogin) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const deadline = Date.now() + 180000;
+    const check = async () => {
+      try {
+        const profile = await window.electron.getRockstarAccount();
+        if (!active) return;
+        if (profile.connected) {
+          setAccount(profile);
+          setAwaitingLogin(false);
+          setNotice(pl ? "Konto połączone. Możesz zsynchronizować gry i osiągnięcia." : "Account connected. You can sync games and achievements.");
+          return;
+        }
+      } catch {
+        // A temporary network error does not mean the user signed out.
+      }
+      if (!active) return;
+      if (Date.now() >= deadline) {
+        setAwaitingLogin(false);
+        setNotice(pl ? "Nie potwierdzono logowania. Spróbuj ponownie." : "Sign-in was not confirmed. Try again.");
+      } else {
+        timer = setTimeout(() => void check(), 3000);
+      }
+    };
+    void check();
+    return () => { active = false; clearTimeout(timer); };
+  }, [awaitingLogin, pl]);
+
+  const run = async (action: "connect" | "disconnect" | "sync" | "open" | "chooseLauncher" | "chooseGame") => {
+    if (busy) return;
     setBusy(true);
     setNotice("");
     try {
+      if (action === "connect") {
+        await window.electron.connectRockstarAccount();
+        setAwaitingLogin(true);
+        return;
+      }
+      if (action === "disconnect") {
+        setAwaitingLogin(false);
+        await window.electron.disconnectRockstarAccount();
+        setAccount(await window.electron.getRockstarAccount());
+        return;
+      }
       if (action === "open") {
         await window.electron.openRockstarLauncher();
         return;
@@ -91,172 +93,88 @@ export function SettingsRockstar() {
         const chosen = await (action === "chooseLauncher"
           ? window.electron.selectRockstarLauncherFolder()
           : window.electron.selectRockstarGameFolder());
-        if (!chosen) return;
-        setState(chosen);
-        setNotice(
-          pl
-            ? `Wykryto gier: ${chosen.games.length}. Kliknij Synchronizuj, aby dodać je do biblioteki.`
-            : `Detected games: ${chosen.games.length}. Click Sync to add them to the library.`
-        );
+        if (chosen) setState(chosen);
         return;
       }
       const scan = await window.electron.scanRockstar();
       setState(scan);
-      if (!scan.installed && scan.games.length === 0) {
-        setNotice(
-          pl
-            ? "Zainstaluj oficjalny Rockstar Games Launcher."
-            : "Install the official Rockstar Games Launcher."
-        );
+      const profile = await window.electron.getRockstarAccount();
+      setAccount(profile);
+      if (scan.installed || scan.games.length > 0) {
+        const result = await window.electron.importRockstar();
+        setState({ ...scan, lastSync: result.lastSync });
+        await updateLibrary();
+      }
+      if (!profile.connected) {
+        setNotice(pl ? "Aby pobrać osiągnięcia, połącz konto Rockstar." : "Connect your Rockstar account to fetch achievements.");
         return;
       }
-      const r = await window.electron.importRockstar();
-      setState({ ...scan, lastSync: r.lastSync });
-      await updateLibrary();
-      setNotice(
-        pl
-          ? `Dodano: ${r.added}, powiązano: ${r.linked}, istniejące: ${r.existing}, pominięto: ${r.skipped}.`
-          : `Added: ${r.added}, linked: ${r.linked}, existing: ${r.existing}, skipped: ${r.skipped}.`
-      );
-    } catch (e) {
-      setNotice(String(e));
-    } finally {
-      setBusy(false);
-    }
+      const titles = [...new Set(scan.games.map((game) => game.id))].filter((id) => supportedAwards.has(id));
+      let succeeded = 0, failed = 0, unlocks = 0;
+      for (const id of titles) {
+        try {
+          const result = await window.electron.getRockstarAccountAwards(id);
+          unlocks += result.awards.length;
+          succeeded++;
+        } catch { failed++; }
+      }
+      setNotice(pl
+        ? `Gry wykryte: ${scan.games.length}. Odczyt osiągnięć: ${succeeded}/${titles.length} obsługiwanych gier, ${unlocks} odblokowań.${failed ? " Niepełna synchronizacja — ponów próbę." : ""}`
+        : `Games detected: ${scan.games.length}. Achievement reads: ${succeeded}/${titles.length} supported games, ${unlocks} unlocks.${failed ? " Partial sync — try again." : ""}`);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : String(error));
+    } finally { setBusy(false); }
   };
+
   return (
     <SettingsIntegrationCard
-      title="Rockstar Games Launcher"
+      title="Rockstar Games"
       logo={<span style={{ fontWeight: "bold", color: "#ffab00" }}>R★</span>}
       loading={loading}
-      status={
-        state?.installed || (state?.games.length ?? 0) > 0
-          ? pl
-            ? "Wykryto"
-            : "Detected"
-          : state?.supported === false
-            ? pl
-              ? "Tylko Windows"
-              : "Windows only"
-            : pl
-              ? "Nie wykryto"
-              : "Not detected"
-      }
-      statusTone={state?.installed || (state?.games.length ?? 0) > 0 ? "success" : "neutral"}
-      actions={
+      status={account?.connected ? (pl ? "Połączono" : "Connected") : awaitingLogin ? (pl ? "Logowanie" : "Signing in") : (pl ? "Niepołączono" : "Not connected")}
+      statusTone={account?.connected ? "success" : "neutral"}
+      actions={account?.connected ? (
         <>
-          <Button
-            theme="outline"
-            disabled={busy || state?.supported === false}
-            onClick={() => void run("sync")}
-          >
-            <SyncIcon size={14} />
-            {pl ? "Synchronizuj" : "Sync"}
+          <Button theme="outline" disabled={busy} onClick={() => void run("sync")}>
+            <SyncIcon size={14} /> {pl ? "Synchronizuj" : "Sync"}
           </Button>
-          <Button
-            theme="outline"
-            disabled={busy || state?.supported === false}
-            onClick={() => void run("chooseLauncher")}
-          >
-            {pl ? "Wskaż launcher" : "Locate launcher"}
-          </Button>
-          <Button
-            theme="outline"
-            disabled={busy || state?.supported === false}
-            onClick={() => void run("chooseGame")}
-          >
-            {pl ? "Dodaj folder gry" : "Add game folder"}
-          </Button>
-          <Button
-            theme="outline"
-            disabled={busy || !state?.installed}
-            onClick={() => void run("open")}
-          >
-            <LinkExternalIcon size={14} />
-            {pl ? "Otwórz" : "Open"}
+          <Button theme="danger" disabled={busy} onClick={() => void run("disconnect")}>
+            {pl ? "Rozłącz" : "Disconnect"}
           </Button>
         </>
-      }
-    >
-      <p>
-        {pl
-          ? "Import lokalnie zainstalowanych gier. Jeśli Krysta nie widzi launchera lub gry, wskaż ich foldery ręcznie. Gry ze Steam i Epic importuj przez odpowiednie integracje."
-          : "Import locally installed games. If Krysta cannot detect the launcher or a game, select its folder manually. Import Steam and Epic games through their own integrations."}
-      </p>
-      {(state?.installed || (state?.games.length ?? 0) > 0) && (
-        <>
-          <p>
-            {pl ? "Wykryte gry" : "Detected games"}: {state?.games.length ?? 0}
-          </p>
-          <SettingsIntegrationLastSynced lastSyncedAt={state?.lastSync ?? null} />
-        </>
+      ) : (
+        <Button disabled={busy || awaitingLogin || state?.supported === false} onClick={() => void run("connect")}>
+          <LinkExternalIcon size={14} /> {pl ? "Połącz konto" : "Connect account"}
+        </Button>
       )}
-      {state?.achievements && (
-        <p>
-          {pl
-            ? `Social Club: wykryte profile lokalne: ${state.achievements.profileCount}, foldery danych gier: ${state.achievements.titleDirectories}. Aby pobrać zdobyte osiągnięcia, połącz konto Rockstar w sekcji poniżej.`
-            : `Social Club: local profiles: ${state.achievements.profileCount}, game data folders: ${state.achievements.titleDirectories}. Connect your Rockstar account below to fetch confirmed achievement unlocks.`}
+    >
+      {account?.connected ? (
+        <div className="settings-integration-card__profile">
+          <div className="settings-integration-card__avatar"><PersonIcon size={28} /></div>
+          <div className="settings-integration-card__account">
+            <span className="settings-integration-card__username">{account.username || "Rockstar Games"}</span>
+            <SettingsIntegrationLastSynced lastSyncedAt={state?.lastSync ?? null} />
+          </div>
+        </div>
+      ) : (
+        <p className="settings-integration-card__description">
+          {pl ? "Połącz konto Rockstar, aby odczytywać osiągnięcia i importować zainstalowane gry." : "Connect your Rockstar account to read achievements and import installed games."}
         </p>
       )}
-      <section style={{ display: "flex", flexDirection: "column", gap: 10, marginTop: 12 }}>
-        <h3>{pl ? "Osiągnięcia Rockstar Social Club" : "Rockstar Social Club achievements"}</h3>
-        <p>{account?.connected
-          ? (pl ? `Połączono: ${account.username || "Rockstar Games"}` : `Connected: ${account.username || "Rockstar Games"}`)
-          : (pl ? "Konto niepołączone — zaloguj się przez oficjalną stronę Rockstar."
-            : "Account not connected — use the official Rockstar sign-in.")}</p>
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-          <Button theme="outline" disabled={accountBusy} onClick={() => void accountAction("connect")}>
-            {pl ? "Połącz konto Rockstar" : "Connect Rockstar account"}
-          </Button>
-          <Button theme="outline" disabled={accountBusy} onClick={() => void accountAction("refresh")}>
-            {pl ? "Sprawdź połączenie" : "Check connection"}
-          </Button>
-          <Button theme="outline" disabled={accountBusy || !account?.connected} onClick={() => void accountAction("disconnect")}>
-            {pl ? "Rozłącz konto" : "Disconnect"}
-          </Button>
-        </div>
-        {account?.connected && (
-          <>
-            <label htmlFor="rockstar-achievement-title">{pl ? "Gra Rockstar" : "Rockstar game"}</label>
-            <select id="rockstar-achievement-title" value={selectedGame} onChange={(e) => {
-              setSelectedGame(e.target.value);
-              setAwards(null);
-            }}>
-              <option value="gtav-legacy">Grand Theft Auto V</option>
-              <option value="gtav-enhanced">Grand Theft Auto V Enhanced</option>
-              <option value="rdr2">Red Dead Redemption 2</option>
-              <option value="gtaiv">Grand Theft Auto IV</option>
-              <option value="maxpayne3">Max Payne 3</option>
-              <option value="lanoire">L.A. Noire</option>
-            </select>
-            <Button theme="outline" disabled={accountBusy} onClick={() => void accountAction("sync")}>
-              {pl ? "Pobierz osiągnięcia" : "Fetch achievements"}
-            </Button>
-          </>
-        )}
-        {awards && (
-          <div>
-            <strong>{pl ? "Potwierdzone osiągnięcia" : "Confirmed unlocks"}: {awards.awards.length}</strong>
-            <small style={{ display: "block" }}>
-              {pl ? "Rockstar zwraca identyfikatory osiągnięć. Nazwy i ikony wymagają lokalnego katalogu gry."
-                : "Rockstar returns achievement IDs. Names and icons require the local game catalogue."}
-            </small>
-            <ul>
-              {awards.awards.slice(0, 150).map((award) => (
-                <li key={award.id}>
-                  {pl ? "Osiągnięcie" : "Achievement"} #{award.id}
-                  {award.unlockTime ? ` · ${new Date(award.unlockTime).toLocaleString(i18n.language)}` : ""}
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-        {accountMessage && <p role="status">{accountMessage}</p>}
-        <small>{pl
-          ? "Odczyt tylko do podglądu: nie odblokowuje osiągnięć Steam ani Epic. Korzysta z nieoficjalnie udokumentowanego interfejsu Rockstar; może wymagać ponownego logowania."
-          : "Read-only: does not unlock Steam or Epic achievements. The Rockstar interface is undocumented and may require reauthentication."}</small>
-      </section>
+      {awaitingLogin && <p role="status">{pl ? "Zaloguj się w oficjalnym oknie Rockstar." : "Sign in in the official Rockstar window."}</p>}
+      {busy && <p role="status">{pl ? "Trwa operacja…" : "Working…"}</p>}
       {notice && <p role="status">{notice}</p>}
+      <details>
+        <summary>{pl ? "Opcje zaawansowane" : "Advanced options"}</summary>
+        <p>{pl ? "Wykryte gry" : "Detected games"}: {state?.games.length ?? 0}</p>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+          {!account?.connected && <Button theme="outline" disabled={busy || awaitingLogin || state?.supported === false} onClick={() => void run("sync")}>{pl ? "Importuj lokalne gry" : "Import local games"}</Button>}
+          <Button theme="outline" disabled={busy || state?.supported === false} onClick={() => void run("chooseLauncher")}>{pl ? "Wskaż launcher" : "Locate launcher"}</Button>
+          <Button theme="outline" disabled={busy || state?.supported === false} onClick={() => void run("chooseGame")}>{pl ? "Dodaj folder gry" : "Add game folder"}</Button>
+          <Button theme="outline" disabled={busy || !state?.installed} onClick={() => void run("open")}>{pl ? "Otwórz launcher" : "Open launcher"}</Button>
+        </div>
+        <small>{pl ? "Odczyt osiągnięć z konta Rockstar nie zmienia osiągnięć Steam ani Epic. Interfejs Rockstar może wymagać ponownego logowania." : "Rockstar achievement reads do not modify Steam or Epic achievements. The Rockstar interface may require reauthentication."}</small>
+      </details>
     </SettingsIntegrationCard>
   );
 }
