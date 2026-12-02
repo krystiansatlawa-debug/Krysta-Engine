@@ -85,6 +85,9 @@ export interface Game extends LibraryCatalogueMetadata {
   source?: "hydra" | "steam" | "epic";
   /** Native account progress is independent from catalogue identity. */
   ubisoftAchievementObjectId?: string;
+  /** Verified local Ubisoft Connect registry installation, not an achievement identity. */
+  ubisoftInstallPath?: string;
+  ubisoftLauncherId?: string;
   rockstarAchievementTitle?: string;
   rockstarCatalogueId?: string;
   collectionIds?: string[];
