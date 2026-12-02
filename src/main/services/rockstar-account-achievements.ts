@@ -4,6 +4,7 @@ import { retryAccountRead } from "./account-session-retry";
 import type { AccountObserver } from "./achievements/account-achievement-baseline";
 import {
   fetchRockstarAwardedAchievements,
+  RockstarAchievementHttpError,
   type RockstarAchievementTitle,
 } from "./achievements/rockstar-achievement-client.js";
 
@@ -235,22 +236,52 @@ export async function readRockstarAccountAwards(
   const generation = accountGeneration;
   const resolved = await resolveRockstarProfile(generation);
   if (!resolved) throw Error("Connect your Rockstar Games account first");
-  const { token, profile } = resolved;
-  if (generation !== accountGeneration || token !== await bearerToken()) throw Error("Rockstar account changed");
+  let { token } = resolved;
+  const { profile } = resolved;
+  const current = () => generation === accountGeneration;
+  const verifyCurrent = async () => {
+    if (!current() || token !== await bearerToken() || !current())
+      throw Error("Rockstar account changed");
+  };
+  const request: typeof fetch = (input, init) => retryAccountRead(
+    async () => {
+      await verifyCurrent();
+      // A retry needs a fresh timeout rather than the first request's expired signal.
+      return fetch(input, { ...init, signal: AbortSignal.timeout(15000) });
+    },
+    () => delay(1000),
+    current
+  );
+  const read = () => fetchRockstarAwardedAchievements(title, profile.rockstarId, token, request);
   const key = JSON.stringify([profile.rockstarId, title]);
+  await verifyCurrent();
+  let awards: Awaited<ReturnType<typeof fetchRockstarAwardedAchievements>>;
   try {
-    const awards = await fetchRockstarAwardedAchievements(title, profile.rockstarId, token);
-    if (generation !== accountGeneration || token !== await bearerToken()) throw Error("Rockstar account changed");
-    const merged = new Map((awardCache.get(key)?.awards ?? []).map((award) => [award.id, award]));
-    for (const award of awards) merged.set(award.id, award);
-    const snapshot = { awards: [...merged.values()].sort((a,b) => (b.unlockTime ?? 0) - (a.unlockTime ?? 0)), updatedAt: new Date().toISOString() };
-    awardCache.set(key, snapshot);
-    observe?.({ scope: "rockstar:" + profile.rockstarId + ":" + generation, current: () => generation === accountGeneration });
-    return { title, username: profile.username, ...snapshot };
+    awards = await read();
   } catch (error) {
-    // A cached result is not proof of a successful account refresh.
-    throw error;
+    // Only an explicit authentication failure warrants a token refresh.
+    // Permission denial and rate limiting are not retried.
+    if (!(error instanceof RockstarAchievementHttpError) || error.status !== 401 || !current())
+      throw error;
+    const existing = await bearerToken();
+    const renewed = existing && existing !== token ? existing : await renewRockstarToken(generation);
+    if (!renewed || !current()) throw error;
+    const renewedProfile = await getRockstarProfile(renewed, generation);
+    if (renewedProfile.rockstarId !== profile.rockstarId)
+      throw Error("Rockstar account changed");
+    token = renewed;
+    await verifyCurrent();
+    lastProfile = { generation, token, profile: renewedProfile };
+    awards = await read();
   }
+  await verifyCurrent();
+  // Never replace a successful snapshot with an empty result from a failed read.
+  const merged = new Map((awardCache.get(key)?.awards ?? []).map((award) => [award.id, award]));
+  for (const award of awards) merged.set(award.id, award);
+  const snapshot = { awards: [...merged.values()].sort((a,b) => (b.unlockTime ?? 0) - (a.unlockTime ?? 0)), updatedAt: new Date().toISOString() };
+  awardCache.set(key, snapshot);
+  observe?.({ scope: "rockstar:" + profile.rockstarId + ":" + generation, current });
+  return { title, username: profile.username, ...snapshot };
 }
 
 export async function disconnectRockstarAchievements() {
