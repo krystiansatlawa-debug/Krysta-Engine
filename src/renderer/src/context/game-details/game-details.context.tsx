@@ -185,7 +185,7 @@ export function GameDetailsContextProvider({
   const achievementsRefreshing = refreshStatus?.key === achievementKey && refreshStatus.pending;
   const achievementsRefreshFailed = refreshStatus?.key === achievementKey && refreshStatus.failed;
 
-  const refreshAchievements = useCallback((): Promise<boolean> => {
+  const refreshAchievements = useCallback((force = true): Promise<boolean> => {
     const existing = pendingAchievementRefresh.current;
     if (existing?.key === achievementKey) return existing.promise;
     setRefreshStatus({ key: achievementKey, pending: true, failed: false });
@@ -196,7 +196,7 @@ export function GameDetailsContextProvider({
     const current = () => refreshIdentity.current === achievementKey && pendingAchievementRefresh.current === task;
     task.promise = Promise.resolve().then(async () => {
       try {
-        const rows = await window.electron.getUnlockedAchievements(achievementObjectId, achievementShop, true);
+        const rows = await window.electron.getUnlockedAchievements(achievementObjectId, achievementShop, force !== false);
         if (!current()) return false;
         if (!Array.isArray(rows)) throw Error("Achievement data unavailable");
         achievementUpdateCountRef.current += 1;
@@ -220,8 +220,8 @@ export function GameDetailsContextProvider({
   useEffect(() => () => { pendingAchievementRefresh.current = null; }, []);
 
   useEffect(() => {
-    if (accountAchievements) void refreshAchievements();
-  }, [accountAchievements, refreshAchievements]);
+    if (accountAchievements) void refreshAchievements(!(isUbisoftRoute || game?.ubisoftAchievementObjectId));
+  }, [accountAchievements, refreshAchievements, isUbisoftRoute, game?.ubisoftAchievementObjectId]);
 
   // Read only the active game page, with a second bounded retry after exit
   // to allow the store to upload the final progress. No polling during gameplay.
@@ -541,13 +541,13 @@ export function GameDetailsContextProvider({
   useEffect(() => {
     const unsubscribe = window.electron.onLibraryBatchComplete(() => {
       refreshGameDetails().catch(() => {});
-      if (accountAchievements && !isGameRunning) void refreshAchievements();
+      if (accountAchievements && !isGameRunning) void refreshAchievements(!(isUbisoftRoute || game?.ubisoftAchievementObjectId));
     });
 
     return () => {
       unsubscribe();
     };
-  }, [refreshGameDetails, accountAchievements, isGameRunning, refreshAchievements]);
+  }, [refreshGameDetails, accountAchievements, isGameRunning, refreshAchievements, isUbisoftRoute, game?.ubisoftAchievementObjectId]);
 
   useEffect(() => {
     const handler = (ev: Event) => {
