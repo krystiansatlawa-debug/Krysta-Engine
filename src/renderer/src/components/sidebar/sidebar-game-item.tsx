@@ -15,7 +15,7 @@ import {
 import { HeartFillIcon } from "@primer/octicons-react";
 import { useAppSelector, useToast } from "@renderer/hooks";
 import { useCollectionContextMenu } from "@renderer/context";
-import { getLibraryPresentationBadgeSource } from "@renderer/pages/library/library-category";
+import { getLibraryPresentationBadgeSource, getLibraryNativeBadgeSources } from "@renderer/pages/library/library-category";
 
 const FAILED_ICON_RETRY_MS = 60_000;
 
@@ -66,6 +66,7 @@ export const SidebarGameItem = memo(function SidebarGameItem({
   const isCustomGame = game.shop === "custom";
   const catalogueIdentity = getGameCatalogueIdentity(game);
   const badgeSource = getLibraryPresentationBadgeSource(game);
+  const nativeSources = getLibraryNativeBadgeSources(game);
   const sidebarIcon = isCustomGame
     ? game.libraryImageUrl || game.iconUrl
     : game.customIconUrl || game.iconUrl;
@@ -142,8 +143,12 @@ export const SidebarGameItem = memo(function SidebarGameItem({
             ) : (
               getFallbackIcon()
             )}
-            {(badgeSource === "ubisoft" || badgeSource === "rockstar") && (
-              <SteamLibraryBadge source={badgeSource} variant="sidebar" />
+            {nativeSources.ubisoft && (
+              <SteamLibraryBadge source="ubisoft" variant="sidebar"
+                className={badgeSource === "steam" || badgeSource === "epic" ? "steam-library-badge--secondary" : undefined} />
+            )}
+            {badgeSource === "rockstar" && (
+              <SteamLibraryBadge source="rockstar" variant="sidebar" />
             )}
             {badgeSource === "epic" &&
               !userPreferences?.hideEpicLibraryBadges && (
