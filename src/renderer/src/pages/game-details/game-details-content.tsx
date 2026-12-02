@@ -52,11 +52,9 @@ import "./hero.scss";
 const loadUpdates = () => import("./krysta-game-updates").then(m => ({ default: m.KrystaGameUpdates }));
 const loadMedia = () => import("./krysta-game-media").then(m => ({ default: m.KrystaGameMedia }));
 const loadUbisoftAchievements = () => import("./krysta-ubisoft-achievements").then(m => ({ default: m.KrystaUbisoftAchievements }));
-const loadRockstarAchievements = () => import("./krysta-rockstar-achievements").then(m => ({ default: m.KrystaRockstarAchievements }));
 const KrystaGameUpdates = lazy(loadUpdates);
 const KrystaGameMedia = lazy(loadMedia);
 const KrystaUbisoftAchievements = lazy(loadUbisoftAchievements);
-const KrystaRockstarAchievements = lazy(loadRockstarAchievements);
 
 // Warm code only when the user shows intent to open a tab. No data fetching,
 // timers, or hidden media playback is started by this operation.
@@ -64,7 +62,6 @@ function preloadDetailsTab(tab: string) {
   switch (tab) {
     case "updates": void loadUpdates().catch(() => {}); break;
     case "ubisoft-achievements": void loadUbisoftAchievements().catch(() => {}); break;
-    case "rockstar-achievements": void loadRockstarAchievements().catch(() => {}); break;
     case "description": void loadMedia().catch(() => {}); break;
   }
 }
@@ -173,20 +170,6 @@ export function GameDetailsContent() {
     /^(?:ubi-owned-[a-f0-9]{32}|ubisoft-\d+)$/.test(game.objectId)
       ? game
       : null);
-  const rockstarGame = (presentation?.members ?? (game ? [game] : []))
-    .map((member) => {
-      if (member.shop === "custom" && member.objectId.startsWith("rockstar-"))
-        return member.objectId.slice("rockstar-".length);
-      const title = member.title.toLowerCase();
-      if (title.includes("grand theft auto v enhanced")) return "gtav-enhanced";
-      if (title === "grand theft auto v" || title === "grand theft auto v legacy") return "gtav-legacy";
-      if (title === "red dead redemption 2") return "rdr2";
-      if (title.startsWith("grand theft auto iv")) return "gtaiv";
-      if (title === "max payne 3") return "maxpayne3";
-      if (title.startsWith("l.a. noire")) return "lanoire";
-      return null;
-    })
-    .find((id) => ["gtav-legacy", "gtav-enhanced", "rdr2", "gtaiv", "maxpayne3", "lanoire"].includes(id ?? "")) ?? null;
   useEffect(() => {
     const openUpdates = () => setDetailTab("updates");
     window.addEventListener("krysta:open-game-updates", openUpdates);
@@ -598,9 +581,6 @@ export function GameDetailsContent() {
             ...(ubisoftGame
               ? [["ubisoft-achievements", "Osiągnięcia Ubisoft", "Ubisoft achievements"]]
               : []),
-            ...(rockstarGame
-              ? [["rockstar-achievements", "Osiągnięcia Rockstar", "Rockstar achievements"]]
-              : []),
           ].map(([id, pl, en]) => (
             <button
               type="button"
@@ -617,11 +597,6 @@ export function GameDetailsContent() {
         {detailTab === "ubisoft-achievements" && ubisoftGame && (
           <Suspense fallback={sectionLoading}>
             <KrystaUbisoftAchievements key={ubisoftGame.objectId} objectId={ubisoftGame.objectId} />
-          </Suspense>
-        )}
-        {detailTab === "rockstar-achievements" && rockstarGame && (
-          <Suspense fallback={sectionLoading}>
-            <KrystaRockstarAchievements key={rockstarGame} gameId={rockstarGame} />
           </Suspense>
         )}
         {detailTab === "updates" && (
