@@ -1,4 +1,5 @@
 name: Krysta Release
+# Retry 1.0.69 with isolated Epic runtime fetch fixture; retain all tests and startup validation.
 # Retry 1.0.69 with Epic startup queue regression fixture aligned; retain all release checks.
 # Retry 1.0.69 from current main with aligned cloud IPC declarations, Steam category layout and renderer stability fixes.
 # Retry 1.0.69 after aligning renderer IPC type declarations.
