@@ -137,9 +137,6 @@ const resetGameAchievementsNow = async (
 
     await deleteRemoteAchievements(levelKey, game.remoteId, context, current);
     assertCurrent();
-    await import("@main/services/achievements/local-achievement-history")
-      .then(m => m.clearLocalAchievementHistory(shop, objectId, current));
-    assertCurrent();
     const gameAchievements = AchievementMemoryStore.get(shop, objectId);
     if (gameAchievements) {
       AchievementMemoryStore.set(shop, objectId, {
