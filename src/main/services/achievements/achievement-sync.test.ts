@@ -1019,7 +1019,7 @@ test("a successful PUT clears failure state inherited by a newer snapshot", asyn
 
 
 test("local achievement parser accepts case variants and preserves real unlock timestamps", async () => {
-  const { processDefault } = await import("./parse-achievement-formats");
+  const { processDefault } = await import("./parse-achievement-formats.js");
   const seconds = 1735689600;
   assert.deepEqual(processDefault({
     A: { achieved: "1", unlocktime: String(seconds) },
@@ -1037,7 +1037,7 @@ test("local achievement parser accepts case variants and preserves real unlock t
 test("extended local discovery finds newly created progress files without scanning other app IDs", async (t) => {
   const { tmpdir } = await import("node:os");
   const { findAdditionalLocalStateFiles, findAchievementFilesInLocations } =
-    await import("./scan-game-directory-achievement-files");
+    await import("./scan-game-directory-achievement-files.js");
   const folder = await fs.mkdtemp(path.join(await fs.realpath(tmpdir()), "krysta-progress-"));
   t.after(() => fs.rm(folder, { recursive: true, force: true }));
   const game = await fs.realpath(folder);
