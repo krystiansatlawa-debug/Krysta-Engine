@@ -1027,25 +1027,30 @@ class SteamSyncOrchestrator {
       const token = await this.resolveSteamSession(signal);
       throwIfAborted(signal);
 
-      const communitySession = await readSteamCommunitySession(signal);
-      const communityLogin = communitySession.login;
-      if (communityLogin.status === "logged-out") {
+      // Read the verified owned library independently of the optional
+      // Community session used for achievements.
+      steamSyncLogger.log("Reading verified Steam library");
+      const games = await this.fetchLibrary(token, signal);
+      throwIfAborted(signal);
+
+      const communitySession = await readSteamCommunitySession(signal).catch(error => {
+        throwIfAborted(signal);
+        steamSyncLogger.error("Steam Community session unavailable; retaining previous achievement progress", {
+          errorType: error instanceof Error ? error.name : "unknown",
+        });
+        return undefined;
+      });
+      const communityLogin = communitySession?.login;
+      if (!communityLogin || communityLogin.status === "logged-out") {
         steamSyncLogger.log("Steam Community session unavailable; preserving previous achievement progress");
       }
       if (
-        communityLogin.status === "logged-in" &&
+        communityLogin?.status === "logged-in" &&
         communityLogin.steamId64 !== token.steamId64
       ) {
-        steamSyncLogger.error(
-          "Steam Community session does not match linked SteamID64",
-          communityLogin.steamId64,
-          token.steamId64
-        );
+        steamSyncLogger.error("Steam Community session does not match the linked Steam account");
         throw new SteamAccountMismatchError();
       }
-
-      const games = await this.fetchLibrary(token, signal);
-      throwIfAborted(signal);
 
       this.setState({
         status: "running",
@@ -1055,7 +1060,7 @@ class SteamSyncOrchestrator {
         gamesProcessed: 0,
       });
 
-      const achievementsByAppId = communityLogin.status === "logged-out"
+      const achievementsByAppId = !communitySession || communityLogin?.status === "logged-out"
         ? new Map<string, SteamSourceAchievement[] | undefined>()
         : await this.fetchAchievements(token, communitySession, games, signal);
       throwIfAborted(signal);
