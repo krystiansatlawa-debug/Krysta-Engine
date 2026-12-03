@@ -239,17 +239,6 @@ const mergeAchievementsLocally = async (
       };
     });
 
-  // Keep a private history of actual observations independently of the live
-  // source cache. Suppress duplicate notifications when a new installation
-  // reports previously observed achievements again.
-  const history = await import("./local-achievement-history").then(async store => {
-    const previous = await store.readLocalAchievementHistory(game.shop, game.objectId, current);
-    await store.rememberLocalAchievementHistory(game, achievements, current);
-    return previous;
-  }).catch(() => [] as UnlockedAchievement[]);
-  if (!current()) throw new Error("achievement-sync-context-changed");
-  const previouslyObserved = new Set(history.map(row => row.name.trim().toUpperCase()));
-
   const pendingImageKeys = await PendingAchievementSouvenirStore.get(gameKey);
   const mergedLocalAchievements = unlockedAchievements
     .concat(newAchievements)
@@ -261,7 +250,6 @@ const mergeAchievementsLocally = async (
   // Historical recovery is persisted but must not trigger a fresh capture.
   const now = Date.now();
   const recentAchievements = newAchievements.filter((achievement) =>
-    !previouslyObserved.has(achievement.name.trim().toUpperCase()) &&
     Number.isFinite(achievement.unlockTime) && achievement.unlockTime >= now - 120_000 && achievement.unlockTime <= now + 5_000
   );
   const pendingGroupedSouvenir = await captureAchievementSouvenirs(
