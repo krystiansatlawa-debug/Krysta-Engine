@@ -61,14 +61,20 @@ async function tick() {
     if (!observation || !current()) return;
     const scope = JSON.stringify([ownerId, observation.scope, key, session.started]);
     const result = advanceAccountBaseline(session.baseline, scope, rows, Date.now());
-    session.baseline = result.baseline;
-    WindowManager.mainWindow?.webContents.send(`on-account-achievements-${game.objectId}-${game.shop}`, rows);
-    if (!result.fresh.length) return;
+    // Do not mark new unlocks as delivered before the game is foreground again.
+    // The provider may return while the player is briefly switching windows.
+    if (!result.fresh.length) {
+      session.baseline = result.baseline;
+      WindowManager.mainWindow?.webContents.send(`on-account-achievements-${game.objectId}-${game.shop}`, rows);
+      return;
+    }
     const prefs = await db.get<string, UserPreferences | null>(levelKeys.userPreferences, { valueEncoding: "json" }).catch(() => null);
     if (!current()) return;
     const foreground = await resolveForegroundGame("deeplink");
     if (!current() || foreground.status !== "resolved" || foreground.target.gameKey !== key ||
         !foreground.foreground?.windowHandle || foreground.foreground.processId === null) return;
+    session.baseline = result.baseline;
+    WindowManager.mainWindow?.webContents.send(`on-account-achievements-${game.objectId}-${game.shop}`, rows);
     if (isAchievementSouvenirsEnabled(prefs?.enableAchievementSouvenirs, process.platform)) {
       await capturePrivate(game, key, ownerId, result.fresh, foreground, current);
     }
