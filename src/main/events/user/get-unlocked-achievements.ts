@@ -204,16 +204,7 @@ export const getUnlockedAchievements = async (
     ? await import("@main/services/achievements/cloud-achievement-restore").then(m=>m.readRestoredAchievements(objectId,valid)).catch(()=>[])
     : [];
   assertCurrent();
-  // Private history augments the launcher display only. Do not feed restored
-  // rows back into platform state, the notification watcher or sync payloads.
-  const history = shop === "steam" && !observeAccount
-    ? await import("@main/services/achievements/local-achievement-history")
-        .then(m => m.readLocalAchievementHistory(shop, objectId, valid)).catch(() => [])
-    : [];
-  assertCurrent();
-  const displayUnlocks = mergeUnlockedAchievementLists(
-    mergeUnlockedAchievementLists(unlockedAchievements, restored), history
-  );
+  const displayUnlocks = mergeUnlockedAchievementLists(unlockedAchievements, restored);
 
   let catalogueAchievements =
     achievementsData.length > 0
