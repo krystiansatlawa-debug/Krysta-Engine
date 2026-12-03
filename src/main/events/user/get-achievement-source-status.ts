@@ -19,6 +19,7 @@ async function check(shop: GameShop, objectId: string): Promise<Status> {
   if (hasTrackedGamesRunning()) return status("paused");
   const preferences = await db.get<string, UserPreferences | null>(levelKeys.userPreferences,{valueEncoding:"json"}).catch(() => null);
   const files = await collectGameAchievementFiles(game, {
+    includeLegacySharedSources: true,
     includeSteamCache: preferences?.enableSteamAchievements ?? false,
     awaitGameDirectoryLocations: true,
   });
