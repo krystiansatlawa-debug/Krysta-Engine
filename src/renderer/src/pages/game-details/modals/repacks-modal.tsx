@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
 import {
@@ -72,6 +72,11 @@ export function RepacksModal({
 }: Readonly<RepacksModalProps>) {
   const [filteredRepacks, setFilteredRepacks] = useState<GameRepack[]>([]);
   const [repack, setRepack] = useState<GameRepack | null>(null);
+  const [filePreviews, setFilePreviews] = useState<Record<string, { fileCount: number; archiveCount: number; candidateCount: number }>>({});
+  const previewKey = (option: GameRepack) => JSON.stringify([option.id, option.title, option.downloadSourceName]);
+  const rememberFilePreview = useCallback((option: GameRepack, summary: { fileCount: number; archiveCount: number; candidateCount: number }) => {
+    setFilePreviews(previous => ({ ...previous, [JSON.stringify([option.id, option.title, option.downloadSourceName])]: summary }));
+  }, []);
   const [showSelectFolderModal, setShowSelectFolderModal] = useState(false);
   const [downloadSources, setDownloadSources] = useState<DownloadSource[]>([]);
   const [selectedFingerprints, setSelectedFingerprints] = useState<string[]>(
@@ -349,6 +354,7 @@ export function RepacksModal({
         onClose={() => setShowSelectFolderModal(false)}
         startDownload={startDownload}
         repack={repack}
+        onFilePreview={rememberFilePreview}
       />
       <EpicInstallModal
         game={activeEpicInstallGame}
@@ -526,6 +532,7 @@ export function RepacksModal({
             : filteredRepacks.map((repack) => {
                 const isLastDownloadedOption =
                   checkIfLastDownloadedOption(repack);
+                const preview = filePreviews[previewKey(repack)];
                 const hint = getRepackAchievementHint(repack);
                 const achievementLabel = hint === "likely"
                   ? (pl ? "Osiągnięcia: prawdopodobne (deklaracja źródła)" : "Achievements: likely (source declaration)")
@@ -571,6 +578,9 @@ export function RepacksModal({
                     <span className={`repacks-modal__achievement-status repacks-modal__achievement-status--${hint}`} title={pl ? "Ocena z dostępnych metadanych. Nie jest testem działania osiągnięć." : "Assessment from available metadata. Not a functional achievement test."}>
                       {achievementLabel}
                     </span>
+                    {preview && <span className="repacks-modal__achievement-status">
+                      {pl ? `Podgląd: ${preview.fileCount} plików. ${preview.candidateCount ? `Nazwy związane z osiągnięciami: ${preview.candidateCount}. ` : "Brak widocznych nazw związanych z osiągnięciami. "}${preview.archiveCount ? "Zawartość archiwów niezweryfikowana." : "Zawartość plików niezweryfikowana."}` : `Preview: ${preview.fileCount} files, ${preview.candidateCount} achievement-related filename candidates. Contents unverified.`}
+                    </span>}
                   </Button>
                 );
               })}
