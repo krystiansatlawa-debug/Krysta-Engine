@@ -24,15 +24,15 @@ const locationsCache = createThrottledCache<GameDirectoryLocations>(
 
 export const findGameDirectoryAchievementFiles = (
   executablePath?: string | null,
-  { awaitLocations = false, allowedObjectIds }: { awaitLocations?: boolean; allowedObjectIds?: readonly string[] } = {}
+  { awaitLocations = false, allowedObjectIds, includeAdditionalLocalSources = false }: { awaitLocations?: boolean; allowedObjectIds?: readonly string[]; includeAdditionalLocalSources?: boolean } = {}
 ): Promise<AchievementFile[]> => {
   if (!executablePath) return Promise.resolve([]);
 
   if (!awaitLocations) {
-    return findAchievementFilesInLocations(locationsCache.get(executablePath), allowedObjectIds);
+    return findAchievementFilesInLocations(locationsCache.get(executablePath), allowedObjectIds, includeAdditionalLocalSources);
   }
 
   return locationsCache
     .resolve(executablePath)
-    .then((locations) => findAchievementFilesInLocations(locations, allowedObjectIds));
+    .then((locations) => findAchievementFilesInLocations(locations, allowedObjectIds, includeAdditionalLocalSources));
 };
