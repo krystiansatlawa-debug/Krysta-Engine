@@ -868,6 +868,8 @@ export interface UpdatedUnlockedAchievements {
 export interface AchievementFile {
   type: Cracker;
   filePath: string;
+  /** Shared legacy source: accept only exact current-game catalogue IDs. */
+  sharedCatalogueOnly?: boolean;
 }
 
 export type GameAchievementFiles = {
