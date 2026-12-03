@@ -16,6 +16,7 @@ import {
 
 interface CollectGameAchievementFilesOptions {
   includeSteamCache?: boolean;
+  includeLegacySharedSources?: boolean;
   staticFilesByObjectId?: Map<string, AchievementFile[]>;
   nestedFilesByObjectId?: NestedAchievementFiles;
   awaitGameDirectoryLocations?: boolean;
@@ -38,6 +39,7 @@ export const collectGameAchievementFiles = async (
   game: Game,
   {
     includeSteamCache = false,
+    includeLegacySharedSources = false,
     staticFilesByObjectId,
     nestedFilesByObjectId,
     awaitGameDirectoryLocations = false,
@@ -68,6 +70,25 @@ export const collectGameAchievementFiles = async (
 
   if (includeSteamCache) {
     achievementFiles.push(...await findAchievementFileInSteamPath(game));
+  }
+
+  // MW II moved out of the shared Call of Duty HQ app. Inspect legacy
+  // observations only when requested by a reader, never by file deletion/reset.
+  // The watcher must filter these against the standalone game's catalogue.
+  if (includeLegacySharedSources && game.objectId === "3595230" &&
+      !game.hasActiveSteamImport && !game.hasActiveEpicImport &&
+      game.source !== "steam" && game.source !== "epic") {
+    const legacyId = "1938090";
+    const legacyGame = { ...game, objectId: legacyId };
+    const legacyFiles = [
+      ...(staticFilesByObjectId ? staticFilesByObjectId.get(legacyId) ?? [] : findAchievementFiles(legacyGame)),
+      ...(nestedFiles.get(legacyId) ?? []),
+      ...findSmartSteamEmuAchievementFiles(legacyGame),
+    ];
+    const existing = new Set(achievementFiles.map(file => file.filePath));
+    for (const file of legacyFiles) {
+      if (!existing.has(file.filePath)) achievementFiles.push({ ...file, sharedCatalogueOnly: true });
+    }
   }
 
   return dedupeAchievementFiles(achievementFiles);
