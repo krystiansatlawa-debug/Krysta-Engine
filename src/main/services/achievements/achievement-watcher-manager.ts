@@ -132,6 +132,7 @@ const watchAchievementsWindows = async () => {
     if (isGameBoostBackgroundSyncPaused() && !isTrackedGameKeyRunning(levelKeys.game(game.shop, game.objectId))) continue;
     if (process.platform === "win32" && isAccountAchievementGame(game)) continue;
     const gameAchievementFiles = await collectGameAchievementFiles(game, {
+      includeLegacySharedSources: true,
       includeSteamCache,
       staticFilesByObjectId,
       nestedFilesByObjectId,
@@ -152,6 +153,7 @@ const watchAchievementsWithWine = async () => {
     if (isGameBoostBackgroundSyncPaused() && !isTrackedGameKeyRunning(levelKeys.game(game.shop, game.objectId))) continue;
     if (process.platform === "win32" && isAccountAchievementGame(game)) continue;
     const gameAchievementFiles = await collectGameAchievementFiles(game, {
+      includeLegacySharedSources: true,
       includeSteamCache,
     });
 
@@ -184,8 +186,8 @@ const hasAchievementFileChanged = (gameKey: string, file: AchievementFile) => {
 
   try {
     const currentStat = fs.statSync(file.filePath);
-    const previousStat = fileStats.get(file.filePath);
-    fileStats.set(file.filePath, currentStat.mtimeMs);
+    const previousStat = fileStats.get(JSON.stringify([gameKey, file.filePath]));
+    fileStats.set(JSON.stringify([gameKey, file.filePath]), currentStat.mtimeMs);
 
     if (previousStat === currentStat.mtimeMs) {
       return false;
@@ -207,14 +209,14 @@ const hasAchievementFileChanged = (gameKey: string, file: AchievementFile) => {
       file.filePath,
       err instanceof Error ? err.message : err
     );
-    fileStats.set(file.filePath, -1);
+    fileStats.set(JSON.stringify([gameKey, file.filePath]), -1);
     return false;
   }
 };
 
 const sseCatalogueRetryAt = new Map<string, number>();
 async function prepareSmartSteamCatalogue(game: Game, files: AchievementFile[]) {
-  if (!files.some(file => file.type === Cracker.smartSteamEmu || file.type === Cracker.rle || file.type === Cracker.localAchievementState || file.type === Cracker.cpy || file.type === Cracker.userstats)) return;
+  if (!files.some(file => file.sharedCatalogueOnly || file.type === Cracker.smartSteamEmu || file.type === Cracker.rle || file.type === Cracker.localAchievementState || file.type === Cracker.cpy || file.type === Cracker.userstats)) return;
   if (AchievementMemoryStore.get(game.shop, game.objectId)?.achievements.length) return;
   const key = levelKeys.game(game.shop, game.objectId);
   if ((sseCatalogueRetryAt.get(key) ?? 0) > Date.now()) return;
@@ -226,9 +228,17 @@ async function prepareSmartSteamCatalogue(game: Game, files: AchievementFile[]) 
   await getGameAchievementData(game.objectId, game.shop, false).catch(() => []);
 }
 
-const parseGameAchievementFile = (game: Game, file: AchievementFile) =>
-  parseAchievementFile(file.filePath, file.type,
-    AchievementMemoryStore.get(game.shop, game.objectId)?.achievements ?? []);
+const parseGameAchievementFile = (game: Game, file: AchievementFile) => {
+  const catalogue = AchievementMemoryStore.get(game.shop, game.objectId)?.achievements ?? [];
+  if (file.sharedCatalogueOnly && !catalogue.length) return [];
+  const rows = parseAchievementFile(file.filePath, file.type, catalogue);
+  if (!file.sharedCatalogueOnly) return rows;
+  const ids = new Map(catalogue.map(row => [row.name.toUpperCase(), row.name]));
+  return rows.flatMap(row => {
+    const name = ids.get(row.name.toUpperCase());
+    return name ? [{ ...row, name }] : [];
+  });
+};
 
 const processChangedAchievementFiles = async (
   game: Game,
@@ -274,7 +284,7 @@ const processChangedAchievementFiles = async (
     await recordScan(gameKey, "error", achievementFiles.length, 0);
     lastRecoveryScan.delete(gameKey);
     for (const file of achievementFiles) {
-      fileStats.delete(file.filePath);
+      fileStats.delete(JSON.stringify([gameKey, file.filePath]));
       fltFiles.delete(fltObservationKey(gameKey, file.filePath));
     }
     achievementsLogger.error("Achievement scan failed; will retry", gameKey, error);
@@ -345,7 +355,7 @@ export class AchievementWatcherManager {
     lastRecoveryScan.delete(gameKey);
 
     for (const filePath of filePaths) {
-      fileStats.delete(filePath);
+      fileStats.delete(JSON.stringify([gameKey, filePath]));
       fltFiles.delete(fltObservationKey(gameKey, filePath));
     }
   }
@@ -373,6 +383,7 @@ export class AchievementWatcherManager {
     const game = await gamesSublevel.get(gameKey).catch(() => null);
     if (!game || game.isDeleted || (process.platform === "win32" && isAccountAchievementGame(game))) return;
     const gameAchievementFiles = await collectGameAchievementFiles(game, {
+      includeLegacySharedSources: true,
       includeSteamCache: await getEnableSteamAchievements(),
       awaitGameDirectoryLocations: true,
     });
@@ -560,6 +571,7 @@ export class AchievementWatcherManager {
     game: Game,
     gameAchievementFiles: AchievementFile[]
   ) {
+    const gameKey = levelKeys.game(game.shop, game.objectId);
     await prepareSmartSteamCatalogue(game, gameAchievementFiles);
     const unlockedAchievements: UnlockedAchievement[] = [];
     for (const achievementFile of gameAchievementFiles) {
@@ -567,9 +579,9 @@ export class AchievementWatcherManager {
 
       try {
         const currentStat = fs.statSync(achievementFile.filePath);
-        fileStats.set(achievementFile.filePath, currentStat.mtimeMs);
+        fileStats.set(JSON.stringify([gameKey, achievementFile.filePath]), currentStat.mtimeMs);
       } catch {
-        fileStats.set(achievementFile.filePath, -1);
+        fileStats.set(JSON.stringify([gameKey, achievementFile.filePath]), -1);
       }
 
       if (parsedAchievements.length) {
@@ -664,6 +676,7 @@ export class AchievementWatcherManager {
       games.map(async (game) => ({
         game,
         achievementFiles: await collectGameAchievementFiles(game, {
+          includeLegacySharedSources: true,
           includeSteamCache,
           staticFilesByObjectId,
           nestedFilesByObjectId,
