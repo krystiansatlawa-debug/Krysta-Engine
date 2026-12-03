@@ -150,17 +150,57 @@ async function findExplicitLocalStateFiles(bases: string[]): Promise<Achievement
   return files;
 }
 
+// Bounded read-only discovery of explicit achievement state in game-local
+// save/profile/stat directories. Never inspect arbitrary archives or libraries.
+export async function findAdditionalLocalStateFiles(
+  bases: readonly string[], allowedObjectIds: readonly string[] = []
+): Promise<AchievementFile[]> {
+  const files: AchievementFile[] = [];
+  const visited = new Set<string>();
+  const allowedIds = new Set(allowedObjectIds);
+  const stateDirectory = /^(?:save|saves|savegames|savegame|saved|userdata|userstats|user_stats|stats|statistics|profile|profiles|progress|achievements)$/i;
+  const stateFile = /^(?:achievements?|achiev|achievement[_-]state|user_stats)\.(?:json|ini)$/i;
+  const queue = [...new Set(bases)].slice(0, 64).map(base => ({ dir: path.resolve(base), root: path.resolve(base), depth: 0 }));
+  let inspected = 0;
+  while (queue.length && inspected < 96 && files.length < 48) {
+    const {dir,root,depth} = queue.shift()!;
+    const actual = await realPathOrNull(dir);
+    if (!actual || !isWithin(root, actual) || path.resolve(actual) !== dir || visited.has(actual)) continue;
+    visited.add(actual);
+    inspected++;
+    const entries = await readDirectorySafe(dir);
+    for (const entry of (entries ?? []).slice(0, 2048)) {
+      if (entry.isSymbolicLink()) continue;
+      const child = path.join(dir, entry.name);
+      if (entry.isDirectory() && depth < 4 && queue.length < 96 &&
+          (stateDirectory.test(entry.name) || allowedIds.has(entry.name))) {
+        queue.push({dir:child, root, depth:depth+1});
+      } else if (entry.isFile() && stateFile.test(entry.name) && files.length < 48) {
+        const info = await fs.lstat(child).catch(()=>null);
+        const resolved = await realPathOrNull(child);
+        if (!info?.isFile() || info.isSymbolicLink() || info.size > 4*1024*1024 ||
+            !resolved || !isWithin(root,resolved) || path.resolve(resolved)!==child) continue;
+        files.push({type:Cracker.localAchievementState,filePath:child});
+      }
+    }
+  }
+  return files;
+}
+
 export const findAchievementFilesInLocations = async ({
   bases,
   steamSettingsDirectories,
-}: GameDirectoryLocations, allowedObjectIds?: readonly string[]): Promise<AchievementFile[]> => {
+}: GameDirectoryLocations, allowedObjectIds?: readonly string[], includeAdditionalLocalSources = false): Promise<AchievementFile[]> => {
   if (!bases.length && !steamSettingsDirectories.length) return [];
 
-  const [relativeFiles, steamSettingsFiles, localStateFiles] = await Promise.all([
+  const [relativeFiles, steamSettingsFiles, localStateFiles, additionalFiles] = await Promise.all([
     findRelativeFiles(bases),
     findSteamSettingsFiles(steamSettingsDirectories, allowedObjectIds),
     findExplicitLocalStateFiles(bases),
+    includeAdditionalLocalSources ? findAdditionalLocalStateFiles(bases, allowedObjectIds) : [],
   ]);
 
-  return [...relativeFiles, ...steamSettingsFiles, ...localStateFiles];
+  const known = [...relativeFiles, ...steamSettingsFiles, ...localStateFiles];
+  const paths = new Set(known.map(file => file.filePath));
+  return [...known, ...additionalFiles.filter(file => !paths.has(file.filePath))];
 };
