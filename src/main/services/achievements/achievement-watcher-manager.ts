@@ -54,6 +54,9 @@ const previouslyRunningGames = new Set<string>();
 const pendingExitRecovery = new Map<string, number>();
 const RECOVERY_INTERVAL_MS = 5 * 60_000;
 const ACTIVE_RECOVERY_INTERVAL_MS = 30_000;
+const shouldInspectAdditionalLocalSources = (gameKey: string) =>
+  isTrackedGameKeyRunning(gameKey) || previouslyRunningGames.has(gameKey) ||
+  (pendingExitRecovery.has(gameKey) && Date.now() <= pendingExitRecovery.get(gameKey)! + 30_000);
 
 type ScanHistoryEntry = { at: number; kind: "recovery" | "changed" | "exit" | "error"; files: number; added: number };
 const scanHistory = db.sublevel<string, ScanHistoryEntry[]>("achievement-scan-history", { valueEncoding: "json" });
@@ -133,7 +136,7 @@ const watchAchievementsWindows = async () => {
     if (process.platform === "win32" && isAccountAchievementGame(game)) continue;
     const gameAchievementFiles = await collectGameAchievementFiles(game, {
       includeLegacySharedSources: true,
-      includeAdditionalLocalSources: isTrackedGameKeyRunning(levelKeys.game(game.shop, game.objectId)),
+      includeAdditionalLocalSources: shouldInspectAdditionalLocalSources(levelKeys.game(game.shop, game.objectId)),
       includeSteamCache,
       staticFilesByObjectId,
       nestedFilesByObjectId,
@@ -155,7 +158,7 @@ const watchAchievementsWithWine = async () => {
     if (process.platform === "win32" && isAccountAchievementGame(game)) continue;
     const gameAchievementFiles = await collectGameAchievementFiles(game, {
       includeLegacySharedSources: true,
-      includeAdditionalLocalSources: isTrackedGameKeyRunning(levelKeys.game(game.shop, game.objectId)),
+      includeAdditionalLocalSources: shouldInspectAdditionalLocalSources(levelKeys.game(game.shop, game.objectId)),
       includeSteamCache,
     });
 
