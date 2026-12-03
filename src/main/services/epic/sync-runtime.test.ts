@@ -282,6 +282,9 @@ function fixture() {
         modules[name] ?? assert.fail(`Unexpected dependency ${name}`),
       AbortController,
       AbortSignal,
+      // The runtime passes fetch explicitly to its achievement reader. This
+      // fixture must not make live network requests.
+      fetch: async () => { throw new Error("Unexpected live network request in Epic runtime test"); },
       Map,
       Set,
       Date,
