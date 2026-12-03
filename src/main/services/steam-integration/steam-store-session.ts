@@ -78,6 +78,7 @@ export const createSteamCommunityCookieFetch = (
   const client = axios.create({
     httpsAgent: communityHttpsAgent,
     maxRedirects: STEAM_STORE_MAX_REDIRECTS,
+    timeout: 20_000,
     responseType: "text",
     transitional: { clarifyTimeoutError: true },
     validateStatus: () => true,
@@ -398,9 +399,10 @@ export const readSteamCommunitySession = async (
 };
 
 const readSteamWebApiToken = (
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  page = STEAM_STORE_EXPLORE_URL
 ): Promise<SteamWebApiToken> =>
-  loadHiddenSteamPage(STEAM_STORE_EXPLORE_URL, signal, async (window) => {
+  loadHiddenSteamPage(page, signal, async (window) => {
     const currentUrl = window.webContents.getURL();
     const config = (await window.webContents.executeJavaScript(`
       (() => {
@@ -421,9 +423,15 @@ const readSteamWebApiToken = (
     });
   });
 
-export const getSteamWebApiToken = (signal?: AbortSignal): Promise<SteamWebApiToken> =>
-  recoverSteamSession(
-    () => readSteamWebApiToken(signal),
+export const getSteamWebApiToken = (signal?: AbortSignal): Promise<SteamWebApiToken> => {
+  // A single Store page can be temporarily broken even with a valid login.
+  // Read only from Steam's authenticated Store pages, never a third-party host.
+  let attempt = 0;
+  return recoverSteamSession(
+    () => readSteamWebApiToken(signal, attempt++ === 0
+      ? STEAM_STORE_EXPLORE_URL
+      : "https://store.steampowered.com/"),
     () => delay(1200, undefined, { signal }),
     signal
   );
+};
