@@ -78,6 +78,7 @@ export interface DownloadSettingsModalProps {
     signal?: AbortSignal
   ) => Promise<{ ok: boolean; error?: string }>;
   repack: GameRepack | null;
+  onFilePreview?: (option: GameRepack, summary: { fileCount: number; archiveCount: number; candidateCount: number }) => void;
 }
 
 type TorrentSortColumn = "name" | "size" | "downloading";
@@ -278,6 +279,7 @@ export function DownloadSettingsModal({
   onClose,
   startDownload,
   repack,
+  onFilePreview,
 }: Readonly<DownloadSettingsModalProps>) {
   const { t, i18n } = useTranslation("game_details");
   const previewPl = (i18n.resolvedLanguage ?? i18n.language ?? "").toLowerCase().startsWith("pl");
@@ -734,6 +736,10 @@ export function DownloadSettingsModal({
         : torrentFilesCache.current.get(cacheKey);
     const setAvailableFiles = (files: TorrentFile[]) => {
       setTorrentFiles(files);
+      if (repack && onFilePreview && files.length) {
+        const inspected = inspectAchievementFilePaths(files);
+        onFilePreview(repack, { fileCount: files.length, archiveCount: inspected.archiveCount, candidateCount: inspected.matches.size });
+      }
       setSelectedTorrentIndices(new Set(files.map((file) => file.index)));
       setExpandedFolderIds(new Set());
       setTorrentFilesError(null);
@@ -791,7 +797,7 @@ export function DownloadSettingsModal({
     );
     setAvailableFiles(response.data.files);
     return response.data;
-  }, [canOpenTorrentStep, selectedDownloader, selectedMagnetUri]);
+  }, [canOpenTorrentStep, selectedDownloader, selectedMagnetUri, repack, onFilePreview]);
 
   useEffect(() => {
     if (!shouldShowTorrentFiles) {
