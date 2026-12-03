@@ -1016,3 +1016,19 @@ test("a successful PUT clears failure state inherited by a newer snapshot", asyn
   await failRepeatedly(f, serverError, 1);
   assert.equal([...f.records.values()][0]!.terminal, false);
 });
+
+
+test("local achievement parser accepts case variants and preserves real unlock timestamps", async () => {
+  const { processDefault } = await import("./parse-achievement-formats");
+  const seconds = 1735689600;
+  assert.deepEqual(processDefault({
+    A: { achieved: "1", unlocktime: String(seconds) },
+    B: { ACHIEVED: "true", UNLOCKTIME: seconds * 1000 },
+    C: { Achieved: "0", UnlockTime: seconds },
+    D: { Achieved: "1", achieved: "0", UnlockTime: seconds },
+    E: { UnlockTime: seconds },
+  }), [
+    { name: "A", unlockTime: seconds * 1000 },
+    { name: "B", unlockTime: seconds * 1000 },
+  ]);
+});
