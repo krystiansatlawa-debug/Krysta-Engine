@@ -196,20 +196,19 @@ export const processDefault = (
   achievedKey = "Achieved",
   unlockTimeKey = "UnlockTime"
 ): UnlockedAchievement[] => {
-  const newUnlockedAchievements: UnlockedAchievement[] = [];
-
-  for (const achievement of Object.keys(unlockedAchievements)) {
-    const unlockedAchievement = unlockedAchievements[achievement];
-
-    if (isExplicitAchievementUnlock(unlockedAchievement?.[achievedKey])) {
-      newUnlockedAchievements.push({
-        name: achievement,
-        unlockTime: unlockedAchievement[unlockTimeKey] * 1000,
-      });
-    }
+  if (!unlockedAchievements || typeof unlockedAchievements !== "object") return [];
+  const result: UnlockedAchievement[] = [];
+  for (const [name, value] of Object.entries(unlockedAchievements)) {
+    if (!name.trim() || !value || typeof value !== "object" || Array.isArray(value)) continue;
+    const entries = Object.entries(value);
+    const flags = entries.filter(([key]) => key.toLowerCase() === achievedKey.toLowerCase());
+    if (!flags.length || !flags.every(([, flag]) => isExplicitAchievementUnlock(flag))) continue;
+    const raw = entries.find(([key]) => key.toLowerCase() === unlockTimeKey.toLowerCase())?.[1];
+    const numeric = typeof raw === "number" || (typeof raw === "string" && /^\d+$/.test(raw.trim())) ? Number(raw) : 0;
+    const time = numeric >= 1e12 ? numeric : numeric * 1000;
+    result.push({ name, unlockTime: Number.isFinite(time) && time > 0 && time <= Date.now() + 5000 ? time : 0 });
   }
-
-  return newUnlockedAchievements;
+  return result;
 };
 
 export const processRld = (
