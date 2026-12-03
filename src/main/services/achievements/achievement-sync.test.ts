@@ -1032,3 +1032,26 @@ test("local achievement parser accepts case variants and preserves real unlock t
     { name: "B", unlockTime: seconds * 1000 },
   ]);
 });
+
+
+test("extended local discovery finds newly created progress files without scanning other app IDs", async (t) => {
+  const { tmpdir } = await import("node:os");
+  const { findAdditionalLocalStateFiles, findAchievementFilesInLocations } =
+    await import("./scan-game-directory-achievement-files");
+  const folder = await fs.mkdtemp(path.join(await fs.realpath(tmpdir()), "krysta-progress-"));
+  t.after(() => fs.rm(folder, { recursive: true, force: true }));
+  const game = await fs.realpath(folder);
+  const own = path.join(game, "Saved", "Profiles", "3595230", "Stats");
+  const other = path.join(game, "Saved", "Profiles", "999", "Stats");
+  await fs.mkdir(own, { recursive: true });
+  await fs.mkdir(other, { recursive: true });
+  assert.deepEqual(await findAdditionalLocalStateFiles([game], ["3595230"]), []);
+  const expected = path.join(own, "Achievements.INI");
+  await fs.writeFile(expected, "[A]\\nAchieved=1\\n");
+  await fs.writeFile(path.join(other, "Achievements.INI"), "[B]\\nAchieved=1\\n");
+  await fs.writeFile(path.join(own, "definitions.json"), "{}");
+  assert.deepEqual((await findAdditionalLocalStateFiles([game], ["3595230"])).map(file => file.filePath), [expected]);
+  const locations = { bases: [game], steamSettingsDirectories: [] };
+  assert.deepEqual(await findAchievementFilesInLocations(locations, ["3595230"]), []);
+  assert.deepEqual((await findAchievementFilesInLocations(locations, ["3595230"], true)).map(file => file.filePath), [expected]);
+});
