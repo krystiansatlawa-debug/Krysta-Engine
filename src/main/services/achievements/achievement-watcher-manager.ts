@@ -133,6 +133,7 @@ const watchAchievementsWindows = async () => {
     if (process.platform === "win32" && isAccountAchievementGame(game)) continue;
     const gameAchievementFiles = await collectGameAchievementFiles(game, {
       includeLegacySharedSources: true,
+      includeAdditionalLocalSources: isTrackedGameKeyRunning(levelKeys.game(game.shop, game.objectId)),
       includeSteamCache,
       staticFilesByObjectId,
       nestedFilesByObjectId,
@@ -154,6 +155,7 @@ const watchAchievementsWithWine = async () => {
     if (process.platform === "win32" && isAccountAchievementGame(game)) continue;
     const gameAchievementFiles = await collectGameAchievementFiles(game, {
       includeLegacySharedSources: true,
+      includeAdditionalLocalSources: isTrackedGameKeyRunning(levelKeys.game(game.shop, game.objectId)),
       includeSteamCache,
     });
 
@@ -384,6 +386,7 @@ export class AchievementWatcherManager {
     if (!game || game.isDeleted || (process.platform === "win32" && isAccountAchievementGame(game))) return;
     const gameAchievementFiles = await collectGameAchievementFiles(game, {
       includeLegacySharedSources: true,
+      includeAdditionalLocalSources: true,
       includeSteamCache: await getEnableSteamAchievements(),
       awaitGameDirectoryLocations: true,
     });
@@ -677,6 +680,7 @@ export class AchievementWatcherManager {
         game,
         achievementFiles: await collectGameAchievementFiles(game, {
           includeLegacySharedSources: true,
+          includeAdditionalLocalSources: true,
           includeSteamCache,
           staticFilesByObjectId,
           nestedFilesByObjectId,
