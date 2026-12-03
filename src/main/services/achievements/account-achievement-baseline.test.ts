@@ -15,10 +15,12 @@ test("silent initial read, exactly one live unlock and no historical duplicates"
   const third = advanceAccountBaseline(second.baseline, "a", [row("new", now + 5000)], now + 30000);
   assert.deepEqual(third.fresh, []);
 });
-test("account change and long observation gap create a new silent baseline", () => {
+test("account changes reset the baseline but slow reads preserve recent session unlocks", () => {
   const initial = advanceAccountBaseline(undefined, "a", [], now);
   assert.deepEqual(advanceAccountBaseline(initial.baseline, "b", [row("new", now + 1000)], now + 2000).fresh, []);
-  assert.deepEqual(advanceAccountBaseline(initial.baseline, "a", [row("new", now + 65000)], now + 70000).fresh, []);
+  const slow = advanceAccountBaseline(initial.baseline, "a", [row("new", now + 65000), row("stale", now + 1000)], now + 130000);
+  assert.deepEqual(slow.fresh.map(x => x.name), ["new"]);
+  assert.deepEqual(advanceAccountBaseline(slow.baseline, "a", [row("new", now + 65000)], now + 145000).fresh, []);
 });
 test("Epic same-name achievements in different sets are distinct", () => {
   const a = { ...row("same", now), externalSetId: "A", externalId: "same" };
