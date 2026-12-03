@@ -17,7 +17,9 @@ const identity = (row: UserAchievement) => row.externalSetId && row.externalId
 export function advanceAccountBaseline(
   previous: AccountBaseline | undefined, scope: string, rows: readonly UserAchievement[], now: number
 ) {
-  const continuous = previous?.scope === scope && now >= previous.observedAt && now - previous.observedAt <= 60_000;
+  // Scope includes the verified account and current game session. A slow
+  // provider or brief loss of focus must not discard the known unlocks.
+  const continuous = previous?.scope === scope && now >= previous.observedAt;
   const startedAt = continuous ? previous.startedAt : now;
   const seen = new Set(continuous ? previous.seen : []);
   const fresh: UserAchievement[] = [];
