@@ -48,6 +48,28 @@ export const getGameAchievementData = async (
     return cachedAchievements.achievements;
   }
 
+  // Catalogue definitions are public metadata, separate from unlock state.
+  // Cache only the exact game and language in Krysta's own database.
+  type DefinitionBackup = { savedAt: number; achievements: SteamAchievement[] };
+  const definitionKey = shop === "steam" && /^\d+$/.test(objectId)
+    ? "krysta:achievement-definitions-v1:" + JSON.stringify([context?.environment ?? null, shop, objectId, language])
+    : null;
+  const disk = definitionKey
+    ? await db.get<string, DefinitionBackup>(definitionKey, { valueEncoding: "json" }).catch(() => undefined)
+    : undefined;
+  const diskDefinitions = Array.isArray(disk?.achievements) ? disk.achievements : [];
+  if (!valid()) return [];
+  const fallbackDefinitions = cachedAchievements?.language === language && cachedAchievements.achievements.length
+    ? cachedAchievements.achievements : diskDefinitions;
+  if (useCachedData && diskDefinitions.length && (disk?.savedAt ?? 0) + 24 * 60 * 60_000 > Date.now()) {
+    AchievementMemoryStore.set(shop, objectId, {
+      achievements: diskDefinitions,
+      unlockedAchievements: AchievementMemoryStore.get(shop, objectId)?.unlockedAchievements ?? [],
+      language,
+    });
+    return diskDefinitions;
+  }
+
   return HydraApi.getResponse<SteamAchievement[]>(
     `/games/${shop}/${objectId}/achievements`,
     { language },
@@ -64,13 +86,13 @@ export const getGameAchievementData = async (
     .then(async (response) => {
       if (!valid()) return [];
       if (response.status === 304) {
-        return cachedAchievements?.achievements ?? [];
+        return fallbackDefinitions;
       }
 
       const achievements =
         response.data.length > 0 || shop === "epic"
           ? response.data
-          : (cachedAchievements?.language === language ? cachedAchievements.achievements ?? [] : []);
+          : fallbackDefinitions;
 
       AchievementMemoryStore.set(shop, objectId, {
         unlockedAchievements:
@@ -84,7 +106,11 @@ export const getGameAchievementData = async (
             : undefined,
       });
 
-      return achievements;
+      if (definitionKey && response.data.length > 0 && valid()) {
+        await db.put(definitionKey, { savedAt: Date.now(), achievements: response.data }, { valueEncoding: "json" })
+          .catch(() => undefined);
+      }
+      return valid() ? achievements : [];
     })
     .catch((err) => {
       if (err instanceof UserNotLoggedInError) {
@@ -93,6 +119,6 @@ export const getGameAchievementData = async (
 
       logger.error("Failed to get game achievements for", objectId, err);
 
-      return cachedAchievements?.language === language ? cachedAchievements.achievements ?? [] : [];
+      return valid() ? fallbackDefinitions : [];
     });
 };
