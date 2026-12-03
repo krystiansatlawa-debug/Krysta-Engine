@@ -17,6 +17,7 @@ import {
 interface CollectGameAchievementFilesOptions {
   includeSteamCache?: boolean;
   includeLegacySharedSources?: boolean;
+  includeAdditionalLocalSources?: boolean;
   staticFilesByObjectId?: Map<string, AchievementFile[]>;
   nestedFilesByObjectId?: NestedAchievementFiles;
   awaitGameDirectoryLocations?: boolean;
@@ -40,6 +41,7 @@ export const collectGameAchievementFiles = async (
   {
     includeSteamCache = false,
     includeLegacySharedSources = false,
+    includeAdditionalLocalSources = false,
     staticFilesByObjectId,
     nestedFilesByObjectId,
     awaitGameDirectoryLocations = false,
@@ -58,6 +60,7 @@ export const collectGameAchievementFiles = async (
       findNestedAchievementFiles(getEffectiveWinePrefixPath(game)),
     findGameDirectoryAchievementFiles(resolveGameExecutablePath(game), {
       awaitLocations: awaitGameDirectoryLocations,
+      includeAdditionalLocalSources,
       allowedObjectIds: getAlternativeObjectIds(game.objectId),
     }),
   ]);
