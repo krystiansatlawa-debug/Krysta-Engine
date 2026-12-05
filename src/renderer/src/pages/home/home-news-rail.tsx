@@ -10,7 +10,7 @@ type Badge = Awaited<ReturnType<typeof window.electron.krystaGameWatchBadges>>[n
 type Entry = { key: string; gameId: string; title: string; date: number; image?: string; newsId?: string };
 type Target = { gameId: string; shop: string; id: string; appId: string; title: string };
 const ttl = 5 * 60_000;
-const maxFetch = 16;
+const maxFetch = 8;
 let cache: { key: string; expires: number; entries: Entry[] } | undefined;
 const dateValue = (value: string | number | undefined) => {
   const ms = typeof value === "number" ? value * 1000 : Date.parse(value ?? "");
@@ -51,7 +51,7 @@ export function HomeNewsRail({ games, patches }: { games: LibraryGame[]; patches
     }
     return result;
   }, [games, patches]);
-  const key = JSON.stringify(targets.map(t => [t.gameId,t.shop,t.id,t.appId,t.title]));
+  const key = JSON.stringify([i18n.language, ...targets.map(t => [t.gameId,t.shop,t.id,t.appId,t.title])]);
   useEffect(() => {
     let active = true;
     if (!targets.length) { setEntries([]); setLoadedKey(key); return; }
@@ -67,18 +67,17 @@ export function HomeNewsRail({ games, patches }: { games: LibraryGame[]; patches
           else collected.push(row);
         }
       };
-      // Local saved announcements for the entire library; no extra game scans.
-      for (let offset=0; offset<targets.length && active; offset+=8) {
-        const batch = await Promise.all(targets.slice(offset,offset+8).map(async t => {
-          try {
-            const watch = await window.electron.krystaGameWatchGet(t.shop,t.id);
-            return (watch?.patchHistory ?? []).map(p => ({
-              key:t.gameId+":"+p.id,gameId:t.gameId,title:p.title,date:dateValue(p.publishedAt),newsId:p.id
-            }));
-          } catch { return []; }
+      // One bounded, read-only IPC request for all saved announcements.
+      try {
+        const history = await window.electron.krystaGameWatchNewsHistory();
+        if (!active) return;
+        const byIdentity = new Map(targets.map(t => [t.shop + ":" + t.id, t]));
+        merge(history.flatMap(p => {
+          const t = byIdentity.get(p.shop + ":" + p.id);
+          const date = dateValue(p.publishedAt);
+          return t && date ? [{key:t.gameId+":"+p.newsId,gameId:t.gameId,title:p.title,date,newsId:p.newsId}] : [];
         }));
-        merge(batch.flat().filter(p => p.date > 0));
-      }
+      } catch { /* Remote news and existing badges remain available. */ }
       if (!active) return;
       const publish = () => {
         const rows = [...collected].sort((a,b) => b.date-a.date || a.key.localeCompare(b.key)).slice(0,36);
