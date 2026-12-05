@@ -1,4 +1,4 @@
-# Retry Krysta 1.0.72 after updater readiness race fix and regression coverage.
+# Release Krysta 1.0.73: news modal, Steam session recovery and Game Boost refinements.
 name: Krysta Release
 # Retry 1.0.71 with isolated Epic runtime fetch fixture; retain all tests and startup validation.
 # Retry 1.0.71 with Epic startup queue regression fixture aligned; retain all release checks.
@@ -42,7 +42,7 @@ jobs:
       - name: Install dependencies
         run: yarn --frozen-lockfile
       # Validate the game-details effect cleanup fix before packaging.
-      - name: Type-check Krysta 1.0.72 Windows release
+      - name: Type-check Krysta 1.0.73 Windows release
         run: yarn typecheck
       - name: Run Windows release regressions
         run: >
@@ -146,8 +146,8 @@ jobs:
           $base = (Get-Content package.json -Raw | ConvertFrom-Json).version
           if ($base -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid Hydra base package version' }
           "MAIN_VITE_KRYSTA_HYDRA_BASE=$base" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      - name: Set Krysta 1.0.72 version
-        run: npm version 1.0.72 --no-git-tag-version --ignore-scripts
+      - name: Set Krysta 1.0.73 version
+        run: npm version 1.0.73 --no-git-tag-version --ignore-scripts
       - name: Check optional desktop Google OAuth configuration
         shell: pwsh
         env:
@@ -195,25 +195,25 @@ jobs:
       - name: Upload test installers
         uses: actions/upload-artifact@v4
         with:
-          name: Krysta-1.0.72-windows
+          name: Krysta-1.0.73-windows
           path: dist/*.exe
           if-no-files-found: error
           retention-days: 7
 
-      - name: Publish Krysta 1.0.72 stable release
+      - name: Publish Krysta 1.0.73 stable release
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.KRYSTA_RELEASE_TOKEN || github.token }}
         run: |
-          $tag = 'v1.0.72'
-          $files = @('dist/krysta-launcher-1.0.72-setup.exe', 'dist/krysta-launcher-1.0.72-portable.exe')
+          $tag = 'v1.0.73'
+          $files = @('dist/krysta-launcher-1.0.73-setup.exe', 'dist/krysta-launcher-1.0.73-portable.exe')
           foreach ($file in $files) { if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing release installer: $file" } }
           gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null
           if ($LASTEXITCODE -eq 0) { throw 'Release already exists; refusing to overwrite' }
           $hashes = $files | ForEach-Object { $h = Get-FileHash -LiteralPath $_ -Algorithm SHA256; "$($h.Hash.ToLowerInvariant())  $(Split-Path $_ -Leaf)" }
-          $hashes | Set-Content -LiteralPath 'dist/krysta-launcher-1.0.72-sha256.txt' -Encoding ascii
-          $files += 'dist/krysta-launcher-1.0.72-sha256.txt'
+          $hashes | Set-Content -LiteralPath 'dist/krysta-launcher-1.0.73-sha256.txt' -Encoding ascii
+          $files += 'dist/krysta-launcher-1.0.73-sha256.txt'
           if (Test-Path -LiteralPath 'dist/latest.yml') { $files += 'dist/latest.yml' }
           $files += @(Get-ChildItem -Path 'dist/*.blockmap' -File | ForEach-Object { $_.FullName })
-          gh release create $tag @files --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'Krysta Launcher 1.0.72 - Hydra 4.4.3, osiagniecia i aktualnosci' --latest --notes 'Hydra 4.4.3, oryginalna synchronizacja Steam, poprawki Ubisoft i Rockstar, lokalizacja osiagniec oraz poziome karuzele aktualnosci na stronie glownej i kartach gier. Game Boost zwalnia nieaktywny interfejs i wylacza ciagle buforowanie powtorek podczas gry. Instalator i portable Windows x64.'
+          gh release create $tag @files --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'Krysta Launcher 1.0.73 - Aktualnosci, Steam i Game Boost' --latest --notes 'Aktualnosci w zakladce Opis pod zdjeciami i nagraniami; osobne przewijane okno ogloszen z grafikami i kolejnymi patchami. Ponawianie odczytu sesji Steam i ochrona przed zbyt czestym importem. Ograniczenie pracy w tle i zapisow czasu gry w Game Boost, bez dodatkowego opozniania wykrywania osiagniec. Czytelny status odmowy dostepu Rockstar. Instalator i portable Windows x64.'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
