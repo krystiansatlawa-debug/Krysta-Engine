@@ -78,6 +78,7 @@ export function parseContent(contents: string) {
       "\n"
     )
     .replace(/\[\*\]/g, "\n• ")
+    .replace(/\[\/\*\]/g, "")
     .replace(
       /\[\/?(?:img|b|i|u|s|strike|spoiler|noparse|code|url|td|th|previewyoutube|youtube|video)(?:[=\s][^\]]*)?\]/gi,
       ""
@@ -88,3 +89,50 @@ export function parseContent(contents: string) {
   return { image, content };
 }
 
+
+export type NewsBlock = { type: "text" | "heading"; text: string } | { type: "image"; src: string };
+
+// Keep article artwork in its original position, without injecting remote HTML.
+export function parseNewsBlocks(contents: string): NewsBlock[] {
+  const blocks: NewsBlock[] = [];
+  const normalized = contents
+    .replace(/\[img(?:\s+src\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\]\s]+))|=([^\]]+))?\]([\s\S]*?)\[\/img\]/gi,
+      (_match, a, b, c, d, body) => {
+        const src = safeImage(a || b || c || d || body || "");
+        return src ? '<img src="' + src.replace(/&/g, "&amp;").replace(/"/g, "&quot;") + '">' : "";
+      })
+    .replace(/\[h[1-6]\]/gi, "<h2>").replace(/\[\/h[1-6]\]/gi, "</h2>")
+    .replace(/\[(?:\/?p|br|hr|\/?list|\/?olist)\]/gi, "\n")
+    .replace(/\[\*\]/g, "\n• ").replace(/\[\/\*\]/g, "")
+    .replace(/\[\/?(?:b|i|u|s|strike|spoiler|noparse|code|url|quote|table|tr|td|th|previewyoutube|youtube|video)(?:[=\s][^\]]*)?\]/gi, "");
+  const doc = new DOMParser().parseFromString(normalized, "text/html");
+  doc.querySelectorAll("script,style,iframe,object,embed,template,video,audio,svg").forEach(n => n.remove());
+  let pending = "";
+  const flush = () => {
+    const value = pending.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+    if (value) blocks.push({type:"text", text:value});
+    pending = "";
+  };
+  const walk = (node: Node) => {
+    if (node.nodeType === Node.TEXT_NODE) { pending += node.textContent ?? ""; return; }
+    if (!(node instanceof Element)) return;
+    const tag = node.tagName.toLowerCase();
+    if (tag === "img") {
+      const src = safeImage(node.getAttribute("src") || node.getAttribute("data-src") || "");
+      if (src) { flush(); blocks.push({type:"image",src}); }
+      return;
+    }
+    if (/^h[1-6]$/.test(tag)) {
+      flush(); const value = node.textContent?.trim();
+      if (value) blocks.push({type:"heading",text:value});
+      return;
+    }
+    if (tag === "br" || tag === "hr") { pending += "\n"; return; }
+    if (tag === "li") pending += "\n• ";
+    for (const child of node.childNodes) walk(child);
+    if (/^(p|div|li|ul|ol|blockquote|section|tr)$/.test(tag)) pending += "\n\n";
+  };
+  for (const child of doc.body.childNodes) walk(child);
+  flush();
+  return blocks;
+}
