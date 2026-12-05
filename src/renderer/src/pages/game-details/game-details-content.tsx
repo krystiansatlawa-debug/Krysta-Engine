@@ -27,6 +27,7 @@ import { useUserReviewStatus } from "./use-user-review-status";
 import { GameLogo } from "./game-logo";
 import { CloudSaveWidget } from "./cloud-save-v2";
 import { KrystaCloudIndicator } from "./krysta-cloud-indicator";
+import { KrystaInstalledVersion } from "./krysta-installed-version";
 import { getCloudSaveVisibility } from "./cloud-save-visibility";
 
 
@@ -547,6 +548,7 @@ export function GameDetailsContent() {
                     <span>{t("settings_category_downloads")}</span>
                   </button>
                 )}
+                {game && !game.isDeleted && <KrystaInstalledVersion key={`${game.shop}:${game.objectId}`} shop={game.shop} objectId={game.objectId} executablePath={game.executablePath} />}
                 {game && <KrystaCloudIndicator shop={game.shop} objectId={game.objectId} native={<> 
                 {cloudSaveVisibility?.hero === "legacy" && (
                   <button
