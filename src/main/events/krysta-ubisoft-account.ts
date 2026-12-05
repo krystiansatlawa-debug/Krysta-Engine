@@ -8,6 +8,7 @@ import {
 } from "electron";
 import { db, gamesSublevel, gamesShopAssetsSublevel, levelKeys } from "@main/level";
 import { readFileSync, writeFileSync, rmSync, renameSync } from "node:fs";
+import { logger } from "@main/services/logger";
 import { join, win32 } from "node:path";
 import { getGameAssets } from "./catalogue/get-game-assets";
 import { updateGameRecord } from "@main/services/game-record-updater";
@@ -61,25 +62,34 @@ const cleanTitle = normalizeUbisoftTitle;
 const sessionPath = () => join(app.getPath("userData"), "ubisoft-session.enc");
 let restored = false;
 function restore() {
-  if (restored) return;
-  restored = true;
-  try {
-    if (safeStorage.isEncryptionAvailable()) {
-      const saved = JSON.parse(
-        safeStorage.decryptString(readFileSync(sessionPath()))
-      );
-      if (saved.account?.ticket && saved.account?.userId) {
-        account = saved.account;
-        lastSync = saved.lastSync ?? null;
-        if (Array.isArray(saved.games)) games = parseOwnedGames(saved.games.map((g: OwnedGame) => ({ id: g?.id, name: g?.title, spaceId: g?.spaceId })));
-      }
+  if (restored || account) return;
+  // safeStorage is not guaranteed to be available before Electron is ready.
+  // Never permanently cache a failed early restore as a disconnected account.
+  if (!app.isReady() || !safeStorage.isEncryptionAvailable()) return;
+  for (const file of [sessionPath(), sessionPath() + ".tmp"]) {
+    try {
+      const saved = JSON.parse(safeStorage.decryptString(readFileSync(file)));
+      const candidate = saved.account;
+      if (!candidate || !["ticket", "sessionId", "userId", "nameOnPlatform"].every(key =>
+        typeof candidate[key] === "string" && candidate[key].length > 0)) continue;
+      account = candidate;
+      lastSync = saved.lastSync ?? null;
+      if (Array.isArray(saved.games)) games = parseOwnedGames(saved.games.map((g: OwnedGame) => ({ id: g?.id, name: g?.title, spaceId: g?.spaceId })));
+      restored = true;
+      if (file !== sessionPath()) persist();
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== "ENOENT")
+        logger.warn("[Ubisoft] Encrypted session could not be restored; preserving saved data");
     }
-  } catch {
-    /* no saved session */
   }
+  // Missing/corrupt credentials can be restored on a later invocation.
 }
 function persist() {
-  if (!account || !safeStorage.isEncryptionAvailable()) return;
+  if (!account || !app.isReady() || !safeStorage.isEncryptionAvailable()) {
+    logger.warn("[Ubisoft] Secure session persistence unavailable");
+    return;
+  }
   try {
     const tmp = sessionPath() + ".tmp";
     writeFileSync(
@@ -88,8 +98,9 @@ function persist() {
       { mode: 0o600 }
     );
     renameSync(tmp, sessionPath());
+    restored = true;
   } catch {
-    /* session remains in memory */
+    logger.warn("[Ubisoft] Encrypted session write failed; retaining session in memory");
   }
 }
 const state = () => ({
@@ -147,6 +158,7 @@ async function graphRequest(operationName: string, query: string, locale = "en-U
         headers: {
           "Content-Type": "application/json",
           "Ubi-AppId": appId,
+          "Ubi-SessionId": current.sessionId,
           Authorization: current.rememberMeTicket
             ? "rm_v1 t=" + current.rememberMeTicket
             : "Ubi_v1 t=" + current.ticket,
@@ -586,6 +598,7 @@ ipcMain.handle("krysta:ubi-account-disconnect", () => {
   if (pending) throw new Error("Login in progress");
   restored = true;
   rmSync(sessionPath(), { force: true });
+  rmSync(sessionPath() + ".tmp", { force: true });
   accountGeneration++;
   account = null;
   requiresReconnect = false;
@@ -669,7 +682,9 @@ ipcMain.handle("krysta:ubi-account-connect", async () => {
       refreshRetryAfter = 0;
       achievementCache.clear();
       try {
-        return await syncInternal();
+        // Verify ownership using Ubisoft before committing the new identity.
+        await loadOwnedGames();
+        persist();
       } catch {
         account = previous.account;
         games = previous.games;
@@ -679,8 +694,14 @@ ipcMain.handle("krysta:ubi-account-connect", async () => {
         achievementCache.clear();
         for (const [key, value] of previous.achievements) achievementCache.set(key, value);
         if (account) persist();
-        else rmSync(sessionPath(), { force: true });
+        // A failed login must not erase a saved session that was not readable yet.
         throw new Error("Could not verify Ubisoft account");
+      }
+      // Library artwork, disk or import failure must not undo a verified login.
+      try { return await syncInternal(); }
+      catch {
+        logger.warn("[Ubisoft] Login verified; library import incomplete");
+        return state();
       }
     });
   } finally {
