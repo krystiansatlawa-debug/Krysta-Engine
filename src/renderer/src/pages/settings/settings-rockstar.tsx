@@ -17,7 +17,7 @@ function awardErrorReason(error: unknown, pl: boolean) {
   const message = error instanceof Error ? error.message : String(error);
   const status = /\bHTTP (\d{3})\b/.exec(message)?.[1];
   if (status === "401") return pl ? "sesja wygasła (401)" : "session expired (401)";
-  if (status === "403") return pl ? "Rockstar odmówił dostępu (403)" : "Rockstar denied access (403)";
+  if (status === "403") return pl ? "konto połączone, ale Rockstar odmawia odczytu osiągnięć (403). Sprawdź dostęp do osiągnięć na oficjalnej stronie Rockstar i w razie potrzeby połącz konto ponownie" : "account connected, but Rockstar denied achievement access (403). Check access on Rockstar’s official website and reconnect if necessary";
   if (status === "429") return pl ? "limit zapytań (429), spróbuj później" : "rate limited (429), try later";
   if (status) return `HTTP ${status}`;
   if (/account changed/i.test(message)) return pl ? "zmieniło się konto lub sesja" : "account or session changed";
@@ -131,8 +131,8 @@ export function SettingsRockstar() {
         });
       }
       setNotice(pl
-        ? `Gry wykryte: ${scan.games.length}. Odczyt osiągnięć: ${succeeded}/${titles.length} obsługiwanych gier, ${unlocks} odblokowań.${failures.length ? ` Niepełna synchronizacja. ${failures.join("; ")}. Poprzednie osiągnięcia nie są usuwane przy błędzie odczytu.` : ""}`
-        : `Games detected: ${scan.games.length}. Achievement reads: ${succeeded}/${titles.length} supported games, ${unlocks} unlocks.${failures.length ? ` Partial sync. ${failures.join("; ")}. Previous achievements are not removed on read failure.` : ""}`);
+        ? `Gry wykryte: ${scan.games.length}. Odczyt osiągnięć: ${succeeded}/${titles.length} obsługiwanych gier, ${succeeded ? `${unlocks} potwierdzonych odblokowań` : "stan odblokowań nieznany"}.${failures.length ? ` Niepełna synchronizacja. ${failures.join("; ")}. Poprzednie osiągnięcia nie są usuwane przy błędzie odczytu.` : ""}`
+        : `Games detected: ${scan.games.length}. Achievement reads: ${succeeded}/${titles.length} supported games, ${succeeded ? `${unlocks} verified unlocks` : "unlock status unknown"}.${failures.length ? ` Partial sync. ${failures.join("; ")}. Previous achievements are not removed on read failure.` : ""}`);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : String(error));
     } finally { setBusy(false); }
