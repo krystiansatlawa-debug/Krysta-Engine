@@ -4,7 +4,6 @@ import type { Game, UserAchievement, UserPreferences } from "@types";
 import { isAchievementSouvenirsEnabled } from "@shared";
 import { HydraApi } from "../hydra-api";
 import { gamesPlaytime, onTrackedGamesRunningChange } from "../game-running-state";
-import { isGameBoostBackgroundSyncPaused } from "../game-boost-background-sync";
 import { resolveForegroundGame } from "../screenshots/foreground-game";
 import { WindowManager } from "../window-manager";
 import { ScreenshotService } from "../screenshot";
@@ -33,7 +32,7 @@ onTrackedGamesRunningChange(() => {
   if (!sessions.size && timer) { clearTimeout(timer); timer = undefined; }
 });
 
-function schedule(delay = isGameBoostBackgroundSyncPaused() ? 30_000 : intervalMs) {
+function schedule(delay = intervalMs) {
   if (timer || !sessions.size) return;
   timer = setTimeout(() => { timer = undefined; void tick(); }, delay);
   timer.unref?.();
