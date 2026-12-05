@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { app } from "electron";
 import path from "node:path";
 import { gamesSublevel } from "@main/level";
 import type { UserPreferences } from "@types";
@@ -24,6 +25,22 @@ let gameWasRunning = false;
 let minimizeTimer: ReturnType<typeof setTimeout> | undefined;
 let shuttingDown = false;
 let sessionGeneration = 0;
+let metricsTimer: ReturnType<typeof setTimeout> | undefined;
+
+// One snapshot per transition, not continuous telemetry or disk polling.
+function logResourceSnapshot(stage: string) {
+  if (!app.isReady()) return;
+  try {
+    const processes = app.getAppMetrics().map(metric => ({
+      pid: metric.pid, type: metric.type,
+      workingSetMB: Math.round(metric.memory.workingSetSize / 1024),
+      cpu: Math.round(metric.cpu.percentCPUUsage * 10) / 10,
+    }));
+    logger.info("[Game Boost] Resource snapshot", { stage, processes });
+  } catch (error) {
+    logger.warn("[Game Boost] Resource snapshot unavailable", error);
+  }
+}
 
 const applications = new GameBoostApplications({
   list: async () => {
@@ -91,7 +108,17 @@ const syncApplications = () => {
   if (process.platform !== "win32" || shuttingDown) return;
   const running = hasTrackedGamesRunning();
   const ended = gameWasRunning && !running;
-  if (gameWasRunning !== running) sessionGeneration++;
+  if (gameWasRunning !== running) {
+    sessionGeneration++;
+    clearTimeout(metricsTimer);
+    if (preferences.enabled && running) {
+      logResourceSnapshot("game-start");
+      metricsTimer = setTimeout(() => {
+        if (hasTrackedGamesRunning() && preferences.enabled && !shuttingDown) logResourceSnapshot("game-boost-settled");
+      }, 15000);
+      metricsTimer.unref();
+    }
+  }
   const generation = sessionGeneration;
   gameWasRunning = running;
   applications.sync(preferences.enabled && running, preferences.closeApplications, preferences.restoreApplications);
@@ -147,6 +174,7 @@ export const syncGameBoostPreferences = (
 
 export const shutdownGameBoost = () => {
   shuttingDown = true;
+  clearTimeout(metricsTimer);
   if (minimizeTimer) clearTimeout(minimizeTimer);
   unsubscribe();
   return applications.shutdown();
