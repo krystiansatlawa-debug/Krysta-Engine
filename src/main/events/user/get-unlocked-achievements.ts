@@ -28,6 +28,15 @@ const nativeAccountRecord = async (shop: GameShop, objectId: string) => {
   const game = await gamesSublevel?.get(levelKeys.game(shop, objectId)).catch(() => undefined);
   if (!game || game.isDeleted || game.hasActiveSteamImport || game.hasActiveEpicImport ||
       game.epicInstallation || game.source === "steam" || game.source === "epic") return undefined;
+  if (!game.ubisoftAchievementObjectId && game.ubisoftLauncherId && game.ubisoftInstallPath) {
+    // An installed Ubisoft copy can retain a Steam catalogue key for artwork.
+    // Resolve only the unique owned Ubisoft record with the same launcher ID.
+    const matches = (await gamesSublevel.iterator().all()).filter(([, candidate]) =>
+      !candidate.isDeleted && candidate.shop === "custom" &&
+      /^ubi-owned-[a-f0-9]{32}$/.test(candidate.objectId) &&
+      candidate.ubisoftLauncherId === game.ubisoftLauncherId);
+    if (matches.length === 1) return { ...game, ubisoftAchievementObjectId: matches[0][1].objectId };
+  }
   return game;
 };
 
@@ -122,6 +131,9 @@ export const getUnlockedAchievements = async (
     assertCurrent();
     return presentUbisoftAchievements(snapshot.items);
   }
+  if (nativeGame?.ubisoftLauncherId && nativeGame.ubisoftInstallPath) {
+    throw Error("Synchronize the Ubisoft account library to identify this installation");
+  }
   if (nativeGame?.rockstarAchievementTitle && nativeGame.rockstarCatalogueId) {
     const [{ readRockstarAccountAwards }, { rockstarAchievementTitles }, { presentNativeRockstarAchievements }] = await Promise.all([
       import("@main/services/rockstar-account-achievements"),
@@ -155,6 +167,10 @@ export const getUnlockedAchievements = async (
     }
   );
 
+  const storedLanguage = await db.get<string, string>(levelKeys.language, { valueEncoding: "utf8" }).catch(() => undefined);
+  const preferredLanguage = storedLanguage || userPreferences?.language || "en";
+  const achievementLanguage = /^pl(?:[-_]|$)/i.test(preferredLanguage) ? "pl" : preferredLanguage;
+
   assertCurrent();
 
   const achievementsData = await getGameAchievementData(
@@ -171,7 +187,7 @@ export const getUnlockedAchievements = async (
   const remote = await fetchRemoteUserGameAchievements(
     objectId,
     shop,
-    userPreferences?.language ?? "en"
+    achievementLanguage
   ).catch(() => ({
     unavailable: true,
     souvenirs: new Map<string, string>(),
@@ -223,7 +239,7 @@ export const getUnlockedAchievements = async (
   // Preserve the selected copy's catalogue/cache refresh and sync side effects.
   // The union is a display projection and must never replace that source state.
   if (shop === "steam" || shop === "epic") {
-    const language = userPreferences?.language ?? "en";
+    const language = achievementLanguage;
     const combined = await CombinedAchievementsRequests.fetch(
       HydraApi.getAuthContext(),
       shop,
@@ -345,7 +361,7 @@ export const syncAndGetUnlockedAchievements = async (
   if (shop === "custom" && /^(?:ubi-owned-[a-f0-9]{32}|ubisoft-\d+)$/.test(objectId))
     return getUnlockedAchievements(objectId, shop, true);
   const native = await nativeAccountRecord(shop, objectId);
-  if (native?.ubisoftAchievementObjectId)
+  if (native?.ubisoftAchievementObjectId || (native?.ubisoftLauncherId && native.ubisoftInstallPath))
     return getUnlockedAchievements(objectId, shop, true);
   if (native?.rockstarAchievementTitle)
     return getUnlockedAchievements(objectId, shop, false);
@@ -372,7 +388,7 @@ const getUnlockedAchievementsEvent = async (
   }
   if (force === true && shop === "steam") {
     const native = await nativeAccountRecord(shop, objectId);
-    if (native?.ubisoftAchievementObjectId || native?.rockstarAchievementTitle)
+    if (native?.ubisoftAchievementObjectId || (native?.ubisoftLauncherId && native.ubisoftInstallPath) || native?.rockstarAchievementTitle)
       return getUnlockedAchievements(objectId, shop, false);
     UnlockedAchievementsCache.invalidate(shop, objectId);
     await AchievementWatcherManager.syncGameAchievementFiles(shop, objectId);
