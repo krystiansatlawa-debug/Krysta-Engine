@@ -64,7 +64,7 @@ export const startMainLoop = async () => {
   // Keep the lifecycle watcher responsive enough for exit/save sync, even
   // with Game Boost active. Removed obsolete story-progress polling.
   wrapInLoop(() => watchProcesses(),
-    () => isGameBoostBackgroundSyncPaused() ? 10_000 : INTERVALS.processWatcher);
+    () => isGameBoostBackgroundSyncPaused() ? 15_000 : INTERVALS.processWatcher);
   wrapInLoop(() => DownloadManager.watchDownloads(), INTERVALS.downloadWatcher, true);
   wrapInLoop(
     () => DownloadOrchestrator.pollAwaitingDebridDownloads(),
@@ -73,7 +73,7 @@ export const startMainLoop = async () => {
   );
   wrapInLoop(
     () => AchievementWatcherManager.watchAchievements(),
-    () => hasTrackedGamesRunning() ? INTERVALS.achievementWatcher : 10_000
+    () => isGameBoostBackgroundSyncPaused() ? 30_000 : hasTrackedGamesRunning() ? INTERVALS.achievementWatcher : 10_000
   );
   wrapInLoop(
     () => DownloadManager.getSeedStatus(),
@@ -95,5 +95,5 @@ export const startMainLoop = async () => {
           gamesPlaytime.keys()
         ),
     });
-  }, INTERVALS.powerSaveBlockerSync);
+  }, () => isGameBoostBackgroundSyncPaused() ? 30_000 : INTERVALS.powerSaveBlockerSync);
 };
