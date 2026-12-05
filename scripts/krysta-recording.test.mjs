@@ -353,6 +353,7 @@ async function serviceFixture(
   savedSettings,
   {
     shortcutAvailable = true,
+    gameBoost = false,
     displayPermission = "media",
     gpuDevices = [],
     recordingResult = {
@@ -479,6 +480,10 @@ async function serviceFixture(
       dispatchControllerShortcut: (_action, trigger) =>
         !capturingControllerShortcut && trigger(),
       setControllerShortcutBinding() {},
+    },
+    "./game-boost-background-sync": {
+      isGameBoostBackgroundSyncPaused: () => gameBoost,
+      onGameBoostBackgroundSyncChange: () => () => undefined,
     },
     "./game-running-state": {
       hasTrackedGamesRunning: () => true,
