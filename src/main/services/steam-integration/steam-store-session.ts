@@ -1,5 +1,7 @@
 import axios from "axios";
 import https from "node:https";
+import { setTimeout as delay } from "node:timers/promises";
+import { recoverSteamSession, SteamSessionUnavailableError } from "./steam-session-recovery";
 import { BrowserWindow, session } from "electron";
 
 import { steamSyncLogger } from "../logger";
@@ -253,7 +255,12 @@ export const openSteamOpenIdWindow = (
     }
   });
 
-  void window.loadURL(authorizationUrl);
+  void window.loadURL(authorizationUrl).catch((error: unknown) => {
+    if (finished || window.isDestroyed()) return;
+    if ((error as {code?: string})?.code === "ERR_ABORTED") return;
+    steamSyncLogger.error("Steam authorization page failed to load", error);
+    finishError("generic", "authorization-page-load-failed");
+  });
   window.once("ready-to-show", () => {
     if (!window.isDestroyed()) {
       window.show();
@@ -414,11 +421,28 @@ export const withSteamStoreSession = <T>(
   run: (session: SteamStoreSession) => Promise<T>
 ): Promise<T> =>
   loadHiddenSteamPage(STEAM_STORE_EXPLORE_URL, signal, async (window) => {
-    const userInfoRaw = (await window.webContents.executeJavaScript(
-      'document.getElementById("application_config")?.getAttribute("data-userinfo") ?? null'
-    )) as string | null;
-    const currentUrl = window.webContents.getURL();
-    const identity = parseSteamStoreSessionConfig({ userInfoRaw, currentUrl });
+    // Retry only acquisition of the authenticated Store identity, not library
+    // writes or the sync callback. Keep Hydra's cookie-based request protocol.
+    let attempt = 0;
+    const identity = await recoverSteamSession(async () => {
+      if (attempt++ > 0) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([
+            window.loadURL("https://store.steampowered.com/"),
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => reject(new SteamSessionUnavailableError()), 20_000);
+            }),
+          ]);
+        } finally { if (timer) clearTimeout(timer); }
+      }
+      signal.throwIfAborted();
+      const userInfoRaw = (await window.webContents.executeJavaScript(
+        'document.getElementById("application_config")?.getAttribute("data-userinfo") ?? null'
+      )) as string | null;
+      const currentUrl = window.webContents.getURL();
+      return parseSteamStoreSessionConfig({ userInfoRaw, currentUrl });
+    }, () => delay(1200, undefined, { signal }), signal);
 
     return run({
       ...identity,
