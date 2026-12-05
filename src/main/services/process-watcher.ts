@@ -677,7 +677,12 @@ function onTickGame(game: Game) {
     currentTick % TICKS_TO_UPDATE_API === 0 &&
     game.shop !== "custom" &&
     !isGameBoostBackgroundSyncPaused();
-  if (!syncDue && !isGamePlaytimeCheckpointDue(gamePlaytime, now)) return;
+  // During Game Boost, checkpoint once per minute instead of each watcher tick.
+  // Closing a game still persists the remaining elapsed time immediately.
+  const checkpointDue = isGameBoostBackgroundSyncPaused()
+    ? now - gamePlaytime.lastTick >= 60_000
+    : isGamePlaytimeCheckpointDue(gamePlaytime, now);
+  if (!syncDue && !checkpointDue) return;
 
   const { localDelta: delta, syncDelta: deltaToSync } = getGamePlaytimeDeltas(
     gamePlaytime,
