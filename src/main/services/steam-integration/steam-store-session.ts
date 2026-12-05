@@ -1,7 +1,5 @@
 import axios from "axios";
 import https from "node:https";
-import { setTimeout as delay } from "node:timers/promises";
-import { recoverSteamSession } from "./steam-session-recovery";
 import { BrowserWindow, session } from "electron";
 
 import { steamSyncLogger } from "../logger";
@@ -16,9 +14,7 @@ import {
   parseSteamCommunityPageSteamId,
   parseSteamStoreSessionConfig,
   resolveSteamCommunityLogin,
-  SteamSessionUnavailableError,
   type SteamCommunityLogin,
-  type SteamWebApiToken,
 } from "./steam-store-session-config";
 import { parseSteamTimezoneOffsetSeconds } from "./steam-community-achievements";
 import { isSteamSyncAbortError } from "./steam-sync-errors";
@@ -26,13 +22,14 @@ import { isSteamSyncAbortError } from "./steam-sync-errors";
 export { isSteamOpenIdSuccessUrl } from "./steam-openid-return";
 export { STEAM_CONNECTED_DEEP_LINK } from "./steam-openid-return";
 export { parseSteamStoreSessionConfig } from "./steam-store-session-config";
-export type { SteamWebApiToken } from "./steam-store-session-config";
+import type { SteamStoreSession } from "./steam-web-api";
 
 export const STEAM_SESSION_PARTITION = "persist:steam";
 export const STEAM_STORE_EXPLORE_URL =
   "https://store.steampowered.com/explore/";
 export const STEAM_COMMUNITY_REFRESH_URL = "https://steamcommunity.com/my/";
 export const STEAM_STORE_MAX_REDIRECTS = 5;
+const STEAM_STORE_REQUEST_TIMEOUT_MS = 60_000;
 
 const STEAM_CHROME_USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -78,7 +75,6 @@ export const createSteamCommunityCookieFetch = (
   const client = axios.create({
     httpsAgent: communityHttpsAgent,
     maxRedirects: STEAM_STORE_MAX_REDIRECTS,
-    timeout: 20_000,
     responseType: "text",
     transitional: { clarifyTimeoutError: true },
     validateStatus: () => true,
@@ -309,19 +305,8 @@ const loadHiddenSteamPage = async <T>(
       throw abortError();
     }
 
-    // Bound a stalled navigation. Do not retain hidden windows or interpret a
-    // timeout as a revoked account.
-    let timeout: ReturnType<typeof setTimeout> | undefined;
-    try {
-      return await Promise.race([
-        (async () => { await window.loadURL(url); return await read(window); })(),
-        new Promise<never>((_, reject) => {
-          timeout = setTimeout(() => reject(new SteamSessionUnavailableError()), 20_000);
-        }),
-      ]);
-    } finally {
-      if (timeout) clearTimeout(timeout);
-    }
+    await window.loadURL(url);
+    return await read(window);
   } catch (error) {
     // Destroying the window on abort rejects the load with ERR_ABORTED.
     if (signal?.aborted) {
@@ -398,40 +383,50 @@ export const readSteamCommunitySession = async (
   };
 };
 
-const readSteamWebApiToken = (
-  signal?: AbortSignal,
-  page = STEAM_STORE_EXPLORE_URL
-): Promise<SteamWebApiToken> =>
-  loadHiddenSteamPage(page, signal, async (window) => {
-    const currentUrl = window.webContents.getURL();
-    const config = (await window.webContents.executeJavaScript(`
-      (() => {
-        const el = document.getElementById("application_config");
-        if (!el) {
-          return { userInfoRaw: null, storeConfigRaw: null };
-        }
-        return {
-          userInfoRaw: el.getAttribute("data-userinfo"),
-          storeConfigRaw: el.getAttribute("data-store_user_config"),
-        };
-      })()
-    `)) as { userInfoRaw: string | null; storeConfigRaw: string | null };
-
-    return parseSteamStoreSessionConfig({
-      ...config,
-      currentUrl,
-    });
-  });
-
-export const getSteamWebApiToken = (signal?: AbortSignal): Promise<SteamWebApiToken> => {
-  // A single Store page can be temporarily broken even with a valid login.
-  // Read only from Steam's authenticated Store pages, never a third-party host.
-  let attempt = 0;
-  return recoverSteamSession(
-    () => readSteamWebApiToken(signal, attempt++ === 0
-      ? STEAM_STORE_EXPLORE_URL
-      : "https://store.steampowered.com/"),
-    () => delay(1200, undefined, { signal }),
-    signal
+const fetchSteamStoreInPage = async (window: BrowserWindow, url: URL) => {
+  const reply = (await window.webContents.executeJavaScript(`
+    (async () => {
+      const url = new URL(${JSON.stringify(url.href)});
+      if (location.origin !== url.origin) return { status: 401, headers: [], bytes: [] };
+      const response = await fetch(url, {
+        credentials: "same-origin",
+        redirect: "manual",
+        headers: { Accept: "application/octet-stream" },
+        signal: AbortSignal.timeout(${STEAM_STORE_REQUEST_TIMEOUT_MS}),
+      });
+      return {
+        status: response.status || 401,
+        headers: [...response.headers],
+        bytes: Array.from(new Uint8Array(await response.arrayBuffer())),
+      };
+    })()
+  `)) as { status: number; headers: [string, string][]; bytes: number[] };
+  return new Response(
+    [204, 205, 304].includes(reply.status)
+      ? null
+      : Uint8Array.from(reply.bytes),
+    reply
   );
 };
+
+export const withSteamStoreSession = <T>(
+  signal: AbortSignal,
+  run: (session: SteamStoreSession) => Promise<T>
+): Promise<T> =>
+  loadHiddenSteamPage(STEAM_STORE_EXPLORE_URL, signal, async (window) => {
+    const userInfoRaw = (await window.webContents.executeJavaScript(
+      'document.getElementById("application_config")?.getAttribute("data-userinfo") ?? null'
+    )) as string | null;
+    const currentUrl = window.webContents.getURL();
+    const identity = parseSteamStoreSessionConfig({ userInfoRaw, currentUrl });
+
+    return run({
+      ...identity,
+      request: (input) => {
+        if (input.origin !== "https://store.steampowered.com") {
+          throw new Error("Invalid Steam Store request");
+        }
+        return fetchSteamStoreInPage(window, input);
+      },
+    });
+  });
