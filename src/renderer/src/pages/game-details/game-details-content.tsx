@@ -620,6 +620,11 @@ export function GameDetailsContent() {
         <div className="game-details__description-container">
           <div className="game-details__description-content">
             <DescriptionHeader />
+            {game && !hasNSFWContentBlocked && (
+              <Suspense fallback={null}>
+                <KrystaGameMedia key={`${game.shop}:${game.objectId}`} game={game} catalogueGame={catalogueGame} />
+              </Suspense>
+            )}
             {!hasNSFWContentBlocked && (
               <Suspense fallback={null}>
                 <KrystaGameUpdates compact
@@ -635,11 +640,6 @@ export function GameDetailsContent() {
                   }
                   title={game?.title ?? shopDetails?.name ?? ""}
                 />
-              </Suspense>
-            )}
-            {game && !hasNSFWContentBlocked && (
-              <Suspense fallback={null}>
-                <KrystaGameMedia key={`${game.shop}:${game.objectId}`} game={game} catalogueGame={catalogueGame} />
               </Suspense>
             )}
             {!hasNSFWContentBlocked && (
