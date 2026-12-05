@@ -1,4 +1,4 @@
-# Release Krysta 1.0.72 with Hydra 4.4.3, native achievements and horizontal news rails.
+# Retry Krysta 1.0.72 after Steam compatibility fix and maximum Game Boost memory optimizations.
 name: Krysta Release
 # Retry 1.0.71 with isolated Epic runtime fetch fixture; retain all tests and startup validation.
 # Retry 1.0.71 with Epic startup queue regression fixture aligned; retain all release checks.
@@ -215,5 +215,5 @@ jobs:
           $files += 'dist/krysta-launcher-1.0.72-sha256.txt'
           if (Test-Path -LiteralPath 'dist/latest.yml') { $files += 'dist/latest.yml' }
           $files += @(Get-ChildItem -Path 'dist/*.blockmap' -File | ForEach-Object { $_.FullName })
-          gh release create $tag @files --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'Krysta Launcher 1.0.72 - Hydra 4.4.3, osiagniecia i aktualnosci' --latest --notes 'Hydra 4.4.3, oryginalna synchronizacja Steam, poprawki Ubisoft i Rockstar, lokalizacja osiagniec oraz poziome karuzele aktualnosci na stronie glownej i kartach gier. Instalator i portable Windows x64.'
+          gh release create $tag @files --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'Krysta Launcher 1.0.72 - Hydra 4.4.3, osiagniecia i aktualnosci' --latest --notes 'Hydra 4.4.3, oryginalna synchronizacja Steam, poprawki Ubisoft i Rockstar, lokalizacja osiagniec oraz poziome karuzele aktualnosci na stronie glownej i kartach gier. Game Boost zwalnia nieaktywny interfejs i wylacza ciagle buforowanie powtorek podczas gry. Instalator i portable Windows x64.'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
