@@ -121,6 +121,8 @@ export function SettingsSteam() {
 
   const getSteamSyncErrorMessage = useCallback(
     (message?: string) => {
+      if (message?.includes("steam-sync-paused-during-game")) return i18n.language.startsWith("pl") ? "Synchronizacja Steam wstrzymana podczas gry przez Game Boost." : "Steam sync is paused during gameplay by Game Boost.";
+      if (message && /steam-rate-limited|importing too quickly/i.test(message)) return i18n.language.startsWith("pl") ? "Limit synchronizacji Steam. Odczekaj co najmniej minutę i spróbuj ponownie." : "Steam sync rate limit. Wait at least a minute and try again.";
       if (message === "steam-sync-in-progress") {
         return t("steam_sync_in_progress");
       }
