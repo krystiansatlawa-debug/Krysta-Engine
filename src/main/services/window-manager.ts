@@ -428,31 +428,50 @@ export class WindowManager {
     });
     mainWindow.once("closed", () => { clearTimeout(recoveryTimer); unsubscribeRecovery(); });
 
-    // Sleep only the main launcher window, never capture or FPS windows.
-    // Do not steal focus from the game or minimize a window the user is using.
-    let sleptDuringGame = false;
-    const sleepLauncher = () => {
-      if (!isGameBoostBackgroundSyncPaused()) {
-        sleptDuringGame = false;
-        return;
-      }
-      if (
-        sleptDuringGame ||
-        mainWindow.isDestroyed() ||
-        !mainWindow.isVisible() ||
-        mainWindow.isMinimized() ||
-        mainWindow.isFocused()
-      ) return;
-      sleptDuringGame = true;
-      mainWindow.minimize();
+    // Maximum Game Boost releases the inactive desktop Chromium renderer,
+    // rather than merely minimizing it. Native game tracking and save sync
+    // live in the main process. Reopening from the tray creates a fresh UI.
+    let unloadTimer: ReturnType<typeof setTimeout> | undefined;
+    const cancelUnload = () => {
+      clearTimeout(unloadTimer);
+      unloadTimer = undefined;
     };
-    // Chromium already throttles hidden/minimized windows. Do not inject global
-    // animation overrides or attach a debugger to force garbage collection:
-    // those operations can race with rendering when the launcher is restored.
+    const mayUnload = () =>
+      process.platform === "win32" &&
+      isGameBoostBackgroundSyncPaused() &&
+      firstPaint &&
+      !mainWindow.isDestroyed() &&
+      this.mainWindowInstance === mainWindow &&
+      !mainWindow.isFocused() &&
+      !this.bigPictureWindow &&
+      mainWindow.getChildWindows().length === 0;
+    const sleepLauncher = () => {
+      cancelUnload();
+      if (!mayUnload()) return;
+      unloadTimer = setTimeout(() => {
+        unloadTimer = undefined;
+        if (!mayUnload()) return;
+        // destroy() deliberately bypasses the normal close handler and its
+        // preferQuitInsteadOfHiding policy. Never quit during an active game.
+        const lastBounds = mainWindow.getNormalBounds();
+        const isMaximized = mainWindow.isMaximized();
+        void this.saveScreenConfig({ ...lastBounds, isMaximized }).catch(error =>
+          logger.warn("[Game Boost] Could not save window bounds", error));
+        this.mainWindowInstance = null;
+        mainWindow.destroy();
+        logger.info("[Game Boost] Released desktop launcher renderer");
+      }, 4000);
+      unloadTimer.unref();
+    };
     const unsubscribeSleep = onGameBoostBackgroundSyncChange(sleepLauncher);
     mainWindow.on("blur", sleepLauncher);
-    mainWindow.once("closed", unsubscribeSleep);
-    sleepLauncher();
+    mainWindow.on("hide", sleepLauncher);
+    mainWindow.on("minimize", sleepLauncher);
+    mainWindow.on("focus", cancelUnload);
+    mainWindow.once("closed", () => {
+      cancelUnload();
+      unsubscribeSleep();
+    });
 
     this.deferredMainMaximize = false;
 
@@ -564,6 +583,7 @@ export class WindowManager {
     const rendererStartedAt = performance.now();
     mainWindow.once("ready-to-show", () => {
       firstPaint = true;
+      sleepLauncher();
       logger.info("[Krysta Startup] Window ready", { ms: Math.round(performance.now() - rendererStartedAt) });
       if (!app.isPackaged || isStaging)
         WindowManager.mainWindow?.webContents.openDevTools();
