@@ -486,7 +486,7 @@ async function getUbisoftAchievementsInternal(
       typeof node?.id !== "string" ||
       ids.has(node.id) ||
       typeof node.title !== "string" ||
-      typeof meta?.isCompleted !== "boolean"
+      (meta?.isCompleted != null && typeof meta.isCompleted !== "boolean")
     )
       throw Error("Incomplete Ubisoft achievement entry");
     ids.add(node.id);
@@ -506,9 +506,9 @@ async function getUbisoftAchievementsInternal(
           ? node.description.slice(0, 4000)
           : "",
       icon,
-      unlocked: meta.isCompleted,
+      unlocked: meta?.isCompleted === true,
       completionDate:
-        meta.isCompleted &&
+        meta?.isCompleted === true &&
         typeof meta.completionDate === "string" &&
         Number.isFinite(Date.parse(meta.completionDate))
           ? meta.completionDate
