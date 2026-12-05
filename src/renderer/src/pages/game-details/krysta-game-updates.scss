@@ -1,3 +1,4 @@
+@use "./krysta-news-rail";
 .krysta-updates {
   padding: 24px;
   display: flex;
@@ -302,3 +303,5 @@
   left: 0;
   color: #92c7e7;
 }
+
+.krysta-updates { max-width:none; min-width:0; }
