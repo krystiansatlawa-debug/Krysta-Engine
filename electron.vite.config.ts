@@ -13,6 +13,32 @@ import svgr from "vite-plugin-svgr";
 import { contentSecurityPolicy } from "./src/big-picture/vite-content-security-policy";
 import { scopeBigPictureCss } from "./src/big-picture/vite-scope-big-picture-css";
 
+// Electron-vite 4's text-based ESM shim insertion can cut a large bundle
+// inside a string literal. Replace its renderChunk hook, not the CJS runtime
+// itself. Prefixing the complete shim never searches or slices generated JS.
+const safeEsmShim = (): Plugin => ({
+  name: "krysta:safe-esm-shim",
+  enforce: "post",
+  configResolved(config) {
+    const shim = config.plugins.find(plugin => plugin.name === "vite:esm-shim");
+    if (!shim || !shim.renderChunk) return;
+    shim.renderChunk = (code, _chunk, output) => {
+      if (output.format !== "es") return null;
+      const prefix = [
+        "// -- Krysta CommonJS compatibility shim --",
+        'import { createRequire as __krystaCreateRequire } from "node:module";',
+        'import { fileURLToPath as __krystaFileURLToPath } from "node:url";',
+        'import { dirname as __krystaDirname } from "node:path";',
+        "const __filename = __krystaFileURLToPath(import.meta.url);",
+        "const __dirname = __krystaDirname(__filename);",
+        "const require = __krystaCreateRequire(import.meta.url);",
+        "",
+      ].join("\n");
+      return { code: prefix + code, map: null };
+    };
+  },
+});
+
 const buildSeed = randomInt(2 ** 31);
 
 const obfuscate = (): Plugin => ({
@@ -96,6 +122,7 @@ export default defineConfig(({ mode }) => {
       plugins: [
         externalizeDepsPlugin(),
         swcPlugin(),
+        safeEsmShim(),
         ...(isProduction ? [obfuscate()] : []),
       ],
     },
@@ -105,6 +132,7 @@ export default defineConfig(({ mode }) => {
       },
       plugins: [
         externalizeDepsPlugin(),
+        safeEsmShim(),
         ...(isProduction ? [obfuscate()] : []),
       ],
     },
