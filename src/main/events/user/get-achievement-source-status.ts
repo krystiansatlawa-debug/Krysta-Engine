@@ -12,7 +12,7 @@ async function check(shop: GameShop, objectId: string): Promise<Status> {
   const key = levelKeys.game(shop, objectId);
   const game = await gamesSublevel.get(key).catch(() => undefined);
   if (!game || game.isDeleted) return status("unavailable");
-  if (game.ubisoftAchievementObjectId && !game.hasActiveSteamImport && !game.hasActiveEpicImport && game.source !== "steam" && game.source !== "epic") return status("account", ["Ubisoft Connect"]);
+  if ((game.ubisoftAchievementObjectId || (game.ubisoftLauncherId && game.ubisoftInstallPath)) && !game.hasActiveSteamImport && !game.hasActiveEpicImport && game.source !== "steam" && game.source !== "epic") return status("account", ["Ubisoft Connect"]);
   if (game.rockstarAchievementTitle && !game.hasActiveSteamImport && !game.hasActiveEpicImport && game.source !== "steam" && game.source !== "epic") return status("account", ["Rockstar Games"]);
   if (shop !== "steam") return status("account", [shop === "epic" ? "Epic Games" : /^(?:ubi-owned-|ubisoft-)/.test(objectId) ? "Ubisoft Connect" : ""]);
   // Do not add a separate disk scan while any game is running.
