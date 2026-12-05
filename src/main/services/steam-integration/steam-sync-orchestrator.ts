@@ -273,7 +273,7 @@ class SteamSyncOrchestrator {
       steamSyncLogger.log(
         "Start ignored, sync already",
         this.state.status,
-        this.state.syncRunId
+        this.state.status === "idle" ? undefined : this.state.syncRunId
       );
       return this.state;
     }
