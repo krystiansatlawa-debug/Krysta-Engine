@@ -304,6 +304,7 @@ contextBridge.exposeInMainWorld("electron", {
     id: string,
     action: "official" | "local"
   ) => ipcRenderer.invoke("krysta:game-integrity", shop, id, action),
+  krystaGameWatchNewsHistory: () => ipcRenderer.invoke("krysta:game-watch-news-history"),
   krystaGameWatchGet: (shop: string, id: string) =>
     ipcRenderer.invoke("krysta:game-watch-get", shop, id),
   krystaGameWatchSet: (
