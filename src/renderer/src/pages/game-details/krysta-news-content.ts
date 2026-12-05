@@ -3,7 +3,7 @@ function safeImage(value: string) {
     const expanded = value
       .trim()
       .replace(
-        /\{STEAM_CLAN_IMAGE\}/gi,
+        /\{STEAM_CLAN_(?:LOC_)?IMAGE\}/gi,
         "https://clan.fastly.steamstatic.com/images"
       )
       .replace(
@@ -63,7 +63,7 @@ export function parseContent(contents: string) {
   }
   if (!image) {
     const clan = decoded.match(
-      /\{STEAM_CLAN_IMAGE\}\/[^\s"'<>[\]]+\.(?:jpg|jpeg|png|webp|gif)/i
+      /\{STEAM_CLAN_(?:LOC_)?IMAGE\}\/[^\s"'<>[\]]+\.(?:jpg|jpeg|png|webp|gif)/i
     )?.[0];
     if (clan) image = safeImage(clan);
   }
