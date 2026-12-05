@@ -64,7 +64,7 @@ export const startMainLoop = async () => {
   // Keep the lifecycle watcher responsive enough for exit/save sync, even
   // with Game Boost active. Removed obsolete story-progress polling.
   wrapInLoop(() => watchProcesses(),
-    () => isGameBoostBackgroundSyncPaused() ? 5_000 : INTERVALS.processWatcher);
+    () => isGameBoostBackgroundSyncPaused() ? 10_000 : INTERVALS.processWatcher);
   wrapInLoop(() => DownloadManager.watchDownloads(), INTERVALS.downloadWatcher, true);
   wrapInLoop(
     () => DownloadOrchestrator.pollAwaitingDebridDownloads(),
