@@ -148,3 +148,16 @@ describe("combined achievement presentation", () => {
     assert.equal(withoutDefinitions[0].set, null);
   });
 });
+
+it("prefers localized definitions for the exact achievement without changing its source or unlock state", () => {
+  const combined = response({ ...variant("steam", 123, "FIRST_WIN"), displayName: "First win", description: "Win once" });
+  const lookup = createCombinedDefinitionLookup(() => [{
+    name: "FIRST_WIN", displayName: "Pierwsze zwycięstwo", description: "Wygraj raz",
+    icon: "", icongray: "", hidden: false,
+  }]);
+  const [row] = presentCombinedAchievements(combined, noLocal, lookup);
+  assert.equal(row.displayName, "Pierwsze zwycięstwo");
+  assert.equal(row.description, "Wygraj raz");
+  assert.equal(row.source, "steam");
+  assert.equal(row.unlockTime, 123);
+});
