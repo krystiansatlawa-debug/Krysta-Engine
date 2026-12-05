@@ -11,3 +11,7 @@
 .krysta-news-rail__image img { width:100%; height:100%; object-fit:cover; }
 .krysta-news-rail__game { display:flex; align-items:center; gap:6px; }
 .krysta-news-rail__game img { width:16px; height:16px; object-fit:contain; }
+
+/* Static news tiles: never auto-slide or animate while the launcher is idle. */
+.krysta-news-rail { scroll-behavior: auto !important; scroll-snap-type: none; }
+.krysta-news-rail, .krysta-news-rail *, .krysta-news-rail__controls, .krysta-news-rail__controls * { animation: none !important; transition: none !important; }
