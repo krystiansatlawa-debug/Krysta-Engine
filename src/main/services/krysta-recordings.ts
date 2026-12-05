@@ -26,6 +26,7 @@ import {
   resolveForegroundWindow,
 } from "./screenshots/foreground-game";
 import { NativeAddon } from "./native-addon";
+import { isGameBoostBackgroundSyncPaused, onGameBoostBackgroundSyncChange } from "./game-boost-background-sync";
 import { isWindowsWindowSource } from "./windows-game-window-match";
 import capturePage from "@resources/krysta-recording.html?asset";
 import captureMuxer from "../../../node_modules/mediabunny/dist/bundles/mediabunny.min.cjs?asset";
@@ -757,7 +758,10 @@ async function ensure(expected: string | null = null): Promise<Active | null> {
   if (opening) return opening;
   if (current) return null;
   const generation = epoch;
-  opening = openCapture(s, expected, generation)
+  // Maximum Game Boost never starts continuous pre-roll. Explicit recording
+  // and achievement clips still work, from the moment capture is requested.
+  const capturePrefs = isGameBoostBackgroundSyncPaused() ? { ...s, preSeconds: 0 } : s;
+  opening = openCapture(capturePrefs, expected, generation)
     .catch((error) => {
       if (generation === epoch) {
         lastError = String(error).slice(0, 500);
@@ -972,7 +976,12 @@ async function reconcile() {
       if (!hasTrackedGamesRunning()) pausedWindow = "";
       return;
     }
-    if (s.preSeconds === 0 && !current && !opening && !pausedWindow) return;
+    const boosted = isGameBoostBackgroundSyncPaused();
+    if (boosted && current && !current.saving && !current.manual && !triggering && !manualTransition) {
+      cancel();
+      return;
+    }
+    if ((boosted || s.preSeconds === 0) && !current && !opening && !pausedWindow) return;
 
     const f = await resolveForegroundWindow(),
       sig =
@@ -989,7 +998,7 @@ async function reconcile() {
       !opening &&
       sig &&
       sig !== pausedWindow &&
-      s.preSeconds > 0 &&
+      !boosted && s.preSeconds > 0 &&
       Date.now() >= retryAt
     ) {
       const a = await ensure();
@@ -1013,7 +1022,7 @@ export async function recordingState() {
     recording: !!current?.saving,
     manualRecording: !!current?.manual,
     buffering:
-      !!current && !current.stopped && !current.saving && s.preSeconds > 0,
+      !!current && !current.stopped && !current.saving && current.prefs.preSeconds > 0 && !isGameBoostBackgroundSyncPaused(),
     shortcutError,
     replayShortcutError,
     lastError,
@@ -1093,6 +1102,7 @@ function syncRecordingMonitor() {
   }
 }
 
+const unsubscribeBoost = onGameBoostBackgroundSyncChange(syncRecordingMonitor);
 const unsubscribe =
   process.platform === "win32"
     ? onTrackedGamesRunningChange(syncRecordingMonitor)
@@ -1108,6 +1118,7 @@ void app
 app.on("before-quit", () => {
   quitting = true;
   unsubscribe?.();
+  unsubscribeBoost();
   syncRecordingController([]);
   epoch++;
   if (timer) clearInterval(timer);
