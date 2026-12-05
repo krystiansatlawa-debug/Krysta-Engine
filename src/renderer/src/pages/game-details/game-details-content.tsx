@@ -60,9 +60,8 @@ const KrystaUbisoftAchievements = lazy(loadUbisoftAchievements);
 // timers, or hidden media playback is started by this operation.
 function preloadDetailsTab(tab: string) {
   switch (tab) {
-    case "updates": void loadUpdates().catch(() => {}); break;
     case "ubisoft-achievements": void loadUbisoftAchievements().catch(() => {}); break;
-    case "description": void loadMedia().catch(() => {}); break;
+    case "description": void loadMedia().catch(() => {}); void loadUpdates().catch(() => {}); break;
   }
 }
 const GallerySlider = lazy(() => import("./gallery-slider/gallery-slider").then(m => ({ default: m.GallerySlider })));
@@ -133,12 +132,11 @@ export function GameDetailsContent() {
     ? getCloudSaveVisibility(game.shop, game.platform)
     : null;
 
-  const initialTab =
-    searchParams.get("tab") === "updates" && !searchParams.get("news") ? "updates" : "description";
+  const initialTab = "description";
   const [detailTab, setDetailTab] = useState(initialTab);
   useEffect(() => {
     setDetailTab(initialTab);
-  }, [initialTab, shop, objectId]);
+  }, [initialTab, shop, objectId, searchParams.get("news")]);
 
   const aboutTheGame = useMemo(() => {
     const aboutTheGame = shopDetails?.about_the_game;
@@ -171,7 +169,13 @@ export function GameDetailsContent() {
       ? game
       : null);
   useEffect(() => {
-    const openUpdates = () => setDetailTab("updates");
+    const openUpdates = () => {
+      setDetailTab("description");
+      // Allow the lazy description section to mount before scrolling to news.
+      void loadUpdates().then(() => requestAnimationFrame(() => requestAnimationFrame(() => {
+        document.getElementById("krysta-game-news")?.scrollIntoView({ block: "start" });
+      }))).catch(() => {});
+    };
     window.addEventListener("krysta:open-game-updates", openUpdates);
     return () =>
       window.removeEventListener("krysta:open-game-updates", openUpdates);
@@ -574,10 +578,9 @@ export function GameDetailsContent() {
           </div>
         </div>
 
-        <nav className="krysta-game-tabs" aria-label="Game details">
+        {ubisoftGame && <nav className="krysta-game-tabs" aria-label="Game details">
           {[
             ["description", "Opis", "Description"],
-            ["updates", "Aktualizacje", "Updates"],
             ...(ubisoftGame
               ? [["ubisoft-achievements", "Osiągnięcia Ubisoft", "Ubisoft achievements"]]
               : []),
@@ -593,27 +596,10 @@ export function GameDetailsContent() {
               {document.documentElement.lang.startsWith("pl") ? pl : en}
             </button>
           ))}
-        </nav>
+        </nav>}
         {detailTab === "ubisoft-achievements" && ubisoftGame && (
           <Suspense fallback={sectionLoading}>
             <KrystaUbisoftAchievements key={ubisoftGame.objectId} objectId={ubisoftGame.objectId} />
-          </Suspense>
-        )}
-        {detailTab === "updates" && (
-          <Suspense fallback={sectionLoading}>
-          <KrystaGameUpdates
-            shop={game?.shop}
-            objectId={game?.objectId}
-            executablePath={game?.executablePath}
-            appId={
-              catalogueGame?.shop === "steam"
-                ? String(catalogueGame.objectId)
-                : shop === "steam"
-                  ? String(objectId ?? "")
-                  : ""
-            }
-            title={game?.title ?? shopDetails?.name ?? ""}
-          />
           </Suspense>
         )}
         {detailTab === "description" && (
