@@ -733,6 +733,14 @@ function check(key: string, force = false) {
   inflight.set(key, p);
   return p;
 }
+// Home news reads saved patch history in one operation, without opening EXEs
+// or writing the watch store for every game in the library.
+ipcMain.handle("krysta:game-watch-news-history", () => serial(async () => {
+  const all = await read();
+  return Object.values(all).flatMap(w => (w.patchHistory ?? []).slice(0,12)
+    .map(p => ({shop:w.shop,id:w.id,newsId:p.id,title:p.title,publishedAt:p.publishedAt})))
+    .sort((a,b) => Date.parse(b.publishedAt)-Date.parse(a.publishedAt)).slice(0,256);
+}));
 ipcMain.handle(
   "krysta:game-watch-get",
   async (_e, shop: unknown, id: unknown) => {
@@ -762,7 +770,7 @@ ipcMain.handle(
         ...localHistory(prior, detected),
         versionSource: detected.versionSource,
       };
-      if (game.shop !== "launchbox") {
+      if (game.shop !== "launchbox" && JSON.stringify(prior) !== JSON.stringify(local)) {
         all[key] = local;
         await write(all);
       }
