@@ -4,6 +4,8 @@ import { createHash } from "node:crypto";
 import { logger } from "@main/services/logger";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { db, levelKeys } from "@main/level";
+import { applySteamNewsLocalization } from "../services/steam-news-localization";
 
 type News = {
   id: string;
@@ -40,7 +42,8 @@ export function category(x: { title: string; tags?: unknown; contents?: string }
 async function fetchGameNews(
   id: unknown,
   title: unknown,
-  metadataOnly = false
+  metadataOnly = false,
+  polish = true
 ) {
   let appId = typeof id === "string" && /^\d{1,10}$/.test(id) ? id : "";
   if (!appId && typeof title === "string" && title.trim()) {
@@ -89,6 +92,30 @@ async function fetchGameNews(
       author: String(x.author || ""),
       category: category(x),
     }));
+  // ISteamNews does not expose a documented language option. The Store's
+  // announcement endpoint returns publisher-authored localized bodies in batches.
+  if (!metadataOnly && polish && !hasTrackedGamesRunning()) {
+    const ids = [...new Set(items.map(item => item.id).filter(id => /^\d{1,20}$/.test(id)))];
+    if (ids.length) {
+      try {
+        const localizedUrl = new URL("https://store.steampowered.com/events/ajaxgetbatchedpartnerevent/");
+        localizedUrl.searchParams.set("announcement_gids", ids.slice(0,100).join(","));
+        localizedUrl.searchParams.set("lang_list", "polish");
+        localizedUrl.searchParams.set("l", "polish");
+        const response = await net.fetch(localizedUrl.href, {
+          headers: {"Accept-Language":"pl-PL,pl;q=0.9"},
+          signal: AbortSignal.timeout(12000),
+          redirect:"error",
+        });
+        if (response.ok && !hasTrackedGamesRunning()) {
+          const rawText = await response.text();
+          if (rawText.length <= 12_000_000) {
+            return {appId,items:applySteamNewsLocalization(items,JSON.parse(rawText),appId)};
+          }
+        }
+      } catch { /* Show the original publication if localization is unavailable. */ }
+    }
+  }
   return { appId, items };
 }
 type NewsResult = Awaited<ReturnType<typeof fetchGameNews>>;
@@ -98,15 +125,17 @@ export async function getGameNews(
   title: unknown,
   metadataOnly = false
 ): Promise<NewsResult> {
+  const language = metadataOnly ? "" : await db.get<string, string>(levelKeys.language, {valueEncoding:"utf8"}).catch(() => undefined);
+  const polish = !language || /^pl(?:[-_]|$)/i.test(language);
   const key = JSON.stringify([
     typeof id === "string" ? id.slice(0, 40) : "",
     typeof title === "string" ? title.slice(0, 200) : "",
-    metadataOnly,
+    metadataOnly, polish,
   ]);
   const running = newsRequests.get(key);
   if (running) return running;
   if (newsRequests.size >= 8) throw Error("Too many concurrent news requests");
-  const request = fetchGameNews(id, title, metadataOnly).finally(() =>
+  const request = fetchGameNews(id, title, metadataOnly, polish).finally(() =>
     newsRequests.delete(key)
   );
   newsRequests.set(key, request);
