@@ -146,6 +146,10 @@ export function SettingsSteam() {
         return t("steam_error_rate_limited");
       }
 
+      if (message?.includes("steam-session-unavailable")) {
+        return i18n.language.startsWith("pl") ? "Nie udało się potwierdzić sesji Steam. Spróbuj ponownie zsynchronizować konto." : "Steam session could not be verified. Try synchronizing again.";
+      }
+
       if (message === "steam-session-required") {
         return t("steam_error_session_required");
       }
@@ -156,7 +160,7 @@ export function SettingsSteam() {
 
       return t("steam_sync_failed");
     },
-    [t]
+    [t, i18n.language]
   );
 
   const tryAutoStart = useCallback(
