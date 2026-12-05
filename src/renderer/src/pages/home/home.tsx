@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useNavigate } from "react-router-dom";
-import { ArrowDownIcon, BookIcon, PlayIcon } from "@primer/octicons-react";
+import { BookIcon, PlayIcon } from "@primer/octicons-react";
 import Skeleton from "react-loading-skeleton";
 
 import { Button } from "@renderer/components";
@@ -20,10 +20,8 @@ import {
 import { getVerticalCoverCardImageSources } from "@renderer/components/vertical-cover-card/vertical-cover-card-image-sources";
 import type { LibraryGame } from "@types";
 
-import {
-  findKrystaPendingPatch,
-  useKrystaPendingPatches,
-} from "../library/krysta-patch-badge";
+import { useKrystaPendingPatches } from "../library/krysta-patch-badge";
+import { HomeNewsRail } from "./home-news-rail";
 import { FAVORITES_COLLECTION_ID } from "../library/library-category";
 import "./home.scss";
 
@@ -119,17 +117,6 @@ export default function Home() {
     () => games.filter((game) => game.favorite),
     [games]
   );
-  const updates = useMemo(
-    () =>
-      games
-        .flatMap((game) => {
-          const patch = findKrystaPendingPatch(game, patches);
-          return patch ? [{ game, patch }] : [];
-        })
-        .slice(0, shelfSize),
-    [games, patches]
-  );
-
   const featured = recent[0] ?? added[0];
   const featuredArtwork = featured
     ? getVerticalCoverCardImageSources([
@@ -153,6 +140,8 @@ export default function Home() {
           <BookIcon /> {t("open_library")}
         </Link>
       </header>
+
+      <HomeNewsRail games={games} patches={patches} />
 
       {featured && (
         <section className="library-home__featured">
@@ -203,24 +192,6 @@ export default function Home() {
         title={t("recently_played")}
         games={recent.slice(0, shelfSize)}
       />
-      {updates.length > 0 && (
-        <section className="library-home__section">
-          <h2>{t("library_updates")}</h2>
-          <ul className="library-home__updates">
-            {updates.map(({ game, patch }) => (
-              <li key={game.id}>
-                <Link to={buildGameDetailsPath(game, { tab: "updates" })}>
-                  <ArrowDownIcon size={18} />
-                  <span>
-                    <strong>{game.title}</strong>
-                    <span>{patch.title}</span>
-                  </span>
-                </Link>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
       <LibraryShelf
         title={t("recently_added")}
         games={added.slice(0, shelfSize)}
