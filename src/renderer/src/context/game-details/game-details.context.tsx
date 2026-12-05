@@ -149,14 +149,16 @@ export function GameDetailsContextProvider({
       /^(?:ubi-owned-[a-f0-9]{32}|ubisoft-\d+)$/.test(record.objectId)) ||
       (!record.hasActiveSteamImport && !record.hasActiveEpicImport &&
       !record.epicInstallation && record.source !== "steam" && record.source !== "epic" &&
-      (record.ubisoftAchievementObjectId || record.rockstarAchievementTitle))));
+      (record.ubisoftAchievementObjectId || (record.ubisoftLauncherId && record.ubisoftInstallPath) || record.rockstarAchievementTitle))));
   const isUbisoftRoute = shop === "custom" &&
     /^(?:ubi-owned-[a-f0-9]{32}|ubisoft-\d+)$/.test(objectId);
   // A grouped catalogue entry may use Steam artwork while Play launches
   // a different, native installation. Follow the actual selected copy.
   const operationalRecord = presentation?.operationalGame;
-  const nativeRecord = isNativeAccountGame(game) ? game :
-    !lockAchievementIdentity && isNativeAccountGame(operationalRecord) ? operationalRecord : null;
+  const routedRecord = presentation?.members.find(member => member.shop === shop && member.objectId === objectId);
+  const nativeRecord = isNativeAccountGame(routedRecord) ? routedRecord :
+    !lockAchievementIdentity && isNativeAccountGame(operationalRecord) ? operationalRecord :
+    isNativeAccountGame(game) ? game : null;
   const isNativeAccountRoute = isUbisoftRoute || Boolean(nativeRecord);
   const achievementShop = lockAchievementIdentity || isUbisoftRoute ? shop :
     nativeRecord?.shop ?? presentation?.achievementGame?.shop ?? operationalShop;
@@ -172,6 +174,7 @@ export function GameDetailsContextProvider({
     isNativeAccountRoute,
     game?.ubisoftAchievementObjectId,
     game?.rockstarAchievementTitle,
+    i18n.language,
   ]);
   const achievements =
     achievementSnapshot?.key === achievementKey
