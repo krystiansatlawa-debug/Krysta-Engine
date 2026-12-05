@@ -19,7 +19,6 @@ import type {
 } from "@types";
 import {
   isSkippedSteamLibraryTitle,
-  isCompleteSteamOwnedLibrary,
   parseSteamSourceAchievements,
   parseSteamSourceLibrary,
 } from "./steam-source-payload";
@@ -29,7 +28,6 @@ import {
   isSteamSourceAchievementSkippable,
   isSteamSourceLibraryFatal,
   isSteamSourceRateLimited,
-  isSteamSourceTransportError,
   isSteamSyncConflict,
   withSteamSourceRetry,
   isSteamRateLimitStatus,
@@ -45,9 +43,9 @@ import {
   SteamWebApiHttpError,
   isSteamSyncAbortError,
 } from "./steam-sync-errors";
-import { SteamSessionUnavailableError, type SteamWebApiToken } from "./steam-store-session-config";
+import type { SteamStoreSession } from "./steam-web-api";
 import {
-  getSteamWebApiToken,
+  withSteamStoreSession,
   readSteamCommunitySession,
   type SteamCommunitySession,
 } from "./steam-store-session";
@@ -173,8 +171,6 @@ const getSteamSyncFailureMessage = (error: unknown): string => {
   if (isSteamSourceRateLimited(error)) {
     return "profile/steam-rate-limited";
   }
-  if (isSteamSourceTransportError(error) || [408, 500, 502, 503, 504].includes(getSteamSourceHttpStatus(error) ?? 0))
-    return "steam-upstream-unavailable";
 
   return getHydraApiErrorMessage(error) ?? "steam-sync-failed";
 };
@@ -309,13 +305,13 @@ class SteamSyncOrchestrator {
   }
 
   private async fetchFamilyGame(
-    token: SteamWebApiToken,
+    storeSession: SteamStoreSession,
     steamAppId: string,
     signal: AbortSignal
   ) {
     const groupPayload = await fetchWithRetry(
       "family group",
-      () => fetchSteamFamilyGroupForUser(token, signal),
+      () => fetchSteamFamilyGroupForUser(storeSession, signal),
       signal
     );
     const familyGroupId = parseSteamFamilyGroupId(groupPayload);
@@ -328,7 +324,7 @@ class SteamSyncOrchestrator {
 
     const sharedPayload = await fetchWithRetry(
       `family game ${steamAppId}`,
-      () => fetchSteamSharedLibraryApps(token, familyGroupId, signal),
+      () => fetchSteamSharedLibraryApps(storeSession, familyGroupId, signal),
       signal
     );
     const apps = parseSteamSharedLibraryApps(sharedPayload).filter(
@@ -339,11 +335,12 @@ class SteamSyncOrchestrator {
     try {
       const playtimePayload = await fetchWithRetry(
         `family playtime ${steamAppId}`,
-        () => fetchSteamFamilyPlaytimeSummary(token, familyGroupId, signal),
+        () =>
+          fetchSteamFamilyPlaytimeSummary(storeSession, familyGroupId, signal),
         signal
       );
       playtimeSources.push(
-        parseSteamFamilyPlaytimeByAppId(playtimePayload, token.steamId64)
+        parseSteamFamilyPlaytimeByAppId(playtimePayload, storeSession.steamId64)
       );
     } catch (error) {
       if (isSteamSyncAbortError(error)) throw error;
@@ -357,23 +354,32 @@ class SteamSyncOrchestrator {
     steamAppId: string,
     signal: AbortSignal
   ): Promise<SteamGameSyncPayload> {
-    const token = await this.resolveSteamSession(signal);
+    return this.withResolvedSteamSession(signal, (storeSession) =>
+      this.collectGameSyncPayloadFromStore(steamAppId, storeSession, signal)
+    );
+  }
+
+  private async collectGameSyncPayloadFromStore(
+    steamAppId: string,
+    storeSession: SteamStoreSession,
+    signal: AbortSignal
+  ): Promise<SteamGameSyncPayload> {
     throwIfAborted(signal);
 
     const ownedPayload = await fetchWithRetry(
       `game ${steamAppId}`,
-      () => fetchSteamOwnedGame(token, steamAppId, signal),
+      () => fetchSteamOwnedGame(storeSession, steamAppId, signal),
       signal
     );
     const ownedGames = parseSteamSourceLibrary(ownedPayload).filter(
       (game) => game.steamAppId === steamAppId
     );
     const playtimeSources = [
-      await this.fetchLastPlayedPlaytimeMap(token, signal),
+      await this.fetchLastPlayedPlaytimeMap(storeSession, signal),
     ];
     const family =
       ownedGames.length === 0
-        ? await this.fetchFamilyGame(token, steamAppId, signal)
+        ? await this.fetchFamilyGame(storeSession, steamAppId, signal)
         : { apps: [], playtimeSources: [] };
     playtimeSources.push(...family.playtimeSources);
 
@@ -395,14 +401,14 @@ class SteamSyncOrchestrator {
       const communityLogin = communitySession.login;
       if (
         communityLogin.status === "logged-in" &&
-        communityLogin.steamId64 !== token.steamId64
+        communityLogin.steamId64 !== storeSession.steamId64
       ) {
         steamSyncLogger.log(
           `Skipping Steam achievements for ${steamAppId}: Community session belongs to another account`
         );
       } else if (communityLogin.status !== "logged-out") {
         const achievementsByAppId = await this.fetchAchievements(
-          token,
+          storeSession,
           communitySession,
           [game],
           signal,
@@ -511,60 +517,44 @@ class SteamSyncOrchestrator {
     }
   }
 
-  private async resolveSteamSession(signal: AbortSignal) {
+  private async withResolvedSteamSession<T>(
+    signal: AbortSignal,
+    run: (session: SteamStoreSession) => Promise<T>
+  ) {
     const status = await HydraApi.get<SteamIntegrationStatus>(
       INTEGRATION_ENDPOINT,
       undefined,
       { signal }
     );
-
     if (!status.connected) {
       throw new SteamSessionRequiredError();
     }
 
-    const token = await getSteamWebApiToken(signal);
-    if (token.steamId64 !== status.steamId64) {
-      steamSyncLogger.error(
-        "Steam store session does not match linked SteamID64",
-        token.steamId64,
-        status.steamId64
-      );
-      throw new SteamAccountMismatchError();
-    }
-
-    return token;
+    return withSteamStoreSession(signal, (storeSession) => {
+      if (storeSession.steamId64 !== status.steamId64) {
+        steamSyncLogger.error(
+          "Steam store session does not match linked SteamID64",
+          storeSession.steamId64,
+          status.steamId64
+        );
+        throw new SteamAccountMismatchError();
+      }
+      return run(storeSession);
+    });
   }
 
-  private async fetchLibrary(token: SteamWebApiToken, signal: AbortSignal) {
+  private async fetchLibrary(
+    storeSession: SteamStoreSession,
+    signal: AbortSignal
+  ) {
     steamSyncLogger.log("GET Steam GetOwnedGames");
 
     try {
-      const readLibrary = () => fetchWithRetry(
+      const response = await fetchWithRetry(
         "library",
-        async () => {
-          const payload = await fetchSteamOwnedGames(token, signal);
-          if (isSteamPrivateProfilePayload(payload)) throw new SteamPrivateProfileError();
-          if (isSteamSourceRateLimited(payload)) throw new SteamRateLimitedError();
-          if (!isCompleteSteamOwnedLibrary(payload)) {
-            steamSyncLogger.log("Steam returned an incomplete owned-games response");
-            // Invalid upstream responses are temporary, never authoritative empty libraries.
-            throw new SteamSessionUnavailableError();
-          }
-          return payload;
-        },
+        () => fetchSteamOwnedGames(storeSession, signal),
         signal
       );
-      let response: Awaited<ReturnType<typeof readLibrary>>;
-      try {
-        response = await readLibrary();
-      } catch (error) {
-        if (!(error instanceof SteamWebApiHttpError) || ![401, 403].includes(error.status)) throw error;
-        // Revalidate the linked account before retrying with a refreshed token.
-        const refreshed = await this.resolveSteamSession(signal);
-        if (refreshed.steamId64 !== token.steamId64) throw new SteamAccountMismatchError();
-        token.accessToken = refreshed.accessToken;
-        response = await readLibrary();
-      }
 
       if (response != null && typeof response !== "object") {
         steamSyncLogger.log(
@@ -580,7 +570,7 @@ class SteamSyncOrchestrator {
       const ownedGames = parseSteamSourceLibrary(response);
       const mergedGames = await this.mergeFamilyLibrary(
         ownedGames,
-        token,
+        storeSession,
         signal
       );
       const games = mergedGames.filter(
@@ -595,9 +585,7 @@ class SteamSyncOrchestrator {
       return games;
     } catch (error) {
       if (error instanceof SteamWebApiHttpError && error.status === 401) {
-        // A fresh Store token was already obtained; an API rejection alone is
-        // not evidence that the browser session has been revoked.
-        throw new SteamSessionUnavailableError();
+        throw new SteamSessionRequiredError();
       }
 
       if (isSteamSourceLibraryFatal(error)) {
@@ -610,14 +598,14 @@ class SteamSyncOrchestrator {
   }
 
   private async fetchLastPlayedPlaytimeMap(
-    token: SteamWebApiToken,
+    storeSession: SteamStoreSession,
     signal: AbortSignal
   ) {
     try {
       steamSyncLogger.log("GET Steam ClientGetLastPlayedTimes");
       const lastPlayedPayload = await fetchWithRetry(
         "last played times",
-        () => fetchSteamLastPlayedTimes(token, signal),
+        () => fetchSteamLastPlayedTimes(storeSession, signal),
         signal
       );
       return parseSteamLastPlayedTimes(lastPlayedPayload);
@@ -633,11 +621,11 @@ class SteamSyncOrchestrator {
 
   private async mergeFamilyLibrary(
     ownedGames: SteamSourceLibraryGame[],
-    token: SteamWebApiToken,
+    storeSession: SteamStoreSession,
     signal: AbortSignal
   ) {
     const playtimeSources = [
-      await this.fetchLastPlayedPlaytimeMap(token, signal),
+      await this.fetchLastPlayedPlaytimeMap(storeSession, signal),
     ];
     let familyApps: SteamFamilySharedApp[] = [];
 
@@ -645,7 +633,7 @@ class SteamSyncOrchestrator {
       steamSyncLogger.log("GET Steam GetFamilyGroupForUser");
       const groupPayload = await fetchWithRetry(
         "family group",
-        () => fetchSteamFamilyGroupForUser(token, signal),
+        () => fetchSteamFamilyGroupForUser(storeSession, signal),
         signal
       );
       const familyGroupId = parseSteamFamilyGroupId(groupPayload);
@@ -655,7 +643,8 @@ class SteamSyncOrchestrator {
         steamSyncLogger.log("GET Steam GetSharedLibraryApps");
         const sharedPayload = await fetchWithRetry(
           "family library",
-          () => fetchSteamSharedLibraryApps(token, familyGroupId, signal),
+          () =>
+            fetchSteamSharedLibraryApps(storeSession, familyGroupId, signal),
           signal
         );
         familyApps = parseSteamSharedLibraryApps(sharedPayload);
@@ -665,11 +654,19 @@ class SteamSyncOrchestrator {
           steamSyncLogger.log("GET Steam GetPlaytimeSummary");
           const playtimePayload = await fetchWithRetry(
             "family playtime",
-            () => fetchSteamFamilyPlaytimeSummary(token, familyGroupId, signal),
+            () =>
+              fetchSteamFamilyPlaytimeSummary(
+                storeSession,
+                familyGroupId,
+                signal
+              ),
             signal
           );
           playtimeSources.push(
-            parseSteamFamilyPlaytimeByAppId(playtimePayload, token.steamId64)
+            parseSteamFamilyPlaytimeByAppId(
+              playtimePayload,
+              storeSession.steamId64
+            )
           );
         } catch (error) {
           if (isSteamSyncAbortError(error)) {
@@ -680,11 +677,15 @@ class SteamSyncOrchestrator {
         }
       }
     } catch (error) {
-      if (isSteamSyncAbortError(error)) {
+      if (
+        isSteamSyncAbortError(error) ||
+        getSteamSourceHttpStatus(error) === 401 ||
+        isSteamSourceRateLimited(error)
+      ) {
         throw error;
       }
-
-      steamSyncLogger.log("Steam family library unavailable", error);
+      steamSyncLogger.error("Steam family library unavailable", error);
+      throw new Error("steam-sync-failed");
     }
 
     const playtimeByAppId = mergeSteamFamilyPlaytimeMaps(...playtimeSources);
@@ -719,7 +720,7 @@ class SteamSyncOrchestrator {
   }
 
   private async fetchAchievements(
-    token: SteamWebApiToken,
+    storeSession: SteamStoreSession,
     communitySession: SteamCommunitySession,
     games: SteamSourceLibraryGame[],
     signal: AbortSignal,
@@ -763,7 +764,7 @@ class SteamSyncOrchestrator {
           let schemaPayload: unknown;
           const loadSchema = async (steamAppId: string) => {
             schemaPayload = await fetchSteamGameAchievementSchema(
-              token,
+              storeSession,
               steamAppId,
               signal
             );
@@ -775,7 +776,7 @@ class SteamSyncOrchestrator {
                 `achievements ${game.steamAppId}`,
                 () =>
                   fetchSteamCommunityPlayerAchievements({
-                    steamId64: token.steamId64,
+                    steamId64: storeSession.steamId64,
                     steamAppId: game.steamAppId,
                     signal,
                     communityFetch: communitySession.fetch,
@@ -861,9 +862,7 @@ class SteamSyncOrchestrator {
           const detail = formatAchievementHttpDetail(error, status);
 
           if (status === 401) {
-            steamSyncLogger.log(`Skipping achievements for ${game.steamAppId} (HTTP 401); preserving previous progress`);
-            achievementsByAppId.set(game.steamAppId, undefined);
-            return;
+            throw new SteamSessionRequiredError();
           }
 
           if (isSteamSourceAchievementSkippable(error)) {
@@ -1024,49 +1023,50 @@ class SteamSyncOrchestrator {
         gamesProcessed: 0,
       });
 
-      const token = await this.resolveSteamSession(signal);
-      throwIfAborted(signal);
+      const snapshot = await this.withResolvedSteamSession(
+        signal,
+        async (storeSession) => {
+          throwIfAborted(signal);
 
-      // Read the verified owned library independently of the optional
-      // Community session used for achievements.
-      steamSyncLogger.log("Reading verified Steam library");
-      const games = await this.fetchLibrary(token, signal);
-      throwIfAborted(signal);
+          const communitySession = await readSteamCommunitySession(signal);
+          const communityLogin = communitySession.login;
+          if (communityLogin.status === "logged-out") {
+            throw new SteamSessionRequiredError();
+          }
+          if (
+            communityLogin.status === "logged-in" &&
+            communityLogin.steamId64 !== storeSession.steamId64
+          ) {
+            steamSyncLogger.error(
+              "Steam Community session does not match linked SteamID64",
+              communityLogin.steamId64,
+              storeSession.steamId64
+            );
+            throw new SteamAccountMismatchError();
+          }
 
-      const communitySession = await readSteamCommunitySession(signal).catch(error => {
-        throwIfAborted(signal);
-        steamSyncLogger.error("Steam Community session unavailable; retaining previous achievement progress", {
-          errorType: error instanceof Error ? error.name : "unknown",
-        });
-        return undefined;
-      });
-      const communityLogin = communitySession?.login;
-      if (!communityLogin || communityLogin.status === "logged-out") {
-        steamSyncLogger.log("Steam Community session unavailable; preserving previous achievement progress");
-      }
-      if (
-        communityLogin?.status === "logged-in" &&
-        communityLogin.steamId64 !== token.steamId64
-      ) {
-        steamSyncLogger.error("Steam Community session does not match the linked Steam account");
-        throw new SteamAccountMismatchError();
-      }
+          const games = await this.fetchLibrary(storeSession, signal);
+          throwIfAborted(signal);
 
-      this.setState({
-        status: "running",
-        syncRunId,
-        phase: "achievements",
-        gamesFound: games.length,
-        gamesProcessed: 0,
-      });
+          this.setState({
+            status: "running",
+            syncRunId,
+            phase: "achievements",
+            gamesFound: games.length,
+            gamesProcessed: 0,
+          });
 
-      const achievementsByAppId = !communitySession || communityLogin?.status === "logged-out"
-        ? new Map<string, SteamSourceAchievement[] | undefined>()
-        : await this.fetchAchievements(token, communitySession, games, signal);
-      throwIfAborted(signal);
+          const achievementsByAppId = await this.fetchAchievements(
+            storeSession,
+            communitySession,
+            games,
+            signal
+          );
+          throwIfAborted(signal);
 
-      const snapshot = buildSteamSnapshot(games, achievementsByAppId);
-
+          return buildSteamSnapshot(games, achievementsByAppId);
+        }
+      );
       await this.publishSnapshot(syncRunId, snapshot, signal);
       snapshotPublished = true;
 
@@ -1177,7 +1177,7 @@ class SteamSyncOrchestrator {
 
       const message = getSteamSyncFailureMessage(error);
 
-      steamSyncLogger.error("Steam sync failed", { message, phase: this.state.status === "running" ? this.state.phase : this.state.status, httpStatus: getSteamSourceHttpStatus(error), errorType: error instanceof Error ? error.name : "unknown" });
+      steamSyncLogger.error("Steam sync failed", message);
       this.setState(
         isSteamReconnectRequired(message)
           ? { status: "idle", requiresReconnect: true }
