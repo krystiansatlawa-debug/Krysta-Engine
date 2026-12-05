@@ -8,7 +8,7 @@ export type CombinedAchievementDefinitionLookup = (
   shop: "steam" | "epic",
   objectId: string,
   name: string
-) => Pick<SteamAchievement, "globalUnlockPercentage" | "set"> | undefined;
+) => (Pick<SteamAchievement, "globalUnlockPercentage" | "set"> & Partial<Pick<SteamAchievement, "displayName" | "description">>) | undefined;
 
 export const createCombinedDefinitionLookup = (
   getDefinitions: (
@@ -119,6 +119,8 @@ export function presentCombinedAchievements(
       return [
         {
           ...selected,
+          displayName: definitions[0]?.definition?.displayName || selected.displayName,
+          description: definitions[0]?.definition?.description || selected.description,
           globalUnlockPercentage:
             definitions.find(
               ({ definition }) => definition?.globalUnlockPercentage != null
