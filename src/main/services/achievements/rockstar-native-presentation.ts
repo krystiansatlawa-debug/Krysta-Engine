@@ -1,4 +1,5 @@
 import { app } from "electron";
+import { db, levelKeys } from "@main/level";
 import { readdir, stat, readFile } from "node:fs/promises";
 import { join, isAbsolute } from "node:path";
 import type { SteamAchievement, UserAchievement } from "@types";
@@ -106,7 +107,21 @@ export async function presentNativeRockstarAchievements(
       });
     }
   }
-  if (!definitions || awards.some(a => !definitions.some(d => d.id === a.id)))
+  // A missing local Social Club table must not hide verified account unlocks.
+  // Never guess a Steam name from a Rockstar numeric ID or mark unknown rows as locked.
+  const language = await db.get<string, string>(levelKeys.language, { valueEncoding: "utf8" }).catch(() => undefined);
+  const polish = /^pl(?:[-_]|$)/i.test(language ?? "");
+  if (!definitions && !awards.length)
     throw Error("Rockstar achievement catalogue could not be verified against local Social Club metadata");
-  return presentRockstarAwards(definitions, awards);
+  const known = definitions ?? [];
+  const ids = new Set(known.map(row => row.id));
+  const unknown = awards.filter(award => !ids.has(award.id)).map(award => ({
+    id: award.id,
+    title: polish ? `Osiągnięcie Rockstar #${award.id}` : `Rockstar achievement #${award.id}`,
+    description: polish
+      ? "Odblokowanie potwierdzone na koncie Rockstar. Brak zweryfikowanej nazwy osiągnięcia."
+      : "Unlock verified on the Rockstar account. Achievement name could not be verified.",
+    icon: "",
+  }));
+  return presentRockstarAwards([...known, ...unknown], awards);
 }
