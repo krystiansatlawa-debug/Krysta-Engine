@@ -20,7 +20,7 @@ const mangleIdentifiers = (): Plugin => ({
     const result = await transformWithEsbuild(code, chunk.fileName, {
       loader: "js",
       format: "esm",
-      charset: "utf8",
+      charset: "ascii",
       minify: true,
     });
 
@@ -33,11 +33,11 @@ const buildSeed = randomInt(2 ** 31);
 const obfuscate = (): Plugin => ({
   name: "hydra:obfuscate",
   apply: "build",
-  generateBundle: (_options, bundle) => {
+  async generateBundle(_options, bundle) {
     for (const file of Object.values(bundle)) {
       if (file.type !== "chunk") continue;
 
-      file.code = JavaScriptObfuscator.obfuscate(file.code, {
+      const options = {
         target: "node",
         seed: buildSeed,
         compact: true,
@@ -58,7 +58,26 @@ const obfuscate = (): Plugin => ({
         debugProtection: false,
         disableConsoleOutput: false,
         sourceMap: false,
-      }).getObfuscatedCode();
+      } as const;
+      // Validate the generated JavaScript first. A parser incompatibility in
+      // the optional obfuscation pass must not mask invalid bundle syntax.
+      const normalized = await transformWithEsbuild(file.code, file.fileName, {
+        loader: "js",
+        charset: "ascii",
+        minify: false,
+      });
+      try {
+        const obfuscated = JavaScriptObfuscator.obfuscate(normalized.code, {
+          ...options,
+          stringArrayEncoding: ["base64"],
+        }).getObfuscatedCode();
+        await transformWithEsbuild(obfuscated, file.fileName, { loader: "js" });
+        file.code = obfuscated;
+      } catch {
+        // Obfuscation is not a security boundary. Keep the already minified,
+        // syntax-validated Rollup output if the third-party parser rejects it.
+        this.warn(`Obfuscation unavailable for ${file.fileName}; retaining validated minified JavaScript.`);
+      }
     }
   },
 });
