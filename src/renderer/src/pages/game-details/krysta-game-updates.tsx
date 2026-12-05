@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
+import { parseContent } from "./krysta-news-content";
 import { useTranslation } from "react-i18next";
 import { ToolsIcon } from "@primer/octicons-react";
 import "./krysta-game-updates.scss";
@@ -31,32 +33,6 @@ function rememberNews(key: string, data: NewsResult) {
   }
 }
 
-function safeImage(value: string) {
-  try {
-    const expanded = value
-      .trim()
-      .replace(
-        /\{STEAM_CLAN_IMAGE\}/gi,
-        "https://clan.fastly.steamstatic.com/images"
-      )
-      .replace(
-        /\{STEAM_APP_IMAGE\}/gi,
-        "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps"
-      )
-      .replace(/^\/\//, "https://");
-    const url = new URL(expanded);
-    if (
-      url.protocol === "https:" &&
-      /(^|\.)(steamstatic\.com|akamaihd\.net|steamcommunity\.com|steamusercontent\.com|steamcdn-a\.akamaihd\.net|steamcontent\.com)$/.test(
-        url.hostname
-      )
-    )
-      return url.href;
-  } catch {
-    /* no valid image */
-  }
-  return "";
-}
 function NewsThumbnail({
   image,
   appId,
@@ -93,82 +69,6 @@ function NewsThumbnail({
     </div>
   );
 }
-function parseContent(contents: string) {
-  const bbImages =
-    /\[img(?:\s+src\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\]\s]+))|=([^\]]+))?\]([\s\S]*?)\[\/img\]/gi;
-  let image = "";
-  const decoded = contents
-    .replace(/&quot;|&#34;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'")
-    .replace(/&amp;/gi, "&");
-  const withoutImages = decoded.replace(
-    bbImages,
-    (_match, doubleQuoted, singleQuoted, unquoted, assigned, body) => {
-      if (!image)
-        image = safeImage(
-          (
-            doubleQuoted ||
-            singleQuoted ||
-            unquoted ||
-            assigned ||
-            body ||
-            ""
-          ).trim()
-        );
-      return "\n";
-    }
-  );
-  const doc = new DOMParser().parseFromString(withoutImages, "text/html");
-  doc
-    .querySelectorAll("script,style,iframe,object,template")
-    .forEach((node) => node.remove());
-  if (!image) {
-    for (const node of doc.querySelectorAll("img")) {
-      image = safeImage(
-        node.getAttribute("src") || node.getAttribute("data-src") || ""
-      );
-      if (image) break;
-    }
-  }
-  if (!image) {
-    const clan = decoded.match(
-      /\{STEAM_CLAN_IMAGE\}\/[^\s"'<>[\]]+\.(?:jpg|jpeg|png|webp|gif)/i
-    )?.[0];
-    if (clan) image = safeImage(clan);
-  }
-  doc.querySelectorAll("br").forEach((node) => node.replaceWith("\n"));
-  doc
-    .querySelectorAll("p,li,h1,h2,h3,div")
-    .forEach((node) => node.append("\n"));
-  const content = (doc.body.textContent ?? "")
-    .replace(bbImages, "\n")
-    .replace(
-      /\[(?:\/?(?:p|h[1-6]|list|olist|quote|table|tr|br|hr))(?:[=\s][^\]]*)?\]/gi,
-      "\n"
-    )
-    .replace(/\[\*\]/g, "\n• ")
-    .replace(
-      /\[\/?(?:img|b|i|u|s|strike|spoiler|noparse|code|url|td|th|previewyoutube|youtube|video)(?:[=\s][^\]]*)?\]/gi,
-      ""
-    )
-    .replace(/[ \t]+\n/g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-  return { image, content };
-}
-
-// Extract concrete source passages, never invent changes not present in the post.
-function newsHighlights(content: string) {
-  const lines = content.split(/\n+/).flatMap((line) =>
-    line.split(/(?<=[.!?])\s+(?=[A-ZĄĆĘŁŃÓŚŹŻ])/u)
-  ).map((line) => line.replace(/^\s*[•*–-]\s*/, "").trim())
-    .filter((line) => line.length >= 20 && line.length <= 350 &&
-      !/^(hello|hi |hey |dear |witaj|cześć|thanks for|thank you|stay tuned)/i.test(line));
-  const score = (line: string) =>
-    /\b(added|introduc\w*|new|now|fixed|fixes|improved|updated|removed|changed|support|feature|dodano|dodaj\w*|now\w*|napraw\w*|popraw\w*|wprowadz\w*|umożliw\w*|zmien\w*)\b/i.test(line) ? 1 : 0;
-  return [...new Set(lines)].sort((a, b) => score(b) - score(a)).slice(0, 3);
-}
-
 export function KrystaGameUpdates({
   appId,
   title,
@@ -184,6 +84,9 @@ export function KrystaGameUpdates({
 }) {
   const { i18n } = useTranslation();
   const pl = i18n.language.startsWith("pl");
+  const [searchParams] = useSearchParams();
+  const requestedPost = searchParams.get("news");
+  const rail = useRef<HTMLDivElement>(null);
   const key = newsKey(appId, title);
   const cached = readRecentNews(key);
   const [items, setItems] = useState<News[]>(() => cached?.items ?? []);
@@ -230,9 +133,16 @@ export function KrystaGameUpdates({
     };
   }, [pl, selected]);
   const [filter, setFilter] = useState<"patch" | "event" | "news" | "all">("patch");
-  const filtered = items.filter(
+  const filtered = useMemo(() => items.filter(
     (item) => filter === "all" || item.category === filter
-  );
+  ).sort((a, b) => b.date - a.date), [items, filter]);
+  useEffect(() => {
+    if (requestedPost && items.some(item => item.id === requestedPost)) {
+      setFilter("all");
+      setExpanded(requestedPost);
+    }
+  }, [requestedPost, items]);
+  useEffect(() => { rail.current?.scrollTo({ left: 0 }); }, [filter, appId]);
   useEffect(() => {
     if (!shop || !objectId || loading || failed || filter !== "patch" || !resolved) return;
     void window.electron.krystaGameWatchDismiss(shop, objectId).catch(() => {});
@@ -350,71 +260,27 @@ export function KrystaGameUpdates({
               : "No posts in this category."}
         </p>
       ) : (
-        filtered.map((item) => {
-          const { image, content } =
-            parsedItems.get(item.id) ?? parseContent(item.contents);
-          const preview = content.replace(/\s+/g, " ").trim();
-          const local = pl && !original && translated?.id === item.id ? translated : undefined;
-          const highlights = local ? local.content.split(/\n+/).filter(Boolean).slice(0, 3) : newsHighlights(content);
-          const isPreview = /\b(preview|upcoming|roadmap|coming soon|sneak peek)\b/i.test(item.title);
-          const isPatch = item.category === "patch";
-          return (
-            <article key={item.id} className="krysta-updates__article">
-              <div className="krysta-updates__date">
-                {item.date
-                  ? new Date(item.date * 1000).toLocaleDateString(
-                      pl ? "pl-PL" : "en-US",
-                      { day: "numeric", month: "long", year: "numeric" }
-                    )
-                  : ""}
-              </div>
-              <button
-                type="button"
-                className="krysta-updates__card"
-                aria-expanded={expanded === item.id}
-                onClick={() =>
-                  setExpanded(expanded === item.id ? null : item.id)
-                }
-              >
-                <NewsThumbnail
-                  key={item.id + ":" + image + ":" + resolved}
-                  image={image}
-                  appId={resolved}
-                />
-                <div className="krysta-updates__copy">
-                  <small>
-                    {item.category === "event" ? (pl ? "WYDARZENIE / PROMOCJA" : "EVENT / PROMOTION") : isPreview && !isPatch ? (pl ? "ZAPOWIEDŹ" : "UPCOMING") : isPatch
-                      ? pl
-                        ? "AKTUALIZACJA / LISTA ZMIAN"
-                        : "UPDATE / PATCH NOTES"
-                      : pl
-                        ? "AKTUALNOŚCI GRY"
-                        : "GAME NEWS"}
-                  </small>
-                  <strong>
-                    {pl && !original && translated?.id === item.id
-                      ? translated.title
-                      : local?.title ?? item.title}
-                  </strong>
-                  <span className="krysta-updates__highlights-label">
-                    {item.category === "event" ? (pl ? "Szczegóły wydarzenia" : "Event details") : isPatch ? (pl ? "Co zmieniono w grze" : "What changed") : isPreview ? (pl ? "Co zapowiedziano" : "What is planned") : (pl ? "Najważniejsze informacje" : "Key details")}
-                    {pl && !local ? " · EN (kliknij, aby przetłumaczyć)" : ""}
-                  </span>
-                  {highlights.length ? (
-                    <span className="krysta-updates__highlights">
-                      {highlights.map((line, index) => (
-                        <span key={index}>{line}</span>
-                      ))}
-                    </span>
-                  ) : (
-                    <p>{preview.slice(0, 240)}{preview.length > 240 ? "…" : ""}</p>
-                  )}
-                </div>
-                <span aria-hidden="true">
-                  {expanded === item.id ? "−" : "+"}
-                </span>
-              </button>
-              {expanded === item.id && (
+        <>
+          <div className="krysta-news-rail__controls">
+            <button type="button" aria-label={pl ? "Poprzednie wpisy" : "Previous posts"} onClick={() => rail.current?.scrollBy({ left: -rail.current.clientWidth, behavior: "auto" })}>‹</button>
+            <button type="button" aria-label={pl ? "Następne wpisy" : "Next posts"} onClick={() => rail.current?.scrollBy({ left: rail.current.clientWidth, behavior: "auto" })}>›</button>
+          </div>
+          <div className="krysta-news-rail" ref={rail}>
+            {filtered.map(item => {
+              const { image } = parsedItems.get(item.id) ?? parseContent(item.contents);
+              return <button type="button" key={item.id} className="krysta-news-rail__tile"
+                aria-pressed={expanded === item.id} onClick={() => setExpanded(expanded === item.id ? null : item.id)}>
+                <small>{item.date ? new Date(item.date * 1000).toLocaleDateString(i18n.language) : ""}</small>
+                <NewsThumbnail key={item.id + ":" + image} image={image} appId={resolved} />
+                <strong>{pl && !original && translated?.id === item.id ? translated.title : item.title}</strong>
+                <small>{item.category === "patch" ? (pl ? "Aktualizacja" : "Update") : item.category === "event" ? (pl ? "Wydarzenie" : "Event") : (pl ? "Aktualności" : "News")}</small>
+              </button>;
+            })}
+          </div>
+                        {selected && (() => {
+            const item = selected;
+            const { content } = parsedItems.get(item.id) ?? parseContent(item.contents);
+            return (
                 <div className="krysta-updates__body">
                   {pl && translationState === "loading" && (
                     <small role="status">
@@ -451,10 +317,9 @@ export function KrystaGameUpdates({
                     </button>
                   )}
                 </div>
-              )}
-            </article>
-          );
-        })
+            );
+          })()}
+        </>
       )}
     </section>
   );
