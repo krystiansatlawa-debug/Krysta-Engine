@@ -1,4 +1,13 @@
-import { SteamSessionRequiredError, SteamSessionUnavailableError } from "./steam-store-session-config.js";
+import { SteamSessionRequiredError } from "./steam-store-session-config.js";
+
+// Compatibility for the legacy recovery helper only. Keep the upstream Hydra
+// session parser and active Steam integration unchanged.
+export class SteamSessionUnavailableError extends Error {
+  constructor() {
+    super("steam-session-unavailable");
+    this.name = "SteamSessionUnavailableError";
+  }
+}
 
 // Require two explicit logout observations before asking for credentials.
 // A missing token, transport failure, or redirect in progress is not proof of logout.
