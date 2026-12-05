@@ -93,6 +93,7 @@ export function KrystaGameUpdates({
     if (requestedPost) {
       const params = new URLSearchParams(searchParams);
       params.delete("news");
+      if (compact) params.delete("tab");
       setSearchParams(params, { replace: true });
     }
   };
@@ -105,7 +106,7 @@ export function KrystaGameUpdates({
   const [failed, setFailed] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
-  const [filter, setFilter] = useState<"patch" | "event" | "news" | "all">("all");
+  const [filter, setFilter] = useState<"patch" | "event" | "news" | "all">(compact ? "all" : "patch");
   const filtered = useMemo(() => items.filter(
     (item) => filter === "all" || item.category === filter
   ).sort((a, b) => b.date - a.date), [items, filter]);
@@ -120,9 +121,10 @@ export function KrystaGameUpdates({
     if (compact || !shop || !objectId || loading || failed || filter !== "patch" || !resolved) return;
     void window.electron.krystaGameWatchDismiss(shop, objectId).catch(() => {});
   }, [compact, shop, objectId, loading, failed, filter, resolved]);
+  const visibleItems = useMemo(() => compact ? filtered.slice(0, 20) : filtered, [compact, filtered]);
   const parsedItems = useMemo(
-    () => new Map(items.map((item) => [item.id, parseContent(item.contents)])),
-    [items]
+    () => new Map(visibleItems.map((item) => [item.id, parseContent(item.contents).image])),
+    [visibleItems]
   );
   useEffect(() => {
     let active = true;
@@ -243,8 +245,8 @@ export function KrystaGameUpdates({
             <button type="button" aria-label={pl ? "Następne wpisy" : "Next posts"} onClick={() => rail.current?.scrollBy({ left: rail.current.clientWidth, behavior: "auto" })}>›</button>
           </div>
           <div className="krysta-news-rail" ref={rail}>
-            {filtered.map(item => {
-              const { image } = parsedItems.get(item.id) ?? parseContent(item.contents);
+            {visibleItems.map(item => {
+              const image = parsedItems.get(item.id) ?? "";
               return <button type="button" key={item.id} className="krysta-news-rail__tile"
                 aria-pressed={expanded === item.id} onClick={() => setExpanded(item.id)}>
                 <small>{item.date ? new Date(item.date * 1000).toLocaleDateString(i18n.language) : ""}</small>
@@ -290,7 +292,7 @@ function NewsArticle({item, appId, pl, language, first}: {item:News; appId:strin
       {state==="unavailable" && <small role="status">Tłumaczenie niedostępne — wyświetlono oryginał.</small>}
     </header>
     <div className="krysta-news-article__text">
-      {showTranslation && translated ? <><p>{translated.content}</p>{blocks.map((block,i)=>block.type==="image"?<img key={i} src={block.src} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer"/>:null)}</>:
+      {showTranslation && translated ? <><p>{translated.content}</p>{blocks.map((block,i)=>block.type==="image"?<img key={i} src={block.src} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" onError={event=>{event.currentTarget.hidden=true;}}/>:null)}</>:
       blocks.map((block,i)=>block.type==="image"?<img key={i} src={block.src} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer"/>:block.type==="heading"?<h3 key={i}>{block.text}</h3>:<p key={i}>{block.text}</p>)}
       {/^https:\/\//i.test(item.url) && <button type="button" onClick={()=>void window.electron.openExternal(item.url)}>{pl?"Oryginalny wpis":"Original announcement"}</button>}
     </div>
@@ -301,10 +303,10 @@ function NewsDialog({items,selectedId,appId,pl,language,onClose}:{items:News[];s
   const sentinel=useRef<HTMLButtonElement>(null);
   const [limit,setLimit]=useState(1);
   const ordered=useMemo(()=>{
-    const sorted=[...items].sort((a,b)=>b.date-a.date);
+    const sorted=[...new Map(items.map(item=>[item.id,item])).values()].sort((a,b)=>b.date-a.date);
     const index=sorted.findIndex(item=>item.id===selectedId);
     if(index<0)return [];
-    return [sorted[index],...sorted.slice(index+1).filter(item=>item.category==="patch"),...sorted.slice(0,index).filter(item=>item.category==="patch")];
+    return [sorted[index],...sorted.slice(index+1).filter(item=>item.category==="patch")];
   },[items,selectedId]);
   useEffect(()=>{
     const node=dialog.current;
