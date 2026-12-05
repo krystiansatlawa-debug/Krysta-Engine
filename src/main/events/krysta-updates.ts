@@ -345,16 +345,12 @@ async function download(release: Release, signal: AbortSignal) {
       await fs.rename(tmp, file);
     }
     signal.throwIfAborted();
-    ready = { tag: release.tag, file, asset };
-    status = {
-      phase: "ready",
-      version: release.tag,
-      received: asset.size,
-      total: asset.size,
-    };
   } finally {
     await fs.rm(tmp, { force: true }).catch(() => {});
   }
+  signal.throwIfAborted();
+  // Do not expose a ready installer until the transfer and cleanup are complete.
+  ready = { tag: release.tag, file, asset };
 }
 function deferDownload(release: Release) {
   deferredRelease = release;
@@ -420,6 +416,15 @@ function startDownload(release: Release) {
     .finally(() => {
       downloadController = null;
       downloading = null;
+      // The public ready phase guarantees that verifiedReadyUpdate can proceed.
+      if (ready?.tag === release.tag) {
+        status = {
+          phase: "ready",
+          version: ready.tag,
+          received: ready.asset.size,
+          total: ready.asset.size,
+        };
+      }
       resumeDeferredDownload();
     });
 }
@@ -449,7 +454,7 @@ export async function installKrystaUpdateOnQuit() {
   if (installStarted || !ready || downloading || !canDownload() || hasTrackedGamesRunning()) return;
   if (!installRequested && !(await prefs()).automatic) return;
   const selected = await verifiedReadyUpdate();
-  if (hasTrackedGamesRunning()) return;
+  if (installStarted || hasTrackedGamesRunning()) return;
   installStarted = true;
   try {
     await new Promise<void>((resolve, reject) => {
