@@ -1,4 +1,4 @@
-# Retry Krysta 1.0.74 with validated JavaScript normalization and obfuscator compatibility fallback.
+# Retry Krysta 1.0.74 without overlapping main/preload minifiers; keep syntax validation and packaged startup smoke test.
 name: Krysta Release
 # Retry 1.0.71 with isolated Epic runtime fetch fixture; retain all tests and startup validation.
 # Retry 1.0.71 with Epic startup queue regression fixture aligned; retain all release checks.
