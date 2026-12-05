@@ -739,8 +739,14 @@ ipcMain.handle(
     const key = keyFor(shop, id),
       game = await gamesSublevel.get(key);
     if (!game || game.isDeleted) return null;
+    // Do not launch EXE metadata readers or scan manifests during gameplay.
+    if (hasTrackedGamesRunning()) return null;
     // Show the local version without waiting for provider or news network calls.
     const detected = await detectVersion(game);
+    const steamBuildId = game.shop === "steam"
+      ? await readSteamUpdateState(game.objectId, await getSteamLibraryFolders(), game.executablePath).then(value => value?.buildId ?? undefined).catch(() => undefined)
+      : undefined;
+    if (hasTrackedGamesRunning()) return null;
     return serial(async () => {
       const all = await read(),
         prior = all[key],
@@ -760,7 +766,8 @@ ipcMain.handle(
         all[key] = local;
         await write(all);
       }
-      return local;
+      // Fresh local Steam manifest only; do not overwrite the monitoring baseline.
+      return { ...local, steamBuildId };
     });
   }
 );
