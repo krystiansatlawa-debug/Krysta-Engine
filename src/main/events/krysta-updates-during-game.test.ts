@@ -19,7 +19,7 @@ const url =
 const bytes = "sample installer bytes";
 const digest = "sha256:" + createHash("sha256").update(bytes).digest("hex");
 
-async function fixture(t: TestContext, blockFirstDownload = false) {
+async function fixture(t: TestContext, blockFirstDownload = false, blockCleanup = false) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "krysta-update-test-"));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   let running = false;
@@ -27,9 +27,23 @@ async function fixture(t: TestContext, blockFirstDownload = false) {
   const requests: AbortSignal[] = [];
   const installs: string[] = [];
   let quitRequested = false;
+  let cleanupStarted = false;
+  let releaseCleanup: () => void = () => {};
+  const cleanupGate = new Promise<void>(resolve => { releaseCleanup = resolve; });
+  t.after(() => releaseCleanup());
   const exports: { installKrystaUpdateOnQuit?: () => Promise<void> } = {};
   const handlers = new Map<string, (...args: unknown[]) => unknown>();
   const dependencies: Record<string, unknown> = {
+    "node:fs/promises": {
+      ...fs,
+      rm: async (...args: Parameters<typeof fs.rm>) => {
+        if (blockCleanup && String(args[0]).endsWith(".part")) {
+          cleanupStarted = true;
+          await cleanupGate;
+        }
+        return fs.rm(...args);
+      },
+    },
     "@main/services/logger": { logger: { info: () => {} } },
     "node:child_process": { spawn: (file: string) => {
       installs.push(file);
@@ -122,6 +136,8 @@ async function fixture(t: TestContext, blockFirstDownload = false) {
   return {
     requests,
     installs,
+    cleanupStarted: () => cleanupStarted,
+    releaseCleanup,
     quitRequested: () => quitRequested,
     installOnQuit: () => exports.installKrystaUpdateOnQuit!(),
     install: () => call("install"),
@@ -184,5 +200,19 @@ test("installs a verified update only once on normal quit and never while a game
   assert.equal(f.installs.length, 0);
   await f.installOnQuit();
   await f.installOnQuit();
+  assert.deepEqual(f.installs, [path.join(f.cache, name)]);
+});
+
+test("ready state is published only after installer cleanup has completed", async (t) => {
+  const f = await fixture(t, false, true);
+  await f.check();
+  await until(f.cleanupStarted);
+  assert.equal(f.status(), "downloading");
+  await assert.rejects(async () => f.install(), /No verified update ready/);
+  f.releaseCleanup();
+  await until(() => f.status() === "ready");
+  await f.install();
+  assert.equal(f.quitRequested(), true);
+  await Promise.all([f.installOnQuit(), f.installOnQuit()]);
   assert.deepEqual(f.installs, [path.join(f.cache, name)]);
 });
