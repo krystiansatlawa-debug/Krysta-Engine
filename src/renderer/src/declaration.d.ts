@@ -428,6 +428,7 @@ declare global {
       | { mode: "official" | "manual"; provider: string }
       | { mode: "local"; sha256: string; size: number }
     >;
+    krystaGameWatchNewsHistory: () => Promise<{shop: string; id: string; newsId: string; title: string; publishedAt: string}[]>;
     krystaGameWatchGet: (
       shop: string,
       id: string
