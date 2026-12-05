@@ -5,6 +5,7 @@ import { HydraApi } from "../hydra-api";
 import { mergeWithRemoteGames } from "../library-sync";
 import { steamSyncLogger } from "../logger";
 import { WindowManager } from "../window-manager";
+import { isGameBoostBackgroundSyncPaused } from "../game-boost-background-sync";
 import type {
   SteamIntegrationStatus,
   SteamGameSyncPayload,
@@ -247,6 +248,7 @@ class SteamSyncOrchestrator {
   private runPromise: Promise<void> | null = null;
   private hasEmittedFinished = false;
   private origin: SteamSyncOrigin = "manual";
+  private nextSyncAllowedAt = 0;
 
   getState() {
     return this.state;
@@ -267,7 +269,7 @@ class SteamSyncOrchestrator {
   }
 
   async start(origin: SteamSyncOrigin = "manual") {
-    if (this.state.status === "running" || this.state.status === "cancelling") {
+    if (this.runPromise || this.state.status === "running" || this.state.status === "cancelling") {
       steamSyncLogger.log(
         "Start ignored, sync already",
         this.state.status,
@@ -276,6 +278,8 @@ class SteamSyncOrchestrator {
       return this.state;
     }
 
+    if (isGameBoostBackgroundSyncPaused()) throw Error("steam-sync-paused-during-game");
+    if (Date.now() < this.nextSyncAllowedAt) throw new SteamRateLimitedError();
     this.hasEmittedFinished = false;
     this.origin = origin;
     this.abortController = new AbortController();
@@ -1175,7 +1179,10 @@ class SteamSyncOrchestrator {
         return;
       }
 
-      const message = getSteamSyncFailureMessage(error);
+      const originalMessage = getSteamSyncFailureMessage(error);
+      const limited = isSteamSourceRateLimited(error) || /importing too quickly|steam-rate-limited/i.test(originalMessage);
+      const message = limited ? "profile/steam-rate-limited" : originalMessage;
+      if (limited) this.nextSyncAllowedAt = Math.max(this.nextSyncAllowedAt, Date.now() + 60_000);
 
       steamSyncLogger.error("Steam sync failed", message);
       this.setState(
