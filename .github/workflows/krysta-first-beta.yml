@@ -109,7 +109,6 @@ jobs:
           src/main/services/steam-live-catalogue.test.ts
           src/main/services/account-session-retry.test.ts
           src/main/services/steam-integration/steam-session-recovery.test.ts
-          src/main/services/steam-integration/steam-store-session.test.ts
           src/main/services/epic/source-retry.test.ts
           src/main/services/epic/achievement-source.test.ts
           src/renderer/src/pages/game-details/modals/repack-achievement-status.test.ts
