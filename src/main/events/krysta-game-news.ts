@@ -142,7 +142,7 @@ export async function getGameNews(
   return request;
 }
 ipcMain.handle("krysta:game-news", (_event, id: unknown, title: unknown) =>
-  getGameNews(id, title)
+  hasTrackedGamesRunning() ? Promise.reject(new Error("News paused during gameplay")) : getGameNews(id, title)
 );
 
 // Local translation only: article text never leaves the computer.
