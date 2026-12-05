@@ -159,6 +159,10 @@ export function KrystaGameUpdates({
     setExpanded(null);
     if (previous) {
       setItems(previous.items);
+      if (requestedPost && previous.items.some(item => item.id === requestedPost)) {
+        setFilter("all");
+        setExpanded(requestedPost);
+      }
       setResolved(previous.appId);
       setLoading(false);
       return;
@@ -184,7 +188,7 @@ export function KrystaGameUpdates({
     return () => {
       active = false;
     };
-  }, [appId, title, retry]);
+  }, [appId, title, retry, requestedPost]);
   return (
     <section className="krysta-updates">
       <header className="krysta-updates__header">
