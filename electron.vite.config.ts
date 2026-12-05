@@ -13,21 +13,6 @@ import svgr from "vite-plugin-svgr";
 import { contentSecurityPolicy } from "./src/big-picture/vite-content-security-policy";
 import { scopeBigPictureCss } from "./src/big-picture/vite-scope-big-picture-css";
 
-const mangleIdentifiers = (): Plugin => ({
-  name: "hydra:mangle-identifiers",
-  apply: "build",
-  renderChunk: async (code, chunk) => {
-    const result = await transformWithEsbuild(code, chunk.fileName, {
-      loader: "js",
-      format: "esm",
-      charset: "ascii",
-      minify: true,
-    });
-
-    return { code: result.code, map: null };
-  },
-});
-
 const buildSeed = randomInt(2 ** 31);
 
 const obfuscate = (): Plugin => ({
@@ -40,7 +25,7 @@ const obfuscate = (): Plugin => ({
       const options = {
         target: "node",
         seed: buildSeed,
-        compact: true,
+        compact: false,
         simplify: true,
         identifierNamesGenerator: "mangled",
         renameGlobals: false,
@@ -64,7 +49,9 @@ const obfuscate = (): Plugin => ({
       const normalized = await transformWithEsbuild(file.code, file.fileName, {
         loader: "js",
         charset: "ascii",
-        minify: false,
+        minifyWhitespace: false,
+        minifyIdentifiers: false,
+        minifySyntax: false,
       });
       try {
         const obfuscated = JavaScriptObfuscator.obfuscate(normalized.code, {
@@ -74,9 +61,9 @@ const obfuscate = (): Plugin => ({
         await transformWithEsbuild(obfuscated, file.fileName, { loader: "js" });
         file.code = obfuscated;
       } catch {
-        // Obfuscation is not a security boundary. Keep the already minified,
-        // syntax-validated Rollup output if the third-party parser rejects it.
-        this.warn(`Obfuscation unavailable for ${file.fileName}; retaining validated minified JavaScript.`);
+        // Preserve the syntax-validated, non-compacted bundle on parser failure.
+        file.code = normalized.code;
+        this.warn(`Obfuscation unavailable for ${file.fileName}; retaining validated JavaScript.`);
       }
     }
   },
@@ -93,7 +80,9 @@ export default defineConfig(({ mode }) => {
   return {
     main: {
       build: {
-        minify,
+        // Avoid overlapping Vite and custom minifiers on the large main bundle.
+        // Keep ordinary line boundaries before the final obfuscation pass.
+        minify: false,
         sourcemap,
       },
       resolve: {
@@ -107,12 +96,12 @@ export default defineConfig(({ mode }) => {
       plugins: [
         externalizeDepsPlugin(),
         swcPlugin(),
-        ...(isProduction ? [mangleIdentifiers(), obfuscate()] : []),
+        ...(isProduction ? [obfuscate()] : []),
       ],
     },
     preload: {
       build: {
-        minify,
+        minify: false,
       },
       plugins: [
         externalizeDepsPlugin(),
