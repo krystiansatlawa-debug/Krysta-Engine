@@ -19,7 +19,7 @@ const dateValue = (value: string | number | undefined) => {
 function Artwork({ sources }: { sources: string[] }) {
   const [index, setIndex] = useState(0);
   return <div className="krysta-news-rail__image">
-    {sources[index] ? <img src={sources[index]} alt="" loading="lazy" onError={() => setIndex(i => i + 1)} /> : null}
+    {sources[index] ? <img src={sources[index]} alt="" loading="lazy" decoding="async" onError={() => setIndex(i => i + 1)} /> : null}
   </div>;
 }
 export function HomeNewsRail({ games, patches }: { games: LibraryGame[]; patches: Badge[] }) {
@@ -130,11 +130,11 @@ export function HomeNewsRail({ games, patches }: { games: LibraryGame[]; patches
       <div className="krysta-news-rail" ref={rail}>
         {visible.map(e => {
           const game=gameById.get(e.gameId)!;
-          const path=buildGameDetailsPath(game,{tab:"updates"});
+          const path=buildGameDetailsPath(game);
           const to=e.newsId ? path+(path.includes("?")?"&":"?")+"news="+encodeURIComponent(e.newsId) : path;
           const appId=targets.find(t => t.gameId===e.gameId)?.appId;
           const fallback=appId ? "https://cdn.cloudflare.steamstatic.com/steam/apps/"+appId+"/header.jpg" : "";
-          const sources=[e.image,fallback,game.customHeroImageUrl,game.libraryHeroImageUrl,game.coverImageUrl].map(v=>resolveImageSource(v)).filter((v):v is string=>Boolean(v));
+          const sources=[e.image,fallback,game.customHeroImageUrl,game.libraryHeroImageUrl,game.coverImageUrl].map(v=>resolveImageSource(v)).filter((v):v is string=>Boolean(v) && !/\.(?:gif|apng|webp)(?:[?#]|$)/i.test(v ?? "") && !/^data:/i.test(v ?? ""));
           return <Link key={e.key} className="krysta-news-rail__tile" to={to}>
             <small>{e.date ? new Date(e.date).toLocaleDateString(i18n.language) : (pl ? "Nowa aktualizacja" : "New update")}</small>
             <Artwork key={sources.join("|")} sources={sources} />
