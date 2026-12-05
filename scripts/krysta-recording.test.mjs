@@ -888,3 +888,15 @@ test("hardware recording starts on the first video packet even when audio is sil
   assert.equal(clip.format,"mp4");
   assert.equal(f.activeEncoders(),0);
 });
+
+test("maximum Game Boost suppresses pre-roll but preserves explicit F9 capture", async (t) => {
+  const f = await serviceFixture(t, { preSeconds: 60 }, { gameBoost: true });
+  assert.equal((await f.recordingState()).buffering, false);
+  assert.equal(f.calls.some(s => s.includes("globalThis.krystaStart(")), false);
+  await f.toggleManualRecording();
+  const startup = f.calls.find(s => s.includes("globalThis.krystaStart("));
+  assert.ok(startup);
+  assert.match(startup, /"preSeconds":0/);
+  await f.toggleManualRecording();
+  assert.equal((await f.recordingState()).recording, false);
+});
