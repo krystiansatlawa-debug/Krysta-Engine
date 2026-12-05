@@ -85,7 +85,7 @@ export function SettingsRockstar() {
     return () => { active = false; clearTimeout(timer); };
   }, [awaitingLogin, pl]);
 
-  const run = async (action: "connect" | "disconnect" | "sync" | "open" | "chooseLauncher" | "chooseGame") => {
+  const run = async (action: "connect" | "disconnect" | "sync") => {
     if (busy) return;
     setBusy(true);
     setNotice("");
@@ -99,17 +99,6 @@ export function SettingsRockstar() {
         setAwaitingLogin(false);
         await window.electron.disconnectRockstarAccount();
         setAccount(await window.electron.getRockstarAccount());
-        return;
-      }
-      if (action === "open") {
-        await window.electron.openRockstarLauncher();
-        return;
-      }
-      if (action === "chooseLauncher" || action === "chooseGame") {
-        const chosen = await (action === "chooseLauncher"
-          ? window.electron.selectRockstarLauncherFolder()
-          : window.electron.selectRockstarGameFolder());
-        if (chosen) setState(chosen);
         return;
       }
       const scan = await window.electron.scanRockstar();
@@ -168,7 +157,6 @@ export function SettingsRockstar() {
         </>
       ) : (
         <>
-          {account?.unverified && <Button theme="outline" disabled={busy || awaitingLogin} onClick={() => void run("sync")}><SyncIcon size={14} /> {pl ? "Spróbuj ponownie" : "Retry"}</Button>}
           <Button disabled={busy || awaitingLogin || state?.supported === false} onClick={() => void run("connect")}>
             <LinkExternalIcon size={14} /> {account?.requiresReconnect ? (pl ? "Połącz ponownie" : "Reconnect") : (pl ? "Połącz konto" : "Connect account")}
           </Button>
@@ -191,17 +179,6 @@ export function SettingsRockstar() {
       {awaitingLogin && <p role="status">{pl ? "Zaloguj się w oficjalnym oknie Rockstar." : "Sign in in the official Rockstar window."}</p>}
       {busy && <p role="status">{pl ? "Trwa operacja…" : "Working…"}</p>}
       {notice && <p role="status">{notice}</p>}
-      <details>
-        <summary>{pl ? "Opcje zaawansowane" : "Advanced options"}</summary>
-        <p>{pl ? "Wykryte gry" : "Detected games"}: {state?.games.length ?? 0}</p>
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-          {!account?.connected && <Button theme="outline" disabled={busy || awaitingLogin || state?.supported === false} onClick={() => void run("sync")}>{pl ? "Importuj lokalne gry" : "Import local games"}</Button>}
-          <Button theme="outline" disabled={busy || state?.supported === false} onClick={() => void run("chooseLauncher")}>{pl ? "Wskaż launcher" : "Locate launcher"}</Button>
-          <Button theme="outline" disabled={busy || state?.supported === false} onClick={() => void run("chooseGame")}>{pl ? "Dodaj folder gry" : "Add game folder"}</Button>
-          <Button theme="outline" disabled={busy || !state?.installed} onClick={() => void run("open")}>{pl ? "Otwórz launcher" : "Open launcher"}</Button>
-        </div>
-        <small>{pl ? "Odczyt osiągnięć z konta Rockstar nie zmienia osiągnięć Steam ani Epic. Interfejs Rockstar może wymagać ponownego logowania." : "Rockstar achievement reads do not modify Steam or Epic achievements. The Rockstar interface may require reauthentication."}</small>
-      </details>
     </SettingsIntegrationCard>
   );
 }
