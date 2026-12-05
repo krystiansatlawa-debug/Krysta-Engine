@@ -94,7 +94,7 @@ import { watchSteamLibraries } from "./steam-install-watcher";
 import { AchievementWatcherManager } from "../achievements/achievement-watcher-manager";
 
 const INTEGRATION_ENDPOINT = "/profile/integrations/steam";
-const ACHIEVEMENT_FETCH_CONCURRENCY = 8;
+const ACHIEVEMENT_FETCH_CONCURRENCY = 2;
 
 const idleState = (): SteamSyncState => ({ status: "idle" });
 
@@ -462,6 +462,15 @@ class SteamSyncOrchestrator {
   }
 
   private async createOrResumeRun(signal: AbortSignal) {
+    // Reuse a pending server reservation before attempting a new import.
+    // Avoid repeatedly consuming the Hydra import cooldown after a failed run.
+    const current = await HydraApi.get<SteamIntegrationStatus>(INTEGRATION_ENDPOINT, undefined, { signal });
+    if (!current.connected) throw new SteamSessionRequiredError();
+    if (current.latestSyncRun?.status === "PENDING" && current.latestSyncRun.id) {
+      steamSyncLogger.log("Reusing existing PENDING Steam import", current.latestSyncRun.id);
+      return current.latestSyncRun.id;
+    }
+    if (current.latestSyncRun?.status === "RUNNING") throw new SteamSyncInProgressError();
     steamSyncLogger.log("POST", `${INTEGRATION_ENDPOINT}/sync`);
 
     try {
@@ -877,14 +886,8 @@ class SteamSyncOrchestrator {
 
             if (isSteamRateLimitStatus(status)) {
               rateLimited = true;
-              if (trackProgress) {
-                this.setState(idleState());
-                this.emitFinished({
-                  ok: false,
-                  message: "profile/steam-rate-limited",
-                  origin: this.origin,
-                });
-              }
+              // Preserve completed reads. Missing achievement payloads are
+              // omitted, never published as confirmed zero unlocks.
             }
 
             if (status === 409) {
@@ -916,7 +919,7 @@ class SteamSyncOrchestrator {
     }
 
     if (rateLimited) {
-      throw new SteamRateLimitedError();
+      steamSyncLogger.warn("Steam achievement reads rate limited; publishing verified library and available achievements only");
     }
 
     return achievementsByAppId;
@@ -1015,10 +1018,9 @@ class SteamSyncOrchestrator {
     steamSyncLogger.log("Steam sync started");
 
     try {
-      syncRunId = await this.createOrResumeRun(signal);
+      // Verify the linked Store session and collect library data before reserving
+      // an import on Hydra. Failed source reads must not consume server import slots.
       throwIfAborted(signal);
-
-      await persistSyncRunId(syncRunId);
       this.setState({
         status: "running",
         syncRunId,
@@ -1071,6 +1073,9 @@ class SteamSyncOrchestrator {
           return buildSteamSnapshot(games, achievementsByAppId);
         }
       );
+      throwIfAborted(signal);
+      syncRunId = await this.createOrResumeRun(signal);
+      await persistSyncRunId(syncRunId);
       await this.publishSnapshot(syncRunId, snapshot, signal);
       snapshotPublished = true;
 
