@@ -371,7 +371,8 @@ const hasLinuxCompatibilityProcessMatch = (
 };
 
 export const watchProcesses = async () => {
-  startOptionalExecutableCatalogueLoad(() => GameExecutables.ensureLoaded());
+  const boosted = isGameBoostBackgroundSyncPaused();
+  if (!boosted) startOptionalExecutableCatalogueLoad(() => GameExecutables.ensureLoaded());
 
   const games = await gamesSublevel
     .values()
@@ -408,7 +409,7 @@ export const watchProcesses = async () => {
     const gameKey = levelKeys.game(game.shop, game.objectId);
     const executablePath = game.executablePath;
     if (!executablePath) {
-      if (GameExecutables.getExecutablesForGame(game.objectId)) {
+      if (!boosted && !isGameBoostBackgroundSyncPaused() && GameExecutables.getExecutablesForGame(game.objectId)) {
         await findGamePathByProcess(processMap, winePrefixMap, game.objectId);
       }
 
