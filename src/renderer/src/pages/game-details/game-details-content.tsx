@@ -134,7 +134,7 @@ export function GameDetailsContent() {
     : null;
 
   const initialTab =
-    searchParams.get("tab") === "updates" ? "updates" : "description";
+    searchParams.get("tab") === "updates" && !searchParams.get("news") ? "updates" : "description";
   const [detailTab, setDetailTab] = useState(initialTab);
   useEffect(() => {
     setDetailTab(initialTab);
@@ -620,6 +620,23 @@ export function GameDetailsContent() {
         <div className="game-details__description-container">
           <div className="game-details__description-content">
             <DescriptionHeader />
+            {!hasNSFWContentBlocked && (
+              <Suspense fallback={null}>
+                <KrystaGameUpdates compact
+                  shop={game?.shop}
+                  objectId={game?.objectId}
+                  executablePath={game?.executablePath}
+                  appId={
+                    catalogueGame?.shop === "steam"
+                      ? String(catalogueGame.objectId)
+                      : shop === "steam"
+                        ? String(objectId ?? "")
+                        : ""
+                  }
+                  title={game?.title ?? shopDetails?.name ?? ""}
+                />
+              </Suspense>
+            )}
             {game && !hasNSFWContentBlocked && (
               <Suspense fallback={null}>
                 <KrystaGameMedia key={`${game.shop}:${game.objectId}`} game={game} catalogueGame={catalogueGame} />
