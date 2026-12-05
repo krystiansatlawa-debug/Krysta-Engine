@@ -219,3 +219,7 @@
     outline-offset: 2px;
   }
 }
+
+.library-home { min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.library-home__news { min-width:0; gap:8px; }
+.library-home__news-header { display:flex; align-items:center; justify-content:space-between; gap:12px; }
