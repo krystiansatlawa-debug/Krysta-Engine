@@ -51,7 +51,7 @@ function NewsThumbnail({
             "/header.jpg",
         ]
       : [];
-  const sources = [...new Set([image, ...fallback].filter(Boolean))];
+  const sources = [...new Set([image, ...fallback].filter(value => Boolean(value) && !/\.(?:gif|apng|webp)(?:[?#]|$)/i.test(value)))];
   const [index, setIndex] = useState(0);
   const src = sources[index];
   return (
@@ -63,6 +63,7 @@ function NewsThumbnail({
           src={src}
           alt=""
           loading="lazy"
+          decoding="async"
           onError={() => setIndex((i) => i + 1)}
         />
       )}
