@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { parseContent } from "./krysta-news-content";
+import { parseContent, parseNewsBlocks } from "./krysta-news-content";
 import { useTranslation } from "react-i18next";
 import { ToolsIcon } from "@primer/octicons-react";
 import "./krysta-game-updates.scss";
@@ -75,17 +75,27 @@ export function KrystaGameUpdates({
   shop,
   objectId,
   executablePath,
+  compact = false,
 }: {
   appId: string;
   title: string;
   shop?: string;
   objectId?: string;
   executablePath?: string | null;
+  compact?: boolean;
 }) {
   const { i18n } = useTranslation();
   const pl = i18n.language.startsWith("pl");
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const requestedPost = searchParams.get("news");
+  const closeArticle = () => {
+    setExpanded(null);
+    if (requestedPost) {
+      const params = new URLSearchParams(searchParams);
+      params.delete("news");
+      setSearchParams(params, { replace: true });
+    }
+  };
   const rail = useRef<HTMLDivElement>(null);
   const key = newsKey(appId, title);
   const cached = readRecentNews(key);
@@ -95,44 +105,7 @@ export function KrystaGameUpdates({
   const [failed, setFailed] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
-  const [translated, setTranslated] = useState<{
-    id: string;
-    title: string;
-    content: string;
-  } | null>(null);
-  const [translationState, setTranslationState] = useState<
-    "idle" | "loading" | "unavailable"
-  >("idle");
-  const [original, setOriginal] = useState(false);
-  const selected = items.find((item) => item.id === expanded);
-  useEffect(() => {
-    let active = true;
-    setTranslated(null);
-    setOriginal(false);
-    setTranslationState("idle");
-    if (!pl || !selected) return;
-    setTranslationState("loading");
-    void window.electron
-      .translateKrystaNews(
-        selected.title,
-        parseContent(selected.contents).content
-      )
-      .then((result) => {
-        if (active) {
-          if (result) {
-            setTranslated({ id: selected.id, ...result });
-            setTranslationState("idle");
-          } else setTranslationState("unavailable");
-        }
-      })
-      .catch(() => {
-        if (active) setTranslationState("unavailable");
-      });
-    return () => {
-      active = false;
-    };
-  }, [pl, selected]);
-  const [filter, setFilter] = useState<"patch" | "event" | "news" | "all">("patch");
+  const [filter, setFilter] = useState<"patch" | "event" | "news" | "all">("all");
   const filtered = useMemo(() => items.filter(
     (item) => filter === "all" || item.category === filter
   ).sort((a, b) => b.date - a.date), [items, filter]);
@@ -144,9 +117,9 @@ export function KrystaGameUpdates({
   }, [requestedPost, items]);
   useEffect(() => { rail.current?.scrollTo({ left: 0 }); }, [filter, appId]);
   useEffect(() => {
-    if (!shop || !objectId || loading || failed || filter !== "patch" || !resolved) return;
+    if (compact || !shop || !objectId || loading || failed || filter !== "patch" || !resolved) return;
     void window.electron.krystaGameWatchDismiss(shop, objectId).catch(() => {});
-  }, [shop, objectId, loading, failed, filter, resolved]);
+  }, [compact, shop, objectId, loading, failed, filter, resolved]);
   const parsedItems = useMemo(
     () => new Map(items.map((item) => [item.id, parseContent(item.contents)])),
     [items]
@@ -188,14 +161,14 @@ export function KrystaGameUpdates({
     return () => {
       active = false;
     };
-  }, [appId, title, retry, requestedPost]);
+  }, [appId, title, retry]);
   return (
-    <section className="krysta-updates">
+    <section className={"krysta-updates" + (compact ? " krysta-updates--compact" : "")}>
       <header className="krysta-updates__header">
-        <h2>{pl ? "Aktualizacje i lista zmian" : "Updates and patch notes"}</h2>
+        <h2>{pl ? "Co nowego w grze" : "What’s new"}</h2>
         {resolved && <span>Steam</span>}
       </header>
-      {shop && objectId && (
+      {!compact && shop && objectId && (
         <KrystaGameWatch
           key={shop + ":" + objectId}
           shop={shop}
@@ -203,7 +176,7 @@ export function KrystaGameUpdates({
           executablePath={executablePath}
         />
       )}
-      <nav
+      {!compact && <nav
         className="krysta-game-tabs"
         aria-label={pl ? "Typ wpisów" : "Entry type"}
       >
@@ -237,7 +210,7 @@ export function KrystaGameUpdates({
             )
           </button>
         ))}
-      </nav>
+      </nav>}
       {loading ? (
         <p role="status">
           {pl ? "Pobieranie aktualizacji..." : "Loading updates..."}
@@ -273,58 +246,85 @@ export function KrystaGameUpdates({
             {filtered.map(item => {
               const { image } = parsedItems.get(item.id) ?? parseContent(item.contents);
               return <button type="button" key={item.id} className="krysta-news-rail__tile"
-                aria-pressed={expanded === item.id} onClick={() => setExpanded(expanded === item.id ? null : item.id)}>
+                aria-pressed={expanded === item.id} onClick={() => setExpanded(item.id)}>
                 <small>{item.date ? new Date(item.date * 1000).toLocaleDateString(i18n.language) : ""}</small>
                 <NewsThumbnail key={item.id + ":" + image} image={image} appId={resolved} />
-                <strong>{pl && !original && translated?.id === item.id ? translated.title : item.title}</strong>
+                <strong>{item.title}</strong>
                 <small>{item.category === "patch" ? (pl ? "Aktualizacja" : "Update") : item.category === "event" ? (pl ? "Wydarzenie" : "Event") : (pl ? "Aktualności" : "News")}</small>
               </button>;
             })}
           </div>
-                        {selected && (() => {
-            const item = selected;
-            const { content } = parsedItems.get(item.id) ?? parseContent(item.contents);
-            return (
-                <div className="krysta-updates__body">
-                  {pl && translationState === "loading" && (
-                    <small role="status">
-                      Tłumaczenie na polski… Przy pierwszym użyciu pobierany
-                      jest model językowy.
-                    </small>
-                  )}
-                  {pl && translationState === "unavailable" && (
-                    <small role="status">
-                      Tłumaczenie lokalne niedostępne — wyświetlono oryginał.
-                    </small>
-                  )}
-                  {pl && translated?.id === item.id && (
-                    <button
-                      type="button"
-                      onClick={() => setOriginal((v) => !v)}
-                    >
-                      {original ? "Pokaż tłumaczenie" : "Pokaż oryginał"}
-                    </button>
-                  )}
-                  <p>
-                    {pl && !original && translated?.id === item.id
-                      ? translated.content
-                      : content}
-                  </p>
-                  {/^https:\/\//i.test(item.url) && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void window.electron.openExternal(item.url)
-                      }
-                    >
-                      {pl ? "Oryginalny wpis" : "Original announcement"}
-                    </button>
-                  )}
-                </div>
-            );
-          })()}
+
         </>
+      )}
+      {expanded && items.some(item => item.id === expanded) && (
+        <NewsDialog key={expanded} items={items} selectedId={expanded} appId={resolved} pl={pl} language={i18n.language} onClose={closeArticle} />
       )}
     </section>
   );
+}
+
+function NewsArticle({item, appId, pl, language, first}: {item:News; appId:string|null; pl:boolean; language:string; first:boolean}) {
+  const blocks = useMemo(() => parseNewsBlocks(item.contents), [item.contents]);
+  const [translated,setTranslated] = useState<{title:string;content:string}|null>(null);
+  const [state,setState] = useState<"idle"|"loading"|"unavailable">("idle");
+  const [showTranslation,setShowTranslation] = useState(false);
+  const alive = useRef(true);
+  useEffect(() => { alive.current=true; return () => {alive.current=false;}; }, []);
+  const translate = () => {
+    if (state === "loading") return;
+    if (translated) {setShowTranslation(v=>!v);return;}
+    setState("loading");
+    void window.electron.translateKrystaNews(item.title,parseContent(item.contents).content).then(result=>{
+      if(!alive.current)return;
+      if(result){setTranslated(result);setShowTranslation(true);setState("idle");}
+      else setState("unavailable");
+    }).catch(()=>{if(alive.current)setState("unavailable");});
+  };
+  return <article className="krysta-news-article">
+    {first && <div className="krysta-news-article__hero"><NewsThumbnail image={parseContent(item.contents).image} appId={appId}/></div>}
+    <header>
+      <small>{item.category === "patch" ? (pl?"Aktualizacja":"Update") : item.category==="event"?(pl?"Wydarzenie":"Event"):(pl?"Aktualności":"News")} · {item.date ? new Date(item.date*1000).toLocaleDateString(language,{dateStyle:"long"}):""}</small>
+      <h2>{showTranslation && translated ? translated.title : item.title}</h2>
+      {pl && <button type="button" disabled={state==="loading"} onClick={translate}>{state==="loading"?"Tłumaczenie…":showTranslation?"Pokaż oryginał":"Przetłumacz na polski"}</button>}
+      {state==="unavailable" && <small role="status">Tłumaczenie niedostępne — wyświetlono oryginał.</small>}
+    </header>
+    <div className="krysta-news-article__text">
+      {showTranslation && translated ? <><p>{translated.content}</p>{blocks.map((block,i)=>block.type==="image"?<img key={i} src={block.src} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer"/>:null)}</>:
+      blocks.map((block,i)=>block.type==="image"?<img key={i} src={block.src} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer"/>:block.type==="heading"?<h3 key={i}>{block.text}</h3>:<p key={i}>{block.text}</p>)}
+      {/^https:\/\//i.test(item.url) && <button type="button" onClick={()=>void window.electron.openExternal(item.url)}>{pl?"Oryginalny wpis":"Original announcement"}</button>}
+    </div>
+  </article>;
+}
+function NewsDialog({items,selectedId,appId,pl,language,onClose}:{items:News[];selectedId:string;appId:string|null;pl:boolean;language:string;onClose:()=>void}) {
+  const dialog=useRef<HTMLDialogElement>(null);
+  const sentinel=useRef<HTMLButtonElement>(null);
+  const [limit,setLimit]=useState(1);
+  const ordered=useMemo(()=>{
+    const sorted=[...items].sort((a,b)=>b.date-a.date);
+    const index=sorted.findIndex(item=>item.id===selectedId);
+    if(index<0)return [];
+    return [sorted[index],...sorted.slice(index+1).filter(item=>item.category==="patch"),...sorted.slice(0,index).filter(item=>item.category==="patch")];
+  },[items,selectedId]);
+  useEffect(()=>{
+    const node=dialog.current;
+    if(node && !node.open)node.showModal();
+    return ()=>{if(node?.open)node.close();};
+  },[]);
+  useEffect(()=>{
+    const node=sentinel.current;
+    if(!node || !dialog.current || limit>=ordered.length || typeof IntersectionObserver==="undefined")return;
+    const observer=new IntersectionObserver(entries=>{
+      if(entries.some(entry=>entry.isIntersecting)){observer.disconnect();setLimit(n=>Math.min(n+1,ordered.length));}
+    },{root:dialog.current,rootMargin:"150px"});
+    observer.observe(node);
+    return ()=>observer.disconnect();
+  },[limit,ordered.length]);
+  return <dialog ref={dialog} className="krysta-news-dialog" aria-label={pl?"Aktualizacje gry":"Game updates"} onCancel={event=>{event.preventDefault();onClose();}} onClick={event=>{if(event.target===event.currentTarget)onClose();}}>
+    <div className="krysta-news-dialog__toolbar"><span>{pl?"Aktualizacje gry":"Game updates"}</span><button type="button" aria-label={pl?"Zamknij":"Close"} onClick={onClose}>×</button></div>
+    <div className="krysta-news-dialog__feed">
+      {ordered.slice(0,limit).map((item,i)=><NewsArticle key={item.id} item={item} appId={appId} pl={pl} language={language} first={i===0}/>)}
+      {limit<ordered.length && <button ref={sentinel} className="krysta-news-dialog__next" type="button" onClick={()=>setLimit(n=>Math.min(n+1,ordered.length))}>{pl?"Kolejna aktualizacja":"Next update"} · {ordered[limit].title} ↓</button>}
+    </div>
+  </dialog>;
 }
