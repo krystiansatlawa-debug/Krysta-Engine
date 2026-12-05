@@ -73,7 +73,7 @@ export const startMainLoop = async () => {
   );
   wrapInLoop(
     () => AchievementWatcherManager.watchAchievements(),
-    () => isGameBoostBackgroundSyncPaused() ? 30_000 : hasTrackedGamesRunning() ? INTERVALS.achievementWatcher : 10_000
+    () => hasTrackedGamesRunning() ? INTERVALS.achievementWatcher : 10_000
   );
   wrapInLoop(
     () => DownloadManager.getSeedStatus(),
