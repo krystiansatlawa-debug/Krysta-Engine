@@ -288,8 +288,9 @@ export const getUnlockedAchievements = async (
         createCombinedDefinitionLookup((sourceShop, sourceObjectId) =>
           sourceShop === shop && sourceObjectId === objectId
             ? achievementsData
-            : (AchievementMemoryStore.get(sourceShop, sourceObjectId)
-                ?.achievements ?? [])
+            : (AchievementMemoryStore.get(sourceShop, sourceObjectId)?.language === language
+                ? AchievementMemoryStore.get(sourceShop, sourceObjectId)?.achievements ?? []
+                : [])
         )
       );
     }
