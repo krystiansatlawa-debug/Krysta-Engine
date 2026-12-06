@@ -102,8 +102,10 @@ async function fetchGameNews(
       try {
         const localizedUrl = new URL("https://store.steampowered.com/events/ajaxgetbatchedpartnerevent/");
         localizedUrl.searchParams.set("announcement_gids", ids.slice(0,100).join(","));
-        localizedUrl.searchParams.set("lang_list", "polish");
+        // Steam event requests use the numeric ELanguage list (Polish, then English fallback).
+        localizedUrl.searchParams.set("lang_list", "12_0");
         localizedUrl.searchParams.set("l", "polish");
+        localizedUrl.searchParams.set("origin", "https://store.steampowered.com");
         const response = await net.fetch(localizedUrl.href, {
           headers: {"Accept-Language":"pl-PL,pl;q=0.9"},
           signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(12000)]) : AbortSignal.timeout(12000),
