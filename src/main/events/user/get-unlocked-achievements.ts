@@ -7,6 +7,7 @@ import {
 import type { GameShop, SteamAchievement, UserAchievement, UserPreferences } from "@types";
 import { registerEvent } from "../register-event";
 import { getGameAchievementData } from "@main/services/achievements/get-game-achievement-data";
+import { officialPolishSteamCatalogue } from "@main/services/achievements/steam-polish-catalogue";
 import { db, gamesSublevel, levelKeys } from "@main/level";
 import { AchievementWatcherManager } from "@main/services/achievements/achievement-watcher-manager";
 import { AchievementMemoryStore } from "@main/services/achievements/achievement-memory-store";
@@ -146,7 +147,10 @@ export const getUnlockedAchievements = async (
       readRockstarAccountAwards(title as keyof typeof rockstarAchievementTitles, observeAccount),
       getGameAchievementData(nativeGame.rockstarCatalogueId, "steam", true, valid, { timeout: 10000 }),
     ]);
-    const rows = await presentNativeRockstarAchievements(catalogue, snapshot.awards, async () => {
+    const locale = await db.get<string, string>(levelKeys.language, { valueEncoding: "utf8" }).catch(() => undefined);
+    const displayCatalogue = observeAccount ? catalogue : await officialPolishSteamCatalogue(nativeGame.rockstarCatalogueId, catalogue, locale || "en");
+    assertCurrent();
+    const rows = await presentNativeRockstarAchievements(displayCatalogue, snapshot.awards, async () => {
       assertCurrent();
       const english = await HydraApi.get<SteamAchievement[]>(
         `/games/steam/${nativeGame.rockstarCatalogueId}/achievements`,
@@ -173,12 +177,17 @@ export const getUnlockedAchievements = async (
 
   assertCurrent();
 
-  const achievementsData = await getGameAchievementData(
+  const sourceDefinitions = await getGameAchievementData(
     objectId,
     shop,
     useCachedData,
     valid
   );
+  assertCurrent();
+  // Localized display is independent of the platform's unlock/sync state.
+  const achievementsData = shop === "steam" && !observeAccount
+    ? await officialPolishSteamCatalogue(objectId, sourceDefinitions, achievementLanguage)
+    : sourceDefinitions;
 
   assertCurrent();
 
@@ -310,7 +319,8 @@ export const getUnlockedAchievements = async (
         true
       ).catch(() => []);
       assertCurrent();
-      if (steamDefinitions.length > 0) catalogueAchievements = steamDefinitions;
+      if (steamDefinitions.length > 0) catalogueAchievements = observeAccount ? steamDefinitions : await officialPolishSteamCatalogue(catalogue.objectId, steamDefinitions, achievementLanguage);
+      assertCurrent();
     }
   }
   const unlockedByName = indexByUpperCaseName(displayUnlocks);
