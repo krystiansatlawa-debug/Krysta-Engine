@@ -79,6 +79,26 @@ export function newer(tag: string, base: string): boolean | null {
     (b[4] === undefined ? Infinity : Number(b[4]))
   );
 }
+async function cleanupInstalledUpdateCache() {
+  if (downloading || installStarted || hasTrackedGamesRunning()) return;
+  try {
+    const root = path.join(await fs.realpath(app.getPath("userData")),"krysta-update-cache");
+    if (await fs.realpath(root).catch(()=>null)!==root) return;
+    const installed=app.getVersion();
+    for (const name of await fs.readdir(root)) {
+      if (downloading || installStarted || hasTrackedGamesRunning()) return;
+      const match=/^krysta-launcher-(\d+\.\d+\.\d+(?:-beta\.\d+)?)-setup\.exe$/.exec(name);
+      if (!match || newer(match[1],installed)!==false) continue;
+      const file=path.join(root,name);
+      if (ready?.file===file && newer(ready.tag,installed)===true) continue;
+      const stat=await fs.lstat(file);
+      if (stat.isFile() && !stat.isSymbolicLink() && await fs.realpath(file)===file)
+        await fs.unlink(file).catch(error=>logger.warn("[Krysta Update] Installer cache cleanup deferred",error));
+    }
+  } catch(error) {
+    logger.warn("[Krysta Update] Installer cache cleanup deferred",error);
+  }
+}
 function assetFor(d: any): Asset | null {
   if (
     typeof d.tag_name !== "string" ||
@@ -479,6 +499,7 @@ async function install() {
 async function check() {
   if (current) return current;
   current = (async () => {
+    await cleanupInstalledUpdateCache();
     const version = app.getVersion(),
       krysta = await latestKrysta(),
       p = await prefs();
@@ -534,6 +555,9 @@ async function check() {
     current = null;
   }
 }
+const installedCacheCleanupTimer = setTimeout(()=>void cleanupInstalledUpdateCache(),15_000);
+installedCacheCleanupTimer.unref();
+app.once("before-quit",()=>clearTimeout(installedCacheCleanupTimer));
 ipcMain.handle("krysta:updates-check", check);
 ipcMain.handle("krysta:updates-prefs", prefs);
 ipcMain.handle("krysta:updates-status", () => ({ ...status }));

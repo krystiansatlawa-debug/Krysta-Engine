@@ -37,6 +37,8 @@ import {
   uploadCloudSnapshot,
   listRemoteCloudSnapshots,
   downloadCloudSnapshot,
+  verifyRemoteCloudSnapshot,
+  type VerifiedCacheEntry,
 } from "./krysta-cloud-accounts";
 import { AchievementMemoryStore } from "@main/services/achievements/achievement-memory-store";
 import { LocalSouvenirAssetStore, PendingGroupedSouvenirStore, PrivateAchievementCaptureStore } from "@main/services/achievements/grouped-souvenir-store";
@@ -565,6 +567,116 @@ ipcMain.handle("krysta:cloud-open-pre-update-folder", async () => {
 });
 type PendingCloudSave = {shop:GameShop; id:string; provider:"google"|"synology"; identity:string; version:string; expectedRemote:string|null; automatic?:boolean; attempts?:number; nextAttemptAt?:number};
 const pendingCloudSaves = db.sublevel<string, PendingCloudSave>("krysta-pending-cloud-saves",{valueEncoding:"json"});
+// Only app-owned direct-cloud staging folders are eligible for removal.
+// Never follow paths from a save manifest to delete original game data.
+const cacheUuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
+type DirectCacheContext = {root:string; base:string; provider:"google"|"synology"; identity:string; remoteKey:string};
+async function readDirectCacheSnapshot(ctx: DirectCacheContext, version: string): Promise<VerifiedCacheEntry[] | null> {
+  if (!cacheUuid.test(version) || !/^[a-f0-9]{64}$/.test(ctx.identity) || !/^[a-f0-9]{64}$/.test(ctx.remoteKey)) return null;
+  const userData = await fs.realpath(app.getPath("userData"));
+  const expectedRoot = path.join(userData,"krysta-direct-cache",ctx.provider,ctx.identity);
+  if (ctx.root !== expectedRoot || ctx.base !== path.join(expectedRoot,"Krysta Cloud",ctx.remoteKey)) return null;
+  const dir = path.join(ctx.base,version);
+  for (const folder of [ctx.root,ctx.base,dir]) {
+    const stat = await fs.lstat(folder);
+    if (!stat.isDirectory() || stat.isSymbolicLink() || await fs.realpath(folder) !== folder) return null;
+  }
+  const manifestPath = path.join(dir,"manifest.json");
+  const st = await fs.lstat(manifestPath);
+  if (!st.isFile() || st.isSymbolicLink() || st.size > 8*1024**2) return null;
+  const m = JSON.parse(await fs.readFile(manifestPath,"utf8"));
+  if (m.id !== version || !Array.isArray(m.files) || !m.files.length || m.files.length > 5000) return null;
+  const names = new Set<string>(["manifest.json"]);
+  const entries: VerifiedCacheEntry[] = [];
+  for (const f of m.files) {
+    if (hasTrackedGamesRunning() || isGameBoostBackgroundSyncPaused()) return null;
+    if (!f || typeof f.name !== "string" || !/^\d+$/.test(f.name) || names.has(f.name) ||
+        typeof f.original !== "string" || !Number.isSafeInteger(f.size) || f.size < 0 ||
+        typeof f.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(f.sha256)) return null;
+    const file = path.join(dir,f.name);
+    const before = await fs.lstat(file);
+    if (!before.isFile() || before.isSymbolicLink() || before.size !== f.size || await fs.realpath(file) !== file ||
+        await fileHash(file) !== f.sha256) return null;
+    const after = await fs.lstat(file);
+    if (after.size !== before.size || after.mtimeMs !== before.mtimeMs || after.ino !== before.ino) return null;
+    names.add(f.name);
+    entries.push({name:f.name,original:f.original,size:f.size,sha256:f.sha256});
+  }
+  const actual = await fs.readdir(dir);
+  if (actual.length !== names.size || actual.some(name=>!names.has(name))) return null;
+  return entries;
+}
+function sameCacheEntries(a: readonly VerifiedCacheEntry[], b: readonly VerifiedCacheEntry[]) {
+  const other = new Map(b.map(f=>[f.name,f]));
+  return a.length === b.length && other.size === b.length && a.every(f=>{
+    const match=other.get(f.name);
+    return !!match && match.original===f.original && match.size===f.size && match.sha256===f.sha256;
+  });
+}
+async function removeConfirmedCloudCache(ctx: DirectCacheContext, version:string, expected:readonly VerifiedCacheEntry[]) {
+  try {
+    if (hasTrackedGamesRunning() || isGameBoostBackgroundSyncPaused()) return;
+    for await (const pending of pendingCloudSaves.values()) {
+      if (pending.provider===ctx.provider && pending.identity===ctx.identity && pending.version===version) return;
+    }
+    const entries = await readDirectCacheSnapshot(ctx,version);
+    if (!entries || !sameCacheEntries(entries,expected) || hasTrackedGamesRunning() || isGameBoostBackgroundSyncPaused() ||
+        await directCloudIdentity(ctx.provider)!==ctx.identity) return;
+    await fs.rm(path.join(ctx.base,version),{recursive:true,force:true});
+  } catch (error) {
+    console.warn("[Krysta Cloud] Verified cache cleanup deferred",error);
+  }
+}
+
+// Migrate old direct-cloud caches gradually, never while a game is running.
+// Unknown/unique historical backups and pending uploads remain recoverable.
+let cleanupScope = "";
+let cleanupBusy = false;
+const checkedCacheFolders = new Map<string,number>();
+async function cleanupHistoricalCloudCache() {
+  if (cleanupBusy || !net.isOnline() || hasTrackedGamesRunning() || isGameBoostBackgroundSyncPaused() || launchSyncs.size) return;
+  cleanupBusy = true;
+  try {
+    const c = await config();
+    if (c.provider!=="google" && c.provider!=="synology") return;
+    const provider = c.provider;
+    const identity = await directCloudIdentity(provider);
+    if (!/^[a-f0-9]{64}$/.test(identity)) return;
+    const scope = provider+":"+identity;
+    if (cleanupScope!==scope) {cleanupScope=scope;checkedCacheFolders.clear();}
+    const root = path.join(await fs.realpath(app.getPath("userData")),"krysta-direct-cache",provider,identity);
+    const parent=path.join(root,"Krysta Cloud");
+    if (await fs.realpath(parent).catch(()=>null)!==parent) return;
+    const folders = await fs.readdir(parent);
+    const remoteKey=folders.find(name=>/^[a-f0-9]{64}$/.test(name)&&(checkedCacheFolders.get(name)??0)<=Date.now()&&!locks.has(name));
+    if (!remoteKey) return;
+    const base=path.join(parent,remoteKey);
+    await locked(remoteKey,async()=>{
+      if (await fs.realpath(base).catch(()=>null)!==base) return;
+      const ctx:DirectCacheContext={root,base,provider,identity,remoteKey};
+      const names=(await fs.readdir(base)).filter(name=>cacheUuid.test(name));
+      if (names.length) {
+        const remote=await listRemoteCloudSnapshots(provider,identity,remoteKey);
+        for (const name of names) {
+          if (hasTrackedGamesRunning() || isGameBoostBackgroundSyncPaused() || launchSyncs.size || !net.isOnline()) return;
+          if (!remote.some(m=>m.id===name)) continue;
+          let pending=false;
+          for await (const item of pendingCloudSaves.values()) {
+            if (item.provider===provider && item.identity===identity && item.version===name) {pending=true;break;}
+          }
+          if (pending) continue;
+          const entries=await readDirectCacheSnapshot(ctx,name).catch(()=>null);
+          if (!entries) continue;
+          if (await verifyRemoteCloudSnapshot(provider,identity,remoteKey,name,entries,()=>hasTrackedGamesRunning()||isGameBoostBackgroundSyncPaused()||launchSyncs.size>0))
+            await removeConfirmedCloudCache(ctx,name,entries);
+        }
+      }
+      checkedCacheFolders.set(remoteKey,Date.now()+6*60*60_000);
+    });
+  } catch (error) {
+    console.warn("[Krysta Cloud] Historical cache cleanup deferred",error);
+  } finally {cleanupBusy=false;}
+}
 let pendingCloudBusy = false;
 async function flushPendingCloudSaves() {
   if (pendingCloudBusy || !net.isOnline() || hasTrackedGamesRunning() || isGameBoostBackgroundSyncPaused()) return;
@@ -586,7 +698,21 @@ async function flushPendingCloudSaves() {
         await locked(ctx.remoteKey,async () => {
           if (hasTrackedGamesRunning()) return;
           const remote = await listRemoteCloudSnapshots(item.provider,item.identity,ctx.remoteKey);
-          if (item.provider !== "google" && remote.some(m=>m.id===item.version)) { await pendingCloudSaves.del(queueKey); if (remote[0]?.id===item.version) { await rememberPrivateSyncHead(ctx.key,item.identity,item.version).catch(error=>console.warn("[Krysta Cloud] Cannot store sync head",error)); await confirmSaveSync(ctx.key,item.identity,item.version); } await clearCloudIssue(item.identity+":"+ctx.key,"Zapisy gry"); return; }
+          const cacheCtx:DirectCacheContext={root:ctx.root,base:ctx.base,provider:item.provider,identity:item.identity,remoteKey:ctx.remoteKey};
+          if (remote.some(m=>m.id===item.version)) {
+            const entries=await readDirectCacheSnapshot(cacheCtx,item.version);
+            if (entries && await verifyRemoteCloudSnapshot(item.provider,item.identity,ctx.remoteKey,item.version,entries,()=>hasTrackedGamesRunning()||isGameBoostBackgroundSyncPaused())) {
+              if (remote[0]?.id===item.version) {
+                await rememberPrivateSyncHead(ctx.key,item.identity,item.version).catch(error=>console.warn("[Krysta Cloud] Cannot store sync head",error));
+                await confirmSaveSync(ctx.key,item.identity,item.version);
+              }
+              await clearCloudIssue(item.identity+":"+ctx.key,"Zapisy gry");
+              await pendingCloudSaves.del(queueKey);
+              await removeConfirmedCloudCache(cacheCtx,item.version,entries);
+              return;
+            }
+            if (item.provider!=="google") throw Error("KRYSTA_INTEGRITY: Remote snapshot not verified");
+          }
           if (item.provider !== "google" && (remote[0]?.id ?? null) !== item.expectedRemote && remote[0]?.id !== item.version) {
             await reportCloudIssue(item.identity+":"+ctx.key,"Zapisy gry","SAVE_CONFLICT",ctx.game.title);
             await pendingCloudSaves.put(queueKey,{...item,nextAttemptAt:Date.now()+15*60_000});
@@ -634,10 +760,11 @@ async function flushPendingCloudSaves() {
           const latest = await config();
           if (hasTrackedGamesRunning() || latest.provider!==item.provider || (item.automatic && (!latest.autoBackup || !await selected(latest,"backupSaves",ctx.key)))) return;
           await uploadCloudSnapshot(item.provider,item.identity,ctx.remoteKey,item.version,dir,names, () => hasTrackedGamesRunning() || isGameBoostBackgroundSyncPaused(),ctx.game.title);
-          await pendingCloudSaves.del(queueKey);
           await rememberPrivateSyncHead(ctx.key,item.identity,item.version).catch(error=>console.warn("[Krysta Cloud] Cannot store sync head",error));
           await confirmSaveSync(ctx.key,item.identity,item.version);
           await clearCloudIssue(item.identity+":"+ctx.key,"Zapisy gry");
+          await pendingCloudSaves.del(queueKey);
+          await removeConfirmedCloudCache(cacheCtx,item.version,m.files);
         });
       } catch (error) {
         if (!hasTrackedGamesRunning() && net.isOnline()) await reportCloudIssue(item.identity+":"+levelKeys.game(item.shop,item.id),"Zapisy gry",error,"Krysta Cloud").catch(()=>{});
@@ -647,7 +774,9 @@ async function flushPendingCloudSaves() {
     }
   } finally { pendingCloudBusy = false; }
 }
-const pendingCloudTimer = setInterval(() => { void flushPendingCloudSaves().catch(()=>{}); },60_000);
+const pendingCloudTimer = setInterval(() => {
+  void flushPendingCloudSaves().then(()=>cleanupHistoricalCloudCache()).catch(()=>{});
+},60_000);
 pendingCloudTimer.unref();
 app.once("before-quit",()=>clearInterval(pendingCloudTimer));
 
@@ -745,9 +874,9 @@ async function backupGame(
       }
       if (head && head.files.length > files.length)
         throw Error("SAVE_CONFLICT: Brakuje lokalnych plików zapisów. Poprzednia kopia w chmurze została zachowana.");
-      // Legacy Google snapshots already carry SHA-256 values. Avoid a new
+      // Remote manifests with SHA-256 values avoid a new
       // upload when the verified current files match the remote manifest.
-      if (provider === "google" && head && await compareManifestHashes(files, head.files, key, signal) === true) {
+      if (head && await compareManifestHashes(files, head.files, key, signal) === true) {
         await rememberPrivateSyncHead(key,identity!,head.id).catch(()=>{});
         await confirmSaveSync(key,identity!,head.id);
         await clearCloudIssue(identity!+":"+key,"Zapisy gry");
@@ -873,10 +1002,11 @@ async function backupGame(
         if (net.isOnline()) {
           try {
             await uploadCloudSnapshot(provider,identity!,remoteKey,uuid,destination,entries.map(e=>e.name), () => !!signal?.aborted || (automatic && (hasTrackedGamesRunning() || isGameBoostBackgroundSyncPaused())),game.title);
-            await pendingCloudSaves.del(queueKey);
             await rememberPrivateSyncHead(key,identity!,uuid).catch(error=>console.warn("[Krysta Cloud] Cannot store sync head",error));
             await confirmSaveSync(key,identity!,uuid);
             await clearCloudIssue(identity!+":"+key,"Zapisy gry");
+            await pendingCloudSaves.del(queueKey);
+            await removeConfirmedCloudCache({root,base,provider,identity:identity!,remoteKey},uuid,entries);
             return true;
           } catch { /* keep the same snapshot ID for retry */ }
         }
@@ -972,23 +1102,15 @@ async function restoreGame(shop: GameShop, id: string, version: unknown, automat
     if (isTrackedGameKeyRunning(key))
       throw Error("Close the game before restoring");
     await safeDirectory(root, base);
-    const dir = path.join(base, version);
+    let dir = path.join(base, version);
+    let temporaryDownload: string | undefined;
+    try {
     if (provider && !(await fs.lstat(dir).catch(() => null))) {
-      const temp = path.join(base, ".pending-" + randomUUID());
+      const temp = path.join(base, ".restore-" + randomUUID());
       await fs.mkdir(temp);
-      try {
-        await downloadCloudSnapshot(
-          provider,
-          identity!,
-          remoteKey,
-          version,
-          temp
-        );
-        await fs.rename(temp, dir);
-      } catch (e) {
-        await fs.rm(temp, { recursive: true, force: true });
-        throw e;
-      }
+      temporaryDownload = temp;
+      await downloadCloudSnapshot(provider, identity!, remoteKey, version, temp);
+      dir = temp;
     }
     if ((await fs.realpath(dir)) !== dir)
       throw Error("Unsafe backup directory");
@@ -1232,6 +1354,9 @@ async function restoreGame(shop: GameShop, id: string, version: unknown, automat
           "Restore failed; rollback incomplete. Safety backup: " + safetyId
         );
       throw e;
+    }
+    } finally {
+      if (temporaryDownload) await fs.rm(temporaryDownload,{recursive:true,force:true}).catch(error=>console.warn("[Krysta Cloud] Restore staging cleanup deferred",error));
     }
   });
 }
@@ -2181,23 +2306,15 @@ export async function syncKrystaCloudBeforeLaunch(
         if (nativeDecision === "local-ahead" && baseRemote?.id === remote.id && latestVersion?.remoteKey===remoteKey) {uploadBeforeLaunch=true;return null;}
       }
       await safeDirectory(root, base);
-      const dir = path.join(base, remote.id);
+      let dir = path.join(base, remote.id);
+      let temporaryDownload: string | undefined;
+      try {
       if (!(await fs.lstat(dir).catch(() => null))) {
-        const temp = path.join(base, ".pending-" + randomUUID());
+        const temp = path.join(base, ".compare-" + randomUUID());
         await fs.mkdir(temp);
-        try {
-          await downloadCloudSnapshot(
-            provider,
-            identity,
-            latestVersion!.remoteKey,
-            remote.id,
-            temp
-          );
-          await fs.rename(temp, dir);
-        } catch (e) {
-          await fs.rm(temp, { recursive: true, force: true });
-          throw e;
-        }
+        temporaryDownload = temp;
+        await downloadCloudSnapshot(provider, identity, latestVersion!.remoteKey, remote.id, temp);
+        dir = temp;
       }
       if ((await fs.realpath(dir)) !== dir) throw Error("Unsafe snapshot");
       const mapping = await resolvePrivateSaveMapping(remote, shop, id, current);
@@ -2236,6 +2353,9 @@ export async function syncKrystaCloudBeforeLaunch(
         }
       }
       return same ? null : { remote, canRestore, title: game.title, automatic: nativeDecision === "restore" && canRestore && local ? {localHash:local.aggregateHash,identity} : undefined };
+      } finally {
+        if (temporaryDownload) await fs.rm(temporaryDownload,{recursive:true,force:true}).catch(error=>console.warn("[Krysta Cloud] Comparison staging cleanup deferred",error));
+      }
     });
     if (!latest) {
       if(uploadBeforeLaunch&&c.autoBackup){

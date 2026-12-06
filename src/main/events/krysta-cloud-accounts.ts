@@ -515,6 +515,11 @@ export async function uploadCloudSnapshot(
   const compress = promisify(gzip);
   async function encodedPayload(name:string):Promise<Buffer> {
     const raw = await payload(name);
+    if (name !== "manifest.json") {
+      const entry = manifest.files.find(f => f.name === name);
+      if (!entry || entry.size !== raw.length || (entry.sha256 && createHash("sha256").update(raw).digest("hex") !== entry.sha256))
+        throw Error("KRYSTA_INTEGRITY: Staged save changed before upload");
+    }
     if (name === "manifest.json") {
       return Buffer.from(JSON.stringify({...manifest,files:manifest.files.map(f=>({...f,...encoded.get(f.name)}))}));
     }
@@ -527,7 +532,7 @@ export async function uploadCloudSnapshot(
     return raw;
   }
 
-  // Commit a new snapshot before retiring older Google Drive folders. Local recovery copies are retained.
+  // Commit and verify a new snapshot before retiring older Google Drive folders.
   async function payload(name: string) {
     checkPause();
     const p = path.join(dir, name),
@@ -701,6 +706,13 @@ export async function uploadCloudSnapshot(
       if (!response.ok)
         throw Error("WebDAV upload failed (" + response.status + ")");
     }
+    // WebDAV PUT alone does not authorize discarding the local staging copy.
+    const expected = manifest.files.map(f => {
+      if (!f.sha256) throw Error("Missing snapshot checksum");
+      return {name:f.name, original:f.original, size:f.size, sha256:f.sha256};
+    });
+    if (!await verifyRemoteCloudSnapshot(provider, identity, gameKey, snapshotId, expected, shouldPause))
+      throw Error("KRYSTA_INTEGRITY: WebDAV snapshot verification failed");
   } else throw Error("Cloud account unavailable");
 }
 
@@ -973,6 +985,40 @@ export async function listRemoteCloudSnapshots(
     (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)
   );
 }
+export type VerifiedCacheEntry = { name: string; original: string; size: number; sha256: string };
+export async function verifyRemoteCloudSnapshot(
+  provider: DirectProvider,
+  identity: string,
+  gameKey: string,
+  id: string,
+  expected: readonly VerifiedCacheEntry[],
+  shouldPause: () => boolean = () => false
+): Promise<boolean> {
+  if (!uuidPattern.test(id) || shouldPause() || !expected.length) return false;
+  const remote = await remoteCloud(provider, identity, gameKey);
+  if (!remote.ids.includes(id)) return false;
+  const bytes = await remote.get(id, "manifest.json", 8 * 1024 ** 2);
+  if (!bytes) return false;
+  const m = validateRemoteManifest(JSON.parse(bytes.toString("utf8")), id);
+  const local = new Map(expected.map(f => [f.name, f]));
+  if (local.size !== expected.length || m.files.length !== expected.length) return false;
+  for (const f of m.files) {
+    if (shouldPause()) return false;
+    const entry = local.get(f.name);
+    if (!entry || entry.original !== f.original || entry.size !== f.size ||
+        entry.sha256 !== f.sha256) return false;
+    const storedSize = f.encoding === "gzip" ? f.storedSize! : f.size;
+    const stored = await remote.get(id, f.name, storedSize);
+    if (!stored || stored.length !== storedSize) return false;
+    const content = f.encoding === "gzip"
+      ? await promisify(gunzip)(stored, {maxOutputLength: f.size})
+      : stored;
+    if (content.length !== f.size || createHash("sha256").update(content).digest("hex") !== entry.sha256)
+      return false;
+  }
+  return !shouldPause() && await directCloudIdentity(provider) === identity;
+}
+
 export async function downloadCloudSnapshot(
   provider: DirectProvider,
   identity: string,
