@@ -48,25 +48,37 @@ export const getGameAchievementData = async (
     return cachedAchievements.achievements;
   }
 
-  return HydraApi.getResponse<SteamAchievement[]>(
+  // Steam's schema API uses the full language name; Epic's API retains ISO locales.
+  // Keep the memory cache keyed by the UI locale, not the transport parameter.
+  const requestLanguage = shop === "steam" && language === "pl" ? "polish" : language;
+  const getResponse = (value: string, conditional: boolean) => HydraApi.getResponse<SteamAchievement[]>(
     `/games/${shop}/${objectId}/achievements`,
-    { language },
+    { language: value },
     {
       ...requestOptions,
       ifNoneMatch:
-        cachedAchievements?.language === language
+        conditional && cachedAchievements?.language === language
           ? cachedAchievements.catalogueValidator
           : undefined,
       validateStatus: (status) =>
         (status >= 200 && status < 300) || status === 304,
     }
-  )
+  );
+  return getResponse(requestLanguage, true).then(async response => {
+    // Older Hydra backends may require the ISO code. Only fall back for an
+    // empty successful catalogue, never repeat a rate-limited request.
+    if (valid() && requestLanguage !== language && response.status !== 304 &&
+        Array.isArray(response.data) && !response.data.length)
+      return getResponse(language, false);
+    return response;
+  })
     .then(async (response) => {
       if (!valid()) return [];
       if (response.status === 304) {
         return cachedAchievements?.achievements ?? [];
       }
 
+      if (!Array.isArray(response.data)) throw Error("Invalid achievement catalogue");
       const achievements =
         response.data.length > 0 || shop === "epic"
           ? response.data
