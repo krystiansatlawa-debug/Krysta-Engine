@@ -12,3 +12,20 @@ test("uses publisher Polish announcement and preserves identifiers, date and pat
   }
   assert.deepEqual(applySteamNewsLocalization(rows,null,"440"),rows);
 });
+
+
+import { parseSteamPolishText, overlaySteamPolishText } from "./achievements/steam-polish-text.js";
+
+test("official Polish achievements preserve stable identifiers and unlock metadata", () => {
+  const hash = "a".repeat(40);
+  const icon = "https://shared.fastly.steamstatic.com/community_assets/images/apps/418370/" + hash + ".jpg";
+  const html = '<html lang="pl"><div class="achieveRow"><img src="' + icon + '"><h3>Ona żyje</h3><h5>Udaj się do Luizjany &amp; wróć.</h5></div></html>';
+  const catalogue = [{name:"ACH_1",displayName:"She's Alive",description:"Travel to Louisiana.",icon,icongray:icon,hidden:false,unlocked:true,unlockTime:123}];
+  const text = parseSteamPolishText(html,"418370");
+  assert.deepEqual(overlaySteamPolishText(catalogue,text),[{...catalogue[0],displayName:"Ona żyje",description:"Udaj się do Luizjany & wróć."}]);
+  assert.equal(parseSteamPolishText(html.replace('lang="pl"','lang="en"'),"418370").size,0);
+  assert.equal(parseSteamPolishText(html,"418371").size,0);
+  assert.deepEqual(overlaySteamPolishText(catalogue,parseSteamPolishText(html+html,"418370")),catalogue);
+  const ambiguous = [catalogue[0],{...catalogue[0],name:"ACH_2"}];
+  assert.deepEqual(overlaySteamPolishText(ambiguous,text),ambiguous);
+});
