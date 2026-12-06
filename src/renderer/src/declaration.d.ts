@@ -689,7 +689,8 @@ declare global {
     } | null>;
     getKrystaGameNews: (
       id: string,
-      title: string
+      title: string,
+      count?: 12
     ) => Promise<{
       appId: string | null;
       items: {
