@@ -622,6 +622,9 @@ async function removeConfirmedCloudCache(ctx: DirectCacheContext, version:string
     const entries = await readDirectCacheSnapshot(ctx,version);
     if (!entries || !sameCacheEntries(entries,expected) || hasTrackedGamesRunning() || isGameBoostBackgroundSyncPaused() ||
         await directCloudIdentity(ctx.provider)!==ctx.identity) return;
+    const remote = (await listRemoteCloudSnapshots(ctx.provider,ctx.identity,ctx.remoteKey)).find(m=>m.id===version);
+    if (!remote || !sameCacheEntries(entries,remote.files.flatMap(f=>f.sha256?[{name:f.name,original:f.original,size:f.size,sha256:f.sha256}]:[])) ||
+        hasTrackedGamesRunning() || isGameBoostBackgroundSyncPaused()) return;
     await fs.rm(path.join(ctx.base,version),{recursive:true,force:true});
   } catch (error) {
     console.warn("[Krysta Cloud] Verified cache cleanup deferred",error);

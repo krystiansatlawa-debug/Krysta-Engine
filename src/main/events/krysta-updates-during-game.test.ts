@@ -216,3 +216,21 @@ test("ready state is published only after installer cleanup has completed", asyn
   await Promise.all([f.installOnQuit(), f.installOnQuit()]);
   assert.deepEqual(f.installs, [path.join(f.cache, name)]);
 });
+
+
+test("removes installed and older installers, never newer files or unrelated data", async (t) => {
+  const f = await fixture(t);
+  await fs.mkdir(f.cache, {recursive:true});
+  const installed = "krysta-launcher-1.0.2-setup.exe";
+  const older = "krysta-launcher-1.0.1-setup.exe";
+  const future = "krysta-launcher-1.0.4-setup.exe";
+  const unrelated = "other.exe";
+  for (const file of [installed, older, future, unrelated]) await fs.writeFile(path.join(f.cache,file), "test");
+  f.gameRunning(true);
+  await f.check();
+  assert.deepEqual((await fs.readdir(f.cache)).sort(), [installed,older,future,unrelated].sort());
+  f.gameRunning(false);
+  await until(() => f.status() === "ready");
+  await f.check();
+  assert.deepEqual((await fs.readdir(f.cache)).sort(), [name,future,unrelated].sort());
+});

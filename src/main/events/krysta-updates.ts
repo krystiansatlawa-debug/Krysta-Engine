@@ -79,8 +79,10 @@ export function newer(tag: string, base: string): boolean | null {
     (b[4] === undefined ? Infinity : Number(b[4]))
   );
 }
+let installerCleanupBusy = false;
 async function cleanupInstalledUpdateCache() {
-  if (downloading || installStarted || hasTrackedGamesRunning()) return;
+  if (installerCleanupBusy || downloading || installStarted || hasTrackedGamesRunning()) return;
+  installerCleanupBusy = true;
   try {
     const root = path.join(await fs.realpath(app.getPath("userData")),"krysta-update-cache");
     if (await fs.realpath(root).catch(()=>null)!==root) return;
@@ -97,7 +99,7 @@ async function cleanupInstalledUpdateCache() {
     }
   } catch(error) {
     logger.warn("[Krysta Update] Installer cache cleanup deferred",error);
-  }
+  } finally {installerCleanupBusy = false;}
 }
 function assetFor(d: any): Asset | null {
   if (
@@ -555,9 +557,6 @@ async function check() {
     current = null;
   }
 }
-const installedCacheCleanupTimer = setTimeout(()=>void cleanupInstalledUpdateCache(),15_000);
-installedCacheCleanupTimer.unref();
-app.once("before-quit",()=>clearTimeout(installedCacheCleanupTimer));
 ipcMain.handle("krysta:updates-check", check);
 ipcMain.handle("krysta:updates-prefs", prefs);
 ipcMain.handle("krysta:updates-status", () => ({ ...status }));
@@ -594,6 +593,8 @@ void app.whenReady().then(() => {
       return;
     }
     checkAfterGame = false;
+    // Also clean obsolete installers when automatic updates are disabled.
+    void cleanupInstalledUpdateCache();
     void prefs()
       .then((p) => {
         if (!p.automatic) return null;
