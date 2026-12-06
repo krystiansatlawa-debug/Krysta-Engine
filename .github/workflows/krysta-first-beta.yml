@@ -1,4 +1,4 @@
-# Retry Krysta 1.0.74 with safe ESM compatibility shim insertion; retain syntax validation and startup smoke test.
+# Release Krysta 1.0.75: official localized Steam content and idle-only rotating home news refresh.
 name: Krysta Release
 # Retry 1.0.71 with isolated Epic runtime fetch fixture; retain all tests and startup validation.
 # Retry 1.0.71 with Epic startup queue regression fixture aligned; retain all release checks.
@@ -42,7 +42,7 @@ jobs:
       - name: Install dependencies
         run: yarn --frozen-lockfile
       # Validate the game-details effect cleanup fix before packaging.
-      - name: Type-check Krysta 1.0.74 Windows release
+      - name: Type-check Krysta 1.0.75 Windows release
         run: yarn typecheck
       - name: Run Windows release regressions
         run: >
@@ -147,8 +147,8 @@ jobs:
           $base = (Get-Content package.json -Raw | ConvertFrom-Json).version
           if ($base -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid Hydra base package version' }
           "MAIN_VITE_KRYSTA_HYDRA_BASE=$base" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      - name: Set Krysta 1.0.74 version
-        run: npm version 1.0.74 --no-git-tag-version --ignore-scripts
+      - name: Set Krysta 1.0.75 version
+        run: npm version 1.0.75 --no-git-tag-version --ignore-scripts
       - name: Check optional desktop Google OAuth configuration
         shell: pwsh
         env:
@@ -196,25 +196,25 @@ jobs:
       - name: Upload test installers
         uses: actions/upload-artifact@v4
         with:
-          name: Krysta-1.0.74-windows
+          name: Krysta-1.0.75-windows
           path: dist/*.exe
           if-no-files-found: error
           retention-days: 7
 
-      - name: Publish Krysta 1.0.74 stable release
+      - name: Publish Krysta 1.0.75 stable release
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.KRYSTA_RELEASE_TOKEN || github.token }}
         run: |
-          $tag = 'v1.0.74'
-          $files = @('dist/krysta-launcher-1.0.74-setup.exe', 'dist/krysta-launcher-1.0.74-portable.exe')
+          $tag = 'v1.0.75'
+          $files = @('dist/krysta-launcher-1.0.75-setup.exe', 'dist/krysta-launcher-1.0.75-portable.exe')
           foreach ($file in $files) { if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing release installer: $file" } }
           gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null
           if ($LASTEXITCODE -eq 0) { throw 'Release already exists; refusing to overwrite' }
           $hashes = $files | ForEach-Object { $h = Get-FileHash -LiteralPath $_ -Algorithm SHA256; "$($h.Hash.ToLowerInvariant())  $(Split-Path $_ -Leaf)" }
-          $hashes | Set-Content -LiteralPath 'dist/krysta-launcher-1.0.74-sha256.txt' -Encoding ascii
-          $files += 'dist/krysta-launcher-1.0.74-sha256.txt'
+          $hashes | Set-Content -LiteralPath 'dist/krysta-launcher-1.0.75-sha256.txt' -Encoding ascii
+          $files += 'dist/krysta-launcher-1.0.75-sha256.txt'
           if (Test-Path -LiteralPath 'dist/latest.yml') { $files += 'dist/latest.yml' }
           $files += @(Get-ChildItem -Path 'dist/*.blockmap' -File | ForEach-Object { $_.FullName })
-          gh release create $tag @files --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'Krysta Launcher 1.0.74 - Steam, Ubisoft i optymalizacja' --latest --notes 'Import Steam odporniejszy na ograniczenia odczytu osiagniec; mniej rownoleglych zapytan. Zachowanie zaszyfrowanej sesji Ubisoft. Polskie wpisy Steam, jesli dostepne u wydawcy, bez lokalnego tlumaczenia. Statyczne aktualnosci w Opisie, bez osobnej zakladki. Wersja lokalna gry obok pobierania. Jednorazowy odczyt historii patchy zamiast skanowania wszystkich EXE; ograniczone pobieranie aktualnosci i blokada podczas gry. Instalator i portable Windows x64.'
+          gh release create $tag @files --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'Krysta Launcher 1.0.75 - Polskie aktualnosci i osiagniecia' --latest --notes 'Automatyczne odswiezanie aktualnosci na stronie glownej co 5 minut podczas aktywnego korzystania z aplikacji; rotacyjne sprawdzanie biblioteki partiami po 8 gier i zachowanie statycznych kafelkow. Ograniczone zapytania i anulowanie pobierania aktualnosci po uruchomieniu gry. Oficjalne polskie wpisy Steam oraz nazwy i opisy osiagniec, gdy dostepne i jednoznacznie dopasowane; oryginalny tekst jako fallback, bez lokalnego tlumaczenia. Zachowane poprzednie poprawki integracji oraz Game Boost. Instalator i portable Windows x64.'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
