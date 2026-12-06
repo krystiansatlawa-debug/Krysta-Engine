@@ -141,7 +141,7 @@ export default function Home() {
         </Link>
       </header>
 
-      <HomeNewsRail games={games} patches={patches} />
+      <HomeNewsRail games={games} patches={patches} playing={Boolean(runningGameId)} />
 
       {featured && (
         <section className="library-home__featured">
