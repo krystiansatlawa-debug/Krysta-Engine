@@ -43,7 +43,9 @@ async function fetchGameNews(
   id: unknown,
   title: unknown,
   metadataOnly = false,
-  polish = true
+  polish = true,
+  count = 100,
+  signal?: AbortSignal
 ) {
   let appId = typeof id === "string" && /^\d{1,10}$/.test(id) ? id : "";
   if (!appId && typeof title === "string" && title.trim()) {
@@ -52,7 +54,7 @@ async function fetchGameNews(
     q.searchParams.set("l", "english");
     q.searchParams.set("cc", "US");
     const res = await net.fetch(q.toString(), {
-      signal: AbortSignal.timeout(15000),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000),
     });
     if (!res.ok) throw new Error("Steam search unavailable");
     const data = await res.json();
@@ -69,11 +71,11 @@ async function fetchGameNews(
     "https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/"
   );
   url.searchParams.set("appid", appId);
-  url.searchParams.set("count", "100");
+  url.searchParams.set("count", String(count));
   url.searchParams.set("maxlength", metadataOnly ? "1" : "0");
   url.searchParams.set("feeds", "steam_community_announcements");
   const res = await net.fetch(url.toString(), {
-    signal: AbortSignal.timeout(20000),
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(20000)]) : AbortSignal.timeout(20000),
   });
   if (!res.ok) throw new Error("Steam news unavailable");
   const data = await res.json();
@@ -104,7 +106,7 @@ async function fetchGameNews(
         localizedUrl.searchParams.set("l", "polish");
         const response = await net.fetch(localizedUrl.href, {
           headers: {"Accept-Language":"pl-PL,pl;q=0.9"},
-          signal: AbortSignal.timeout(12000),
+          signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(12000)]) : AbortSignal.timeout(12000),
           redirect:"error",
         });
         if (response.ok && !hasTrackedGamesRunning()) {
@@ -123,26 +125,34 @@ const newsRequests = new Map<string, Promise<NewsResult>>();
 export async function getGameNews(
   id: unknown,
   title: unknown,
-  metadataOnly = false
+  metadataOnly = false,
+  count = 100
 ): Promise<NewsResult> {
+  if (hasTrackedGamesRunning()) throw Error("News paused during gameplay");
+  count = count === 12 ? 12 : 100;
   const language = metadataOnly ? "" : await db.get<string, string>(levelKeys.language, {valueEncoding:"utf8"}).catch(() => undefined);
   const polish = !language || /^pl(?:[-_]|$)/i.test(language);
   const key = JSON.stringify([
     typeof id === "string" ? id.slice(0, 40) : "",
     typeof title === "string" ? title.slice(0, 200) : "",
-    metadataOnly, polish,
+    metadataOnly, polish, count,
   ]);
   const running = newsRequests.get(key);
   if (running) return running;
   if (newsRequests.size >= 8) throw Error("Too many concurrent news requests");
-  const request = fetchGameNews(id, title, metadataOnly, polish).finally(() =>
-    newsRequests.delete(key)
-  );
+  if (hasTrackedGamesRunning()) throw Error("News paused during gameplay");
+  const controller = new AbortController();
+  const unsubscribe = onTrackedGamesRunningChange(() => {
+    if (hasTrackedGamesRunning()) controller.abort();
+  });
+  const request = fetchGameNews(id, title, metadataOnly, polish, count, controller.signal)
+    .then(result => { controller.signal.throwIfAborted(); return result; })
+    .finally(() => { unsubscribe(); newsRequests.delete(key); });
   newsRequests.set(key, request);
   return request;
 }
-ipcMain.handle("krysta:game-news", (_event, id: unknown, title: unknown) =>
-  hasTrackedGamesRunning() ? Promise.reject(new Error("News paused during gameplay")) : getGameNews(id, title)
+ipcMain.handle("krysta:game-news", (_event, id: unknown, title: unknown, count?: unknown) =>
+  getGameNews(id, title, false, count === 12 ? 12 : 100)
 );
 
 // Local translation only: article text never leaves the computer.
