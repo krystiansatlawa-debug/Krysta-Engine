@@ -7,7 +7,6 @@ import {
 import type { GameShop, SteamAchievement, UserAchievement, UserPreferences } from "@types";
 import { registerEvent } from "../register-event";
 import { getGameAchievementData } from "@main/services/achievements/get-game-achievement-data";
-import { officialPolishSteamCatalogue } from "@main/services/achievements/steam-polish-catalogue";
 import { db, gamesSublevel, levelKeys } from "@main/level";
 import { AchievementWatcherManager } from "@main/services/achievements/achievement-watcher-manager";
 import { AchievementMemoryStore } from "@main/services/achievements/achievement-memory-store";
@@ -23,6 +22,12 @@ import {
 } from "@main/services/achievements/combined-achievement-presentation";
 
 const COMBINED_ACHIEVEMENTS_TIMEOUT_MS = 5_000;
+
+const officialPolishSteamCatalogue = async (appId: string, catalogue: SteamAchievement[], locale: string) => {
+  if (!/^pl(?:[-_]|$)/i.test(locale) || !catalogue.length) return catalogue;
+  const { officialPolishSteamCatalogue: localize } = await import("@main/services/achievements/steam-polish-catalogue");
+  return localize(appId, catalogue, locale);
+};
 
 const nativeAccountRecord = async (shop: GameShop, objectId: string) => {
   if (shop !== "steam" && shop !== "custom") return undefined;
