@@ -1,5 +1,5 @@
-//! Explicit migration of the user's previous Krysta Ubisoft session.
-//! Read-only owned-library requests; no browser cookies, passwords or token logs.
+//! Explicit migration or sign-in in Krysta's dedicated Ubisoft webview.
+//! Read-only owned-library requests; no passwords or token logs.
 //! Native encrypted session; refresh only on explicit library sync.
 use hydra_db::{Db, keys};
 use serde::{Deserialize, Serialize};
@@ -16,6 +16,12 @@ const ENDPOINT: &str = "https://public-ubiservices.ubi.com/v1/profiles/me/uplay/
 const APP_ID: &str = "f68a4bb5-608a-4ff2-8123-be8ef797e0a6";
 static SYNC: Mutex<()> = Mutex::new(());
 const SESSION: &str = "krysta-ubisoft-session-v2";
+pub const LOGIN_URL:&str="https://connect.ubisoft.com/login?appId=f68a4bb5-608a-4ff2-8123-be8ef797e0a6&genomeId=954e66a0-be1b-4aa0-9690-fb75201e4e9e&lang=en-US&nextUrl=https%3A%2F%2Fconnect.ubisoft.com%2F";
+pub fn allowed_url(raw:&str)->bool{
+    reqwest::Url::parse(raw).is_ok_and(|u|u.scheme()=="https"&&u.username().is_empty()
+        &&u.password().is_none()&&u.port_or_known_default()==Some(443)
+        &&u.host_str().is_some_and(|h|h=="ubisoft.com"||h.ends_with(".ubisoft.com")||h=="ubi.com"||h.ends_with(".ubi.com")))
+}
 const REFRESH: &str = "krysta-ubisoft-refresh-at-v2";
 
 #[derive(Debug,PartialEq,Eq)]
@@ -185,6 +191,22 @@ fn merge(db:&Db,user:&str,owned:Vec<Owned>)->Result<usize,Error>{
         Ok(count)
     })
 }
+/// Only called with the completed result of the user's dedicated official
+/// Ubisoft sign-in window. Verify ownership before replacing the native session.
+pub fn connect_and_sync(db:&Db, webview_result:&str)->Result<usize,Error>{
+    let _guard=SYNC.try_lock().map_err(|_|Error::Storage)?;
+    if webview_result.len()>MAX_SESSION as usize{return Err(Error::Invalid);}
+    let raw:Value=serde_json::from_str(webview_result).map_err(|_|Error::Invalid)?;
+    // WebView2 returns the JSON-encoded JS result.
+    let plain=raw.as_str().ok_or(Error::Invalid)?;
+    let v:Value=serde_json::from_str(plain).map_err(|_|Error::Invalid)?;
+    let account=decode_session(&json!({"account":v}).to_string())?;
+    if !hydra_safe_storage::is_encryption_available(){return Err(Error::Encryption);}
+    let games=fetch_owned(&account)?;
+    persist(db,&account)?;
+    db.delete(REFRESH).map_err(|_|Error::Storage)?;
+    merge(db,&account.user_id,games)
+}
 pub fn import_and_sync(db:&Db)->Result<usize,Error>{
     let _guard=SYNC.lock().map_err(|_|Error::Storage)?;
     let mut account=load(db)?;
@@ -209,6 +231,12 @@ mod tests{
     #[test]fn rejects_invalid_refresh_token(){
         let plain=r#"{"account":{"ticket":"t","sessionId":"s","userId":"u","nameOnPlatform":"n","rememberMeTicket":""}}"#;
         assert!(decode_session(plain).is_err());
+    }
+    #[test]fn official_login_origins(){
+        assert!(allowed_url(LOGIN_URL));
+        assert!(allowed_url("https://account.ubisoft.com/"));
+        assert!(!allowed_url("https://ubisoft.com.example.org/"));
+        assert!(!allowed_url("http://connect.ubisoft.com/"));
     }
     #[test]fn validates_old_session(){
         assert!(decode_session(r#"{"account":{"ticket":"t","sessionId":"s","userId":"u","nameOnPlatform":"n"}}"#).is_ok());

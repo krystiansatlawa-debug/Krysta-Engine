@@ -647,6 +647,9 @@ pub fn card_info(group: &Presentation, prefs: &Value, i18n: &I18n) -> CardInfo {
     .map(|k| game.number(k).unwrap_or(0.0).max(0.0))
     .sum::<f64>();
     let (label, emulator) = classics_badge(game.shop(), game.str("platform"));
+    let store_label = active.iter().find_map(|g|match library::game_source(g){
+        "ubisoft"=>Some("UBISOFT"),"rockstar"=>Some("ROCKSTAR"),"gog"=>Some("GOG"),_=>None,
+    });
     let ready = if game.shop() == "launchbox" {
         game.str("selectedDiscPath").is_some_and(|p| !p.is_empty())
     } else {
@@ -693,7 +696,9 @@ pub fn card_info(group: &Presentation, prefs: &Value, i18n: &I18n) -> CardInfo {
         concealed: game.flag("isConcealed"),
         steam_badge: steam_import && !pref(prefs, "hideSteamLibraryBadges"),
         epic_badge: epic_import && !pref(prefs, "hideEpicLibraryBadges"),
-        platform_label: if pref(prefs, "hideLibraryClassicsBadges") {
+        platform_label: if let Some(store)=store_label {
+            if pref(prefs,"hideLibraryGameBadges") {""} else {store}
+        } else if pref(prefs, "hideLibraryClassicsBadges") {
             ""
         } else {
             label.unwrap_or("")

@@ -1155,6 +1155,10 @@ fn krysta_platform_import() -> impl IntoElement {
     card.child(div().h(px(1.)).bg(theme::border()))
         .child(div().font_weight(FontWeight::MEDIUM).child(t("krysta_ubi_account")))
         .child(div().text_size(px(theme::SMALL_SIZE)).child(t("krysta_ubi_hint")))
+        .child(button("krysta-ubi-sign-in", ButtonTheme::Outline)
+            .disabled(!cfg!(windows))
+            .label(t("krysta_ubi_sign_in"))
+            .on_click(|_, _, cx| crate::services::auth_window::open_ubisoft(cx)))
         .child(button("krysta-ubi-import-account", ButtonTheme::Outline)
             .label(t("krysta_ubi_sync"))
             .on_click(|_, _, cx| {

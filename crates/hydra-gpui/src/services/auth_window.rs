@@ -148,12 +148,19 @@ fn show_window(url: String, cx: &mut App) {
 
 /// A 600x640 window, not resizable, the webview filling it.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum NativeSite { Hydra, Rockstar, Gog }
+enum NativeSite { Hydra, Rockstar, Gog, Ubisoft }
 
 #[cfg(windows)]
 pub fn open_rockstar(cx: &mut App) {
     show_native_window("https://www.rockstargames.com/".into(), NativeSite::Rockstar, cx);
 }
+
+#[cfg(windows)]
+pub fn open_ubisoft(cx: &mut App) {
+    show_native_window(hydra_core::krysta_ubisoft_account::LOGIN_URL.into(), NativeSite::Ubisoft, cx);
+}
+#[cfg(not(windows))]
+pub fn open_ubisoft(_cx: &mut App) {}
 
 #[cfg(windows)]
 pub fn open_gog(cx: &mut App) {
@@ -174,12 +181,12 @@ fn show_window(url: String, cx: &mut App) {
 fn show_native_window(url: String, site: NativeSite, cx: &mut App) {
     if OPEN.with(|o| o.borrow().is_some()) { return; }
     let external = site != NativeSite::Hydra;
-    let (width,height) = if external { (980.,760.) } else { (600.,640.) };
+    let (width,height) = match site { NativeSite::Ubisoft=>(460.,690.), NativeSite::Hydra=>(600.,640.), _=>(980.,760.) };
     let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions {
-            title: Some(match site { NativeSite::Hydra => "Hydra".into(), NativeSite::Rockstar => "Rockstar Games".into(), NativeSite::Gog => "GOG".into() }),
+            title: Some(match site { NativeSite::Hydra => "Hydra".into(), NativeSite::Rockstar => "Rockstar Games".into(), NativeSite::Gog => "GOG".into(), NativeSite::Ubisoft => "Ubisoft Connect".into() }),
             appears_transparent: false,
             traffic_light_position: None,
         }),
@@ -199,6 +206,49 @@ fn show_native_window(url: String, site: NativeSite, cx: &mut App) {
             if let Some(any) = should_close_target.get()
                 && let Some(open) = take_open_if(any)
             {
+                if site == NativeSite::Ubisoft {
+                    cx.spawn(async move |cx| {
+                        let (tx,rx)=std::sync::mpsc::sync_channel::<String>(1);
+                        let started=open._webview.as_ref().is_some_and(|view| {
+                            // This only reads the official app's completed sign-in
+                            // state inside the dedicated user-opened webview.
+                            view.evaluate_script_with_callback(
+                                "location.origin === 'https://connect.ubisoft.com' ? localStorage.getItem('PRODloginData') : null",
+                                move |result| { let _=tx.try_send(result); }
+                            ).is_ok()
+                        });
+                        let mut result=None;
+                        if started {
+                            for _ in 0..50 {
+                                match rx.try_recv(){
+                                    Ok(value)=>{result=Some(value);break;},
+                                    Err(std::sync::mpsc::TryRecvError::Disconnected)=>break,
+                                    Err(std::sync::mpsc::TryRecvError::Empty)=>{},
+                                }
+                                cx.background_executor().timer(Duration::from_millis(100)).await;
+                            }
+                        }
+                        drop(open);
+                        let _=cx.update(|cx|{
+                            let _=any.update(cx,|_,window,_|window.remove_window());
+                            focus_main(cx);
+                            let Some(result)=result else {
+                                toast::error(tr("settings.krysta_ubi_failed"),cx);return;
+                            };
+                            let db=app::db();
+                            ui_thread::spawn("krysta-ubi-sign-in",move ||hydra_core::krysta_ubisoft_account::connect_and_sync(&db,&result),|result,cx|{
+                                match result {
+                                    Ok(count)=>{
+                                        crate::shell::reload_library(cx);
+                                        toast::success(format!("{}: {count}",tr("settings.krysta_import_result")),cx);
+                                    },
+                                    Err(_)=>toast::error(tr("settings.krysta_ubi_failed"),cx),
+                                }
+                            });
+                        });
+                    }).detach();
+                    return false;
+                }
                 if site == NativeSite::Gog {
                     cx.spawn(async move |cx| {
                         // Only cookies applicable to the exact GOG library endpoint,
@@ -305,7 +355,7 @@ fn show_native_window(url: String, site: NativeSite, cx: &mut App) {
     cx.spawn(async move |cx| {
         let parent = Parent(raw);
         let directory = hydra_db::paths::native_user_data().map(|d| d.join(match site {
-            NativeSite::Hydra=>"WebView2", NativeSite::Rockstar=>"Rockstar-WebView2", NativeSite::Gog=>"GOG-WebView2",
+            NativeSite::Hydra=>"WebView2", NativeSite::Rockstar=>"Rockstar-WebView2", NativeSite::Gog=>"GOG-WebView2", NativeSite::Ubisoft=>"Ubisoft-WebView2",
         }));
         if external && directory.is_none() {
             let _=cx.update(|cx|{
@@ -326,6 +376,7 @@ fn show_native_window(url: String, site: NativeSite, cx: &mut App) {
             .with_navigation_handler(move |url| match site {
                 NativeSite::Rockstar => hydra_core::krysta_rockstar_account::allowed_url(&url),
                 NativeSite::Gog => hydra_core::krysta_gog_account::allowed_url(&url),
+                NativeSite::Ubisoft => hydra_core::krysta_ubisoft_account::allowed_url(&url),
                 NativeSite::Hydra => on_navigation_for(url, Some(any)),
             })
             .with_new_window_req_handler(move |url, features| if external {
