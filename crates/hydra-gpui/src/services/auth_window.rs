@@ -147,28 +147,39 @@ fn show_window(url: String, cx: &mut App) {
 }
 
 /// A 600x640 window, not resizable, the webview filling it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NativeSite { Hydra, Rockstar, Gog }
+
 #[cfg(windows)]
 pub fn open_rockstar(cx: &mut App) {
-    show_native_window("https://www.rockstargames.com/".into(), true, cx);
+    show_native_window("https://www.rockstargames.com/".into(), NativeSite::Rockstar, cx);
 }
+
+#[cfg(windows)]
+pub fn open_gog(cx: &mut App) {
+    show_native_window("https://www.gog.com/account".into(), NativeSite::Gog, cx);
+}
+#[cfg(not(windows))]
+pub fn open_gog(_cx: &mut App) {}
 
 #[cfg(not(windows))]
 pub fn open_rockstar(_cx: &mut App) {}
 
 #[cfg(not(target_os = "linux"))]
 fn show_window(url: String, cx: &mut App) {
-    show_native_window(url, false, cx);
+    show_native_window(url, NativeSite::Hydra, cx);
 }
 
 #[cfg(not(target_os = "linux"))]
-fn show_native_window(url: String, rockstar: bool, cx: &mut App) {
+fn show_native_window(url: String, site: NativeSite, cx: &mut App) {
     if OPEN.with(|o| o.borrow().is_some()) { return; }
-    let (width,height) = if rockstar { (980.,760.) } else { (600.,640.) };
+    let external = site != NativeSite::Hydra;
+    let (width,height) = if external { (980.,760.) } else { (600.,640.) };
     let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions {
-            title: Some(if rockstar { "Rockstar Games".into() } else { "Hydra".into() }),
+            title: Some(match site { NativeSite::Hydra => "Hydra".into(), NativeSite::Rockstar => "Rockstar Games".into(), NativeSite::Gog => "GOG".into() }),
             appears_transparent: false,
             traffic_light_position: None,
         }),
@@ -188,7 +199,38 @@ fn show_native_window(url: String, rockstar: bool, cx: &mut App) {
             if let Some(any) = should_close_target.get()
                 && let Some(open) = take_open_if(any)
             {
-                if rockstar {
+                if site == NativeSite::Gog {
+                    cx.spawn(async move |cx| {
+                        // Only cookies applicable to the exact GOG library endpoint,
+                        // from the isolated GOG webview opened by the user.
+                        let cookies = open._webview.as_ref().and_then(|view| {
+                            let cookies=view.cookies_for_url(hydra_core::krysta_gog_account::ENDPOINT).ok()?;
+                            hydra_core::krysta_gog_account::cookie_header(cookies.into_iter()
+                                .map(|c| (c.name().to_owned(),c.value().to_owned())))
+                        });
+                        drop(open);
+                        let _ = cx.update(|cx| {
+                            let _ = any.update(cx, |_, window, _| window.remove_window());
+                            focus_main(cx);
+                            let Some(cookies)=cookies else {
+                                toast::error(tr("settings.krysta_gog_import_failed"),cx);
+                                return;
+                            };
+                            let db=app::db();
+                            ui_thread::spawn("krysta-gog-owned",move || hydra_core::krysta_gog_account::sync(&db,&cookies),|result,cx| {
+                                match result {
+                                    Ok(count)=>{
+                                        crate::shell::reload_library(cx);
+                                        toast::success(format!("{}: {count}",tr("settings.krysta_import_result")),cx);
+                                    },
+                                    Err(_)=>toast::error(tr("settings.krysta_gog_import_failed"),cx),
+                                }
+                            });
+                        });
+                    }).detach();
+                    return false;
+                }
+                if site == NativeSite::Rockstar {
                     // Only inspect the dedicated, user-opened Rockstar webview.
                     // WebView2 cookie retrieval pumps messages; perform it outside
                     // the GPUI borrow. Keep the parent alive until the view drops.
@@ -223,7 +265,7 @@ fn show_native_window(url: String, rockstar: bool, cx: &mut App) {
             }
             true
         });
-        if !rockstar { super::analytics::watch(window, "window.sign_in", cx); }
+        if !external { super::analytics::watch(window, "window.sign_in", cx); }
         cx.new(|_| AuthView { attached: false })
     });
     let handle = match result {
@@ -262,8 +304,10 @@ fn show_native_window(url: String, rockstar: bool, cx: &mut App) {
     };
     cx.spawn(async move |cx| {
         let parent = Parent(raw);
-        let directory = hydra_db::paths::native_user_data().map(|d| d.join(if rockstar {"Rockstar-WebView2"} else {"WebView2"}));
-        if rockstar && directory.is_none() {
+        let directory = hydra_db::paths::native_user_data().map(|d| d.join(match site {
+            NativeSite::Hydra=>"WebView2", NativeSite::Rockstar=>"Rockstar-WebView2", NativeSite::Gog=>"GOG-WebView2",
+        }));
+        if external && directory.is_none() {
             let _=cx.update(|cx|{
                 if take_open_if(any).is_some() { let _=any.update(cx,|_,window,_|window.remove_window()); }
                 show_open_failed(cx);
@@ -279,10 +323,12 @@ fn show_native_window(url: String, rockstar: bool, cx: &mut App) {
                 position: wry::dpi::LogicalPosition::new(0.0, 0.0).into(),
                 size: wry::dpi::LogicalSize::new(width as f64, height as f64).into(),
             })
-            .with_navigation_handler(move |url| if rockstar {
-                hydra_core::krysta_rockstar_account::allowed_url(&url)
-            } else { on_navigation_for(url, Some(any)) })
-            .with_new_window_req_handler(move |url, features| if rockstar {
+            .with_navigation_handler(move |url| match site {
+                NativeSite::Rockstar => hydra_core::krysta_rockstar_account::allowed_url(&url),
+                NativeSite::Gog => hydra_core::krysta_gog_account::allowed_url(&url),
+                NativeSite::Hydra => on_navigation_for(url, Some(any)),
+            })
+            .with_new_window_req_handler(move |url, features| if external {
                 wry::NewWindowResponse::Deny
             } else { on_new_window(url, features) })
             .with_on_page_load_handler(move |event, _| {

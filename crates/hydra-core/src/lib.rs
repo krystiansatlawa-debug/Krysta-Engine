@@ -63,6 +63,7 @@ pub mod scan;
 pub mod krysta_platforms;
 pub mod krysta_ubisoft_account;
 pub mod krysta_rockstar_account;
+pub mod krysta_gog_account;
 pub mod screenshots;
 pub mod social;
 pub mod souvenir_sync;
