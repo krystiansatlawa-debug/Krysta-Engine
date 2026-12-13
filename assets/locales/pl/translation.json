@@ -931,6 +931,11 @@
   },
   "settings": {
     "krysta_private_cloud": "Krysta Cloud",
+    "krysta_local_platforms": "Dodatkowe platformy",
+    "krysta_local_platforms_hint": "Import zainstalowanych gier z rejestru Windows. Nie wymaga logowania do konta.",
+    "krysta_import_installed": "Importuj zainstalowane",
+    "krysta_import_result": "Dodano lub połączono gry",
+    "krysta_import_failed": "Import platformy nie powiódł się.",
     "krysta_cloud_manual_restore": "Krysta Cloud – przywróć najnowszą kopię",
     "krysta_cloud_restore_confirm": "Najnowsza kopia zastąpi wyłącznie rozpoznane istniejące pliki tej gry. Lokalne oryginały zostaną wcześniej zapisane w katalogu odzyskiwania. Kontynuować?",
     "krysta_cloud_restore_done": "Zapisy przywrócone. Poprzednie pliki zachowano w katalogu odzyskiwania.",

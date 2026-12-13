@@ -1049,6 +1049,7 @@ impl SettingsPage {
             .flex_col()
             .gap(px(16.))
             .child(column)
+            .child(krysta_platform_import())
             .child(krysta_cloud_status())
             // settings-context-panel__divider
             .child(div().h(px(1.)).flex_none().bg(theme::border()))
@@ -1124,4 +1125,32 @@ fn krysta_cloud_status() -> impl IntoElement {
                     );
                 }),
         )
+}
+
+fn krysta_platform_import() -> impl IntoElement {
+    use hydra_core::krysta_platforms::Store;
+    let mut card = div().p(px(17.)).flex().flex_col().gap(px(12.))
+        .rounded(px(8.)).border_1().border_color(theme::border()).bg(gpui::rgba(0x0000001f))
+        .child(div().font_weight(FontWeight::BOLD).child(t("krysta_local_platforms")))
+        .child(div().text_size(px(theme::SMALL_SIZE)).child(t("krysta_local_platforms_hint")));
+    for (store, title) in [(Store::Ubisoft, "Ubisoft Connect"), (Store::Rockstar, "Rockstar Games"), (Store::Gog, "GOG Galaxy")] {
+        card = card.child(div().flex().items_center().justify_between()
+            .child(title)
+            .child(button(format!("krysta-import-{}", store.id()), ButtonTheme::Outline)
+                .disabled(!cfg!(windows))
+                .label(t("krysta_import_installed"))
+                .on_click(move |_, _, cx| {
+                    let db = app::db();
+                    ui_thread::spawn("krysta-platform-import", move || hydra_core::krysta_platforms::import(&db, store), |result, cx| {
+                        match result {
+                            Ok(count) => {
+                                crate::shell::reload_library(cx);
+                                toast::success(format!("{}: {count}", t("krysta_import_result")), cx);
+                            }
+                            Err(_) => toast::error(t("krysta_import_failed"), cx),
+                        }
+                    });
+                })));
+    }
+    card
 }
