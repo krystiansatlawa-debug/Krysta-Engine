@@ -238,6 +238,26 @@ pub fn backup_game(ctx: &super::Ctx, game: &super::model::GameId, any_running: i
     })
 }
 
+
+pub fn recover_last_backup(ctx: &super::Ctx, game: &super::model::GameId) -> Result<std::path::PathBuf, super::krysta_private::ReadError> {
+    use super::krysta_private::ReadError;
+    use sha2::{Digest, Sha256};
+    let _guard = BACKUP.lock().map_err(|_| ReadError::Storage)?;
+    if ctx.game_running(game) { return Err(ReadError::Integrity); }
+    let provider = active_provider(&ctx.db).ok_or(ReadError::Missing)?;
+    let account = load(&ctx.db).map_err(|_| ReadError::Missing)?;
+    let account_json = match provider.as_str() {
+        "google" => serde_json::to_vec(&account.google),
+        "synology" => serde_json::to_vec(&account.synology),
+        _ => return Err(ReadError::InvalidEndpoint),
+    }.map_err(|_| ReadError::InvalidEntry)?;
+    let identity = format!("{:x}", Sha256::digest(account_json));
+    let key = format!("{:x}", Sha256::digest(game.level_key().as_bytes()));
+    let receipt = ctx.db.get_in::<serde_json::Value>(RECEIPTS, &format!("{provider}:{identity}:{key}")).ok_or(ReadError::Missing)?;
+    let id = receipt.get("id").and_then(serde_json::Value::as_str).ok_or(ReadError::Missing)?;
+    super::block_on(recover_snapshot(&ctx.db, &provider, &key, id, &ctx.user_data))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

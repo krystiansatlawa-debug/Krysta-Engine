@@ -211,6 +211,7 @@ pub fn sync_environment_changed(shop: &str, object_id: &str) {
     let Some(ctx) = hydra_cloud_save::ctx::try_ctx() else {
         return;
     };
+    if hydra_cloud_save::krysta_accounts::active_provider(&ctx.db).is_some() { return; }
     let id = GameId::new(shop, object_id);
     std::thread::spawn(move || {
         let outcome = automatic::run_detailed(

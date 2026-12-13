@@ -267,6 +267,12 @@ fn items(open: &Open, cx: &App) -> Vec<Item> {
             ]),
         );
     }
+    if has_executable && hydra_cloud_save::krysta_accounts::active_provider(&app::db()).is_some() {
+        list.push(Item::new("krysta-backup", tr("settings.krysta_cloud_manual_backup"), "cloud-arrow-up")
+            .disabled(running || deleting));
+        list.push(Item::new("krysta-recover", tr("settings.krysta_cloud_manual_recover"), "cloud-arrow-down-fill")
+            .disabled(running || deleting));
+    }
     let pinned = game.flag("isPinned");
     let mut manage = vec![
         Item::new(
@@ -732,6 +738,34 @@ fn activated(id: &str, window: &mut Window, cx: &mut App) {
             |_| {},
             cx,
         ),
+        "krysta-backup" => {
+            let id = hydra_cloud_save::model::GameId::new(game.shop(), game.object_id());
+            ui_thread::spawn("krysta-manual-backup", move || {
+                let ctx = hydra_cloud_save::ctx::try_ctx().ok_or(hydra_cloud_save::krysta_private::ReadError::Missing)?;
+                hydra_cloud_save::krysta_accounts::backup_game(&ctx, &id, || !games::running_keys().is_empty())
+            }, |result, cx| {
+                match result {
+                    Ok(true) => toast::success(tr("settings.krysta_cloud_backup_done"), cx),
+                    Ok(false) => toast::success(tr("settings.krysta_cloud_backup_skipped"), cx),
+                    Err(_) => toast::error(tr("settings.krysta_cloud_operation_failed"), cx),
+                }
+            });
+        }
+        "krysta-recover" => {
+            let id = hydra_cloud_save::model::GameId::new(game.shop(), game.object_id());
+            ui_thread::spawn("krysta-manual-recover", move || {
+                let ctx = hydra_cloud_save::ctx::try_ctx().ok_or(hydra_cloud_save::krysta_private::ReadError::Missing)?;
+                hydra_cloud_save::krysta_accounts::recover_last_backup(&ctx, &id)
+            }, |result, cx| {
+                match result {
+                    Ok(path) => {
+                        crate::game::options::reveal(&path);
+                        toast::success(tr("settings.krysta_cloud_recovery_done"), cx);
+                    }
+                    Err(_) => toast::error(tr("settings.krysta_cloud_operation_failed"), cx),
+                }
+            });
+        }
         "open-folder" => {
             if let Some(exe) = game.executable_path() {
                 crate::game::options::reveal(std::path::Path::new(exe));

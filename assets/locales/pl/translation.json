@@ -931,6 +931,12 @@
   },
   "settings": {
     "krysta_private_cloud": "Krysta Cloud",
+    "krysta_cloud_manual_backup": "Krysta Cloud – wykonaj kopię",
+    "krysta_cloud_manual_recover": "Krysta Cloud – pobierz ostatnią własną kopię",
+    "krysta_cloud_backup_done": "Kopia zweryfikowana i zapisana w chmurze.",
+    "krysta_cloud_backup_skipped": "Pominięto: brak zmian, zapisów lub gra jest uruchomiona.",
+    "krysta_cloud_recovery_done": "Kopia pobrana do katalogu odzyskiwania. Oryginały bez zmian.",
+    "krysta_cloud_operation_failed": "Operacja Krysta Cloud nie powiodła się.",
     "krysta_cloud_enable_google": "Włącz kopie po grze (Google Drive)",
     "krysta_cloud_enable_nas": "Włącz kopie po grze (Synology)",
     "krysta_cloud_disable_backup": "Wyłącz prywatne kopie",

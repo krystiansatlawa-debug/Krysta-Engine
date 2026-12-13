@@ -1,4 +1,4 @@
-//! Read-only compatibility with Krysta 1.x private cloud manifests.
+//! Compatibility with Krysta 1.x private cloud manifests and append-only backups.
 //! Downloads verified copies to a separate recovery directory, never to game paths.
 use chrono::{DateTime, FixedOffset};
 use reqwest::{Client, Response, Url};
@@ -19,6 +19,7 @@ pub struct Manifest {
     pub id: String,
     pub created_at: String,
     pub files: Vec<Entry>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<serde_json::Value>,
 }
 
@@ -28,8 +29,11 @@ pub struct Entry {
     pub name: String,
     pub original: String,
     pub size: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub encoding: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub stored_size: Option<u64>,
 }
 
@@ -507,6 +511,14 @@ mod tests {
     }
     fn parse(v: serde_json::Value) -> Result<Manifest, ReadError> {
         parse_manifest(&serde_json::to_vec(&v).unwrap(), ID)
+    }
+    #[test]
+    fn manifest_omits_absent_legacy_fields() {
+        let m = parse(fixture()).unwrap();
+        let v = serde_json::to_value(m).unwrap();
+        assert!(v.get("native").is_none());
+        assert!(v["files"][0].get("encoding").is_none());
+        assert!(v["files"][0].get("storedSize").is_none());
     }
     #[test]
     fn legacy_manifest_and_checksum() {
