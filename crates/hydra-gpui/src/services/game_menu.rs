@@ -271,7 +271,18 @@ fn items(open: &Open, cx: &App) -> Vec<Item> {
     if !hydra_cloud_save::krysta_media::archived_achievements(&app::db(),&krysta_id).is_empty(){
         list.push(Item::new("krysta-archive-achievements",tr("settings.krysta_media_private_achievements"),"folder"));
     }
-    list.push(Item::new("krysta-recordings-folder",tr("settings.krysta_media_recordings_folder"),"folder"));
+    let recordings=hydra_cloud_save::krysta_media::recording_index(&app::db(),&krysta_id);
+    let mut clips=vec![Item::new("krysta-recordings-refresh",tr("settings.krysta_recordings_refresh"),"sync").disabled(running)];
+    for clip in recordings.iter().take(30){
+        if let Some(id)=clip.get("id").and_then(Value::as_str){
+            let date=clip.get("createdAt").and_then(Value::as_str).unwrap_or("").chars().take(19).collect::<String>().replace('T'," ");
+            let duration=clip.get("duration").and_then(Value::as_f64).filter(|v|v.is_finite()&&*v>=0.).unwrap_or(0.);
+            let label=format!("{} · {:02}:{:02}",date,duration as u64/60,duration as u64%60);
+            clips.push(Item::new(format!("krysta-clip-{id}"),label,"play"));
+        }
+    }
+    clips.push(Item::new("krysta-recordings-folder",tr("settings.krysta_media_recordings_folder"),"folder"));
+    list.push(Item::new("krysta-recordings",format!("{} ({})",tr("settings.krysta_media_recordings"),recordings.len()),"play").submenu(clips));
     if hydra_cloud_save::krysta_accounts::active_provider(&app::db()).is_some() {
         list.push(Item::new("krysta-media-backup", tr("settings.krysta_media_backup"), "cloud-arrow-up").disabled(running || deleting));
         list.push(Item::new("krysta-media-recover", tr("settings.krysta_media_recover"), "cloud-arrow-down-fill").disabled(running || deleting)
@@ -758,6 +769,27 @@ fn activated(id: &str, window: &mut Window, cx: &mut App) {
         "krysta-archive-achievements" => {
             let count=hydra_cloud_save::krysta_media::archived_achievements(&app::db(),&hydra_cloud_save::model::GameId::new(game.shop(),game.object_id())).len();
             toast::success(format!("{}: {count}",tr("settings.krysta_media_private_achievements")),cx);
+        }
+        "krysta-recordings-refresh" => {
+            let game_id=hydra_cloud_save::model::GameId::new(game.shop(),game.object_id());
+            ui_thread::spawn("krysta-recordings-index",move||{
+                let ctx=hydra_cloud_save::ctx::try_ctx().ok_or(hydra_cloud_save::krysta_private::ReadError::Missing)?;
+                hydra_cloud_save::krysta_media::refresh_recording_index(&ctx,&game_id)
+            },|result,cx|match result{
+                Ok(n)=>toast::success(format!("{}: {n}",tr("settings.krysta_recordings_indexed")),cx),
+                Err(_)=>toast::error(tr("settings.krysta_cloud_operation_failed"),cx),
+            });
+        }
+        id if id.starts_with("krysta-clip-") => {
+            let clip=id.trim_start_matches("krysta-clip-").to_owned();
+            let game_id=hydra_cloud_save::model::GameId::new(game.shop(),game.object_id());
+            ui_thread::spawn("krysta-recording-open",move||{
+                let ctx=hydra_cloud_save::ctx::try_ctx().ok_or_else(||"Cloud context unavailable".to_string())?;
+                let path=hydra_cloud_save::krysta_media::recording_path(&ctx,&game_id,&clip).map_err(|e|format!("{e:?}"))?;
+                super::checkout::open_external_checked(&path.to_string_lossy())
+            },|result,cx|{
+                if result.is_err(){toast::error(tr("settings.krysta_cloud_operation_failed"),cx);}
+            });
         }
         "krysta-recordings-folder" => {
             if let Some(root)=hydra_db::paths::native_user_data(){

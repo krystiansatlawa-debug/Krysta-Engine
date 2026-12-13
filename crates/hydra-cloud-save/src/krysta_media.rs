@@ -40,6 +40,31 @@ fn recordings(ctx:&Ctx,game:&GameId,paths:&mut Vec<PathBuf>,data:&mut Vec<Value>
     for root in roots{collect_recordings(&root,game,paths,data)?;}
     Ok(())
 }
+const RECORDING_INDEX:&str="krysta-recording-index-v1";
+/// Only display metadata from the local index; never scan disks while drawing.
+pub fn recording_index(db:&Db,game:&GameId)->Vec<Value>{
+    db.get_in::<Vec<Value>>(RECORDING_INDEX,&game.level_key()).unwrap_or_default()
+        .into_iter().filter(|v|v.get("id").and_then(Value::as_str).is_some_and(|s|uuid::Uuid::parse_str(s).is_ok())).take(10000).collect()
+}
+pub fn refresh_recording_index(ctx:&Ctx,game:&GameId)->Result<usize,ReadError>{
+    if ctx.game_running(game){return Err(ReadError::Integrity);}
+    let mut paths=Vec::new();let mut data=Vec::new();
+    recordings(ctx,game,&mut paths,&mut data)?;
+    data.sort_by(|a,b|b.get("createdAt").and_then(Value::as_str).cmp(&a.get("createdAt").and_then(Value::as_str)));
+    let count=data.len();
+    ctx.db.put_in(RECORDING_INDEX,&game.level_key(),&data).map_err(|_|ReadError::Storage)?;
+    Ok(count)
+}
+/// Re-resolve the selected UUID from the trusted local recording directories,
+/// rather than executing an arbitrary path from the archive or index.
+pub fn recording_path(ctx:&Ctx,game:&GameId,id:&str)->Result<PathBuf,ReadError>{
+    if uuid::Uuid::parse_str(id).is_err(){return Err(ReadError::InvalidId);}
+    let mut paths=Vec::new();let mut data=Vec::new();
+    recordings(ctx,game,&mut paths,&mut data)?;
+    let (path,_)=paths.into_iter().zip(data).find(|(_,v)|v.get("id").and_then(Value::as_str)==Some(id)).ok_or(ReadError::Missing)?;
+    if !file(&path,&["mp4","webm"]){return Err(ReadError::InvalidEntry);}
+    Ok(path)
+}
 fn collect_recordings(root:&Path,game:&GameId,paths:&mut Vec<PathBuf>,data:&mut Vec<Value>)->Result<(),ReadError>{
     if !std::fs::symlink_metadata(&root).is_ok_and(|m|m.file_type().is_dir()){return Ok(());}
     let entries=std::fs::read_dir(&root).map_err(|_|ReadError::Storage)?;
@@ -88,7 +113,12 @@ pub fn collect(ctx:&Ctx,game:&GameId,category:&str)->Result<Option<(Vec<PathBuf>
                 }
             }
         },
-        "recordings"=>recordings(ctx,game,&mut paths,&mut data)?,
+        "recordings"=>{
+            recordings(ctx,game,&mut paths,&mut data)?;
+            let mut index=data.clone();
+            index.sort_by(|a,b|b.get("createdAt").and_then(Value::as_str).cmp(&a.get("createdAt").and_then(Value::as_str)));
+            ctx.db.put_in(RECORDING_INDEX,&game.level_key(),&index).map_err(|_|ReadError::Storage)?;
+        },
         "artwork"=>{
             for kind in ["logo","hero","grid","icon"]{
                 let (field,_)=hydra_core::artwork::manual_fields(kind);
@@ -277,6 +307,7 @@ pub fn apply_export(ctx:&Ctx,game:&GameId,category:&str,export:&Path,stopped:imp
             _=>return Err(ReadError::InvalidEntry),
         }
     }
+    if category=="recordings"{refresh_recording_index(ctx,game)?;}
     Ok(result)
 }
 #[cfg(test)]
