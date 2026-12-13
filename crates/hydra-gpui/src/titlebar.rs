@@ -1,8 +1,8 @@
 //! The 40px title bar: the Hydra mark and the navigation arrows over the
 //! sidebar, the library search, and the Windows caption buttons (hit-tested
 //! by Windows itself, so snap layouts work).
-//! No wordmark or version badge: the mark is the plain white logo, or the
-//! moving cloud one (cloud_mark.rs) for Hydra Cloud subscribers.
+//! The native Hydra layout with a Krysta wordmark for the default brand area.
+//! Hydra Cloud subscribers retain their moving cloud mark.
 //! On Linux the window has client-side decorations: the bar moves the window
 //! (double-click maximizes) and the buttons call GPUI's window actions.
 //! On macOS the traffic lights are the window controls: main.rs centers them
@@ -519,7 +519,7 @@ impl Render for TitleBar {
         // leaves its width to the update indicator
         let title_hidden = apply::font_size(slot::TITLE_BAR_TITLE) == Some(0.0);
         let mark_w = if mark && !title_hidden {
-            cloud_mark::MARK_W
+            cloud_mark::MARK_W + if self.cloud_mark.is_none() { 54.0 } else { 0.0 }
         } else {
             0.0
         };
@@ -579,7 +579,7 @@ impl Render for TitleBar {
                                             .text_color(white(1.0))
                                             .map(|d| apply::text(d, slot::TITLE_BAR_TITLE))
                                             .when(title_hidden, |d| d.hidden())
-                                            .child("Hydra"),
+                                            .child("Krysta"),
                                     )
                                 })
                                 .when(!as_text, |d| {
@@ -604,6 +604,17 @@ impl Render for TitleBar {
                                                     )
                                                     .into_any_element(),
                                             }),
+                                    )
+                                })
+                                .when(!as_text && self.cloud_mark.is_none() && !title_hidden, |d| {
+                                    d.child(
+                                        div()
+                                            .flex_none()
+                                            .text_size(px(theme::BODY_SIZE))
+                                            .font_weight(gpui::FontWeight::BOLD)
+                                            .text_color(white(1.0))
+                                            .map(|d| apply::text(d, slot::TITLE_BAR_TITLE))
+                                            .child("Krysta"),
                                     )
                                 })
                                 .children(after),
