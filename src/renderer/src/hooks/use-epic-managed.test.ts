@@ -747,6 +747,9 @@ describe("Epic managed UI lifecycle", () => {
         "./epic-install-modal": { EpicInstallModal: () => null },
         "@renderer/assets/epic-integration-logo.svg?react": () => null,
         "./repacks-modal.scss": {},
+        "./repack-achievement-status": loadModule(
+          "../pages/game-details/modals/repack-achievement-status.ts"
+        ),
         "./repack-availability": loadModule(
           "../pages/game-details/modals/repack-availability.ts"
         ),
@@ -904,6 +907,9 @@ describe("Epic managed UI lifecycle", () => {
         "./epic-install-modal": { EpicInstallModal: Install },
         "@renderer/assets/epic-integration-logo.svg?react": () => null,
         "./repacks-modal.scss": {},
+        "./repack-achievement-status": loadModule(
+          "../pages/game-details/modals/repack-achievement-status.ts"
+        ),
         "./repack-availability": loadModule(
           "../pages/game-details/modals/repack-availability.ts"
         ),
