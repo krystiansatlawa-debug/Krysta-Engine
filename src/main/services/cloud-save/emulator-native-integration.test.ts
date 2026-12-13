@@ -112,7 +112,7 @@ describe("emulator Cloud Save V2 native contract", () => {
           assert.equal(restore.actions.length, 1);
           assert.equal(
             restore.actions[0].targetPath,
-            path.join(root, scenario.target)
+            path.join(root, scenario.target).replaceAll("\\", "/")
           );
         } finally {
           rmSync(root, { recursive: true, force: true });
