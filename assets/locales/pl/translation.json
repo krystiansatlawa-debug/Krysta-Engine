@@ -930,6 +930,9 @@
     "move_down": "Przenieś w dół"
   },
   "settings": {
+    "krysta_private_cloud": "Krysta Cloud",
+    "krysta_cloud_previous_provider": "Poprzedni dostawca",
+    "krysta_cloud_migration_pending": "Prywatna synchronizacja jest nieaktywna. Dotychczasowe kopie i dane logowania pozostają bez zmian.",
     "epic_sync_partial": "Gry i czas gry zostały zsynchronizowane; synchronizacja osiągnięć dla {{count}} gier zostanie ponowiona.",
     "hide_library_steam_badges": "Ukryj odznaki połączenia z biblioteką Steam",
     "epic_games": "Epic Games",

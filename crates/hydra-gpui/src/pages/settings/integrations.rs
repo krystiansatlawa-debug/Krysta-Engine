@@ -1049,6 +1049,7 @@ impl SettingsPage {
             .flex_col()
             .gap(px(16.))
             .child(column)
+            .child(krysta_cloud_status())
             // settings-context-panel__divider
             .child(div().h(px(1.)).flex_none().bg(theme::border()))
             .child(self.debrid_panel(now, cx))
@@ -1059,4 +1060,25 @@ impl SettingsPage {
 /// The main window regained focus while the tab is open.
 pub fn on_window_focus(cx: &mut App) {
     steam::on_window_focus(cx);
+}
+
+/// Imported private-cloud settings are not active until the provider is connected.
+fn krysta_cloud_status() -> impl IntoElement {
+    let pending = app::db().get_value(hydra_db::keys::KRYSTA_PENDING_CLOUD_IMPORT);
+    let provider = match pending.as_ref().and_then(|v| v.get("provider")).and_then(Value::as_str) {
+        Some("google") => "Google Drive",
+        Some("synology") => "Synology (WebDAV)",
+        Some("local") => "Local",
+        Some("hydra") => "Hydra Cloud",
+        _ => "—",
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .p(px(12.))
+        .map(super::group_box)
+        .child(div().font_weight(FontWeight::BOLD).child(t("krysta_private_cloud")))
+        .child(div().text_size(px(theme::HINT_SIZE)).child(format!("{}: {provider}", t("krysta_cloud_previous_provider"))))
+        .child(div().text_size(px(theme::HINT_SIZE)).text_color(hex(theme::SUBTLE)).child(t("krysta_cloud_migration_pending")))
 }

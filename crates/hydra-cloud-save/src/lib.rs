@@ -70,6 +70,7 @@ pub mod environment;
 pub mod error;
 pub mod game_root;
 pub mod launch;
+pub mod krysta_private;
 pub mod merge;
 pub mod model;
 pub mod paths;

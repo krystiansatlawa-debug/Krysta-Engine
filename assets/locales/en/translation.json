@@ -1370,6 +1370,9 @@
     "extraction_pkg_keys_unavailable_description": "Connect to the internet to extract a PKG for the first time."
   },
   "settings": {
+    "krysta_private_cloud": "Krysta Cloud",
+    "krysta_cloud_previous_provider": "Previous provider",
+    "krysta_cloud_migration_pending": "Private sync is inactive. Existing backups and credentials remain unchanged.",
     "updates": "Updates",
     "update_early_access": "Get updates early",
     "update_early_access_hint": "Try new versions before everyone else. They may have more bugs.",

@@ -116,7 +116,7 @@ fn pending_cloud_preferences(value: &serde_json::Value) -> Option<serde_json::Ma
     }
     let mut pending = Map::new();
     pending.insert("provider".into(), Value::String(provider.into()));
-    for key in ["autoBackup", "syncBeforeLaunch", "backupScreenshots", "backupRecordings", "backupSaves"] {
+    for key in ["autoBackup", "syncBeforeLaunch", "backupScreenshots", "backupRecordings", "backupSaves", "backupAchievements", "backupSouvenirs", "backupArtwork"] {
         if let Some(flag) = value.get(key).and_then(Value::as_bool) {
             pending.insert(key.into(), Value::Bool(flag));
         }
