@@ -851,6 +851,26 @@ mod tests {
         parse_manifest(&serde_json::to_vec(&v).unwrap(), ID)
     }
     #[test]
+    fn media_archive_round_trip_and_stable_fingerprint(){
+        let root=std::env::temp_dir().join(format!("krysta-media-test-{}",uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let file=root.join("clip.mp4");
+        let bytes=vec![42u8;16*1024*1024+17];
+        std::fs::write(&file,&bytes).unwrap();
+        let meta=json!({"category":"recordings","version":1});
+        let first=media_snapshot(&[file.clone()],&meta,&root,||true).unwrap();
+        let second=media_snapshot(&[file],&meta,&root,||true).unwrap();
+        assert_eq!(first.fingerprint,second.fingerprint);
+        let LocalSnapshot{manifest,recovery,..}=first;
+        assert_eq!(manifest.files.len(),3);
+        let recovered=recovery.finish(&manifest).unwrap();
+        let export=export_media(&recovered).unwrap();
+        assert_eq!(std::fs::read(export.join("0000-clip.mp4")).unwrap(),bytes);
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&std::fs::read(export.join("metadata.json")).unwrap()).unwrap(),meta);
+        drop(second);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
     fn prelaunch_preserves_changed_local_and_rejects_missing_baseline(){
         let old=parse(fixture()).unwrap();
         // Fixture uses a Windows path; use a native absolute path on Unix.

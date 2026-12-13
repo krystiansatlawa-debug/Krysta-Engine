@@ -37,7 +37,8 @@ fn recordings(game:&GameId,paths:&mut Vec<PathBuf>,data:&mut Vec<Value>)->Result
     if !std::fs::symlink_metadata(&root).is_ok_and(|m|m.file_type().is_dir()){return Ok(());}
     let entries=std::fs::read_dir(&root).map_err(|_|ReadError::Storage)?;
     let key=game.level_key();
-    for entry in entries.take(10001){
+    for (index,entry) in entries.enumerate(){
+        if index>=10000{return Err(ReadError::TooLarge);}
         let entry=entry.map_err(|_|ReadError::Storage)?;
         let path=entry.path();
         if path.extension().and_then(|e|e.to_str())!=Some("json"){continue;}

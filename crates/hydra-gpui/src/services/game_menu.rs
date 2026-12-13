@@ -759,8 +759,8 @@ fn activated(id: &str, window: &mut Window, cx: &mut App) {
             });
         }
         "krysta-media-recover-achievements" | "krysta-media-recover-screenshots" | "krysta-media-recover-recordings" | "krysta-media-recover-artwork" => {
+            let category=id.strip_prefix("krysta-media-recover-").unwrap_or_default().to_owned();
             let id=hydra_cloud_save::model::GameId::new(game.shop(),game.object_id());
-            let category=action.strip_prefix("krysta-media-recover-").unwrap_or_default().to_owned();
             ui_thread::spawn("krysta-media-recover",move||{
                 let ctx=hydra_cloud_save::ctx::try_ctx().ok_or(hydra_cloud_save::krysta_private::ReadError::Missing)?;
                 hydra_cloud_save::krysta_accounts::recover_media(&ctx,&id,&category)
