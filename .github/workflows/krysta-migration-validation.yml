@@ -24,6 +24,8 @@ jobs:
       - uses: ./.github/actions/windows-deps
       - name: Validate migration and private cloud
         run: cargo test --locked -p hydra-db -p hydra-cloud-save --lib
+      - name: Test additional platform import
+        run: cargo test --locked -p hydra-core --lib krysta_platforms
       - name: Test native achievement detection
         run: cargo test --locked -p hydra-core --lib achievement
       - name: Type-check native UI

@@ -1750,6 +1750,9 @@
     "wrapped_2025": "Podsumowanie 2025"
   },
   "library": {
+    "library_ubisoft": "Ubisoft Connect",
+    "library_rockstar": "Rockstar Games",
+    "library_gog": "GOG Galaxy",
     "library": "Biblioteka",
     "hidden_games": "Schowane gry",
     "hidden_from_others_tooltip": "Tylko ty widzisz tę grę na swoim profilu i w bibliotece.",

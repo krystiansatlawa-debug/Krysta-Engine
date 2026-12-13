@@ -2726,6 +2726,9 @@
     "no_reviews": "No reviews yet"
   },
   "library": {
+    "library_ubisoft": "Ubisoft Connect",
+    "library_rockstar": "Rockstar Games",
+    "library_gog": "GOG Galaxy",
     "library": "Library",
     "hidden_games": "Concealed games",
     "hidden_from_others_tooltip": "Only you can see this game on your profile and in your library.",

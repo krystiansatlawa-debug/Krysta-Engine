@@ -1134,7 +1134,12 @@ pub fn game_source(game: &LibraryGame) -> &'static str {
     } else if game.0.get("hasActiveSteamImport") == Some(&Value::Bool(true)) {
         "steam"
     } else {
-        "hydra"
+        match game.str("krystaStore") {
+            Some("ubisoft") => "ubisoft",
+            Some("rockstar") => "rockstar",
+            Some("gog") => "gog",
+            _ => "hydra",
+        }
     }
 }
 
@@ -1189,15 +1194,13 @@ pub fn available_sources(games: &[Presentation]) -> (Vec<&'static str>, bool) {
     for group in games {
         for member in &group.members {
             set.insert(game_source(member));
-            if member.0.get("hasActiveSteamImport") == Some(&Value::Bool(true))
-                || (member.shop() == "epic" && member.flag("hasActiveEpicImport"))
-            {
+            if game_source(member) != "hydra" {
                 imported = true;
             }
         }
     }
     (
-        ["hydra", "steam", "epic"]
+        ["hydra", "steam", "epic", "ubisoft", "rockstar", "gog"]
             .into_iter()
             .filter(|s| set.contains(s))
             .collect(),

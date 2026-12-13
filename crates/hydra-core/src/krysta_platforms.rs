@@ -1,6 +1,6 @@
 //! Local Windows store import. Steam/Epic and achievement processing remain
 //! upstream. Never authenticate, scan an entire drive or execute registry data.
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use hydra_db::{Db, keys};
@@ -21,7 +21,11 @@ fn normalized(s: &str) -> String {
         .filter(|c| c.is_alphanumeric()).collect()
 }
 fn numeric_id(s: &str) -> bool { !s.is_empty() && s.len() <= 20 && s.bytes().all(|b| b.is_ascii_digit()) }
-fn path_key(p: &Path) -> String { p.to_string_lossy().replace('\\', "/").to_lowercase() }
+fn path_key(p: &Path) -> String {
+    let path = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let text = path.to_string_lossy().replace('\\', "/").to_lowercase();
+    text.strip_prefix("//?/").unwrap_or(&text).to_owned()
+}
 
 fn find_exe(folder: &Path, title: &str) -> Option<PathBuf> {
     let root = std::fs::canonicalize(folder).ok()?;
@@ -33,7 +37,7 @@ fn find_exe(folder: &Path, title: &str) -> Option<PathBuf> {
             let p = entry.path();
             if !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) { continue; }
             let name = p.file_stem()?.to_string_lossy().to_lowercase();
-            if ["unins","setup","install","crash","report","redist","benchmark","launcher","updater","anticheat"].iter().any(|bad| name.contains(bad)) { continue; }
+            if ["unins","setup","install","crash","report","redist","benchmark","launcher","updater","anticheat"].iter().any(|bad| name.contains(*bad)) { continue; }
             let Ok(p) = std::fs::canonicalize(p) else { continue };
             if p.starts_with(&root) && !candidates.contains(&p) { candidates.push(p); }
         }
