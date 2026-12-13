@@ -175,6 +175,28 @@ fn library_write(db: &Db, store: Store, found: Vec<Found>) -> Result<usize,Strin
                 count += 1;
                 continue;
             }
+            // Link a single previously imported owned Ubisoft game when installed.
+            if store == Store::Ubisoft {
+                let name=normalized(&item.title);
+                let owned:Vec<_>=existing.iter().enumerate().filter(|(_,(_,g))|{
+                    g.get("krystaStore").and_then(Value::as_str)==Some("ubisoft")
+                    && g.get("krystaUbisoftOwnedId").and_then(Value::as_str).is_some()
+                    && g.get("isDeleted").and_then(Value::as_bool)!=Some(true)
+                    && g.get("executablePath").and_then(Value::as_str).is_none_or(str::is_empty)
+                    && g.get("title").and_then(Value::as_str).is_some_and(|s|normalized(s)==name)
+                }).map(|(i,_)|i).collect();
+                if owned.len()>1 { continue; }
+                if let Some(&i)=owned.first(){
+                    let (old_key,game)=&mut existing[i];
+                    let Some(obj)=game.as_object_mut() else {continue};
+                    obj.insert("executablePath".into(),json!(exe));
+                    obj.insert("executablePathUpdatedAt".into(),json!(crate::library_actions::now_iso()));
+                    obj.insert("krystaStoreId".into(),json!(item.id));
+                    obj.insert("krystaInstallPath".into(),json!(folder));
+                    db.put_in(keys::GAMES,old_key,game).map_err(|e|e.to_string())?;
+                    count+=1;continue;
+                }
+            }
             // Preserve explicit deletions and any existing identity/manual path.
             if existing.iter().any(|(k,_)| k == &key) { continue; }
             let now = crate::library_actions::now_iso();

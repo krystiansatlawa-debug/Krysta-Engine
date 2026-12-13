@@ -1170,4 +1170,13 @@ fn krysta_platform_import() -> impl IntoElement {
                     }
                 });
             }))
+        .child(button("krysta-ubi-forget-native", ButtonTheme::Outline)
+            .label(t("krysta_ubi_forget"))
+            .on_click(|_, _, cx| {
+                let db=app::db();
+                ui_thread::spawn("krysta-ubi-forget", move || hydra_core::krysta_ubisoft_account::forget_native(&db), |result,cx| {
+                    if result.is_ok() { toast::success(t("krysta_ubi_forgotten"),cx); }
+                    else { toast::error(t("krysta_ubi_failed"),cx); }
+                });
+            }))
 }

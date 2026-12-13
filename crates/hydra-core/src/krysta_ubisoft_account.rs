@@ -1,8 +1,8 @@
 //! Explicit migration of the user's previous Krysta Ubisoft session.
 //! Read-only owned-library requests; no browser cookies, passwords or token logs.
-//! No session rotation yet: an expired session requires re-login in Krysta 1.x.
+//! Native encrypted session; refresh only on explicit library sync.
 use hydra_db::{Db, keys};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value,json};
 use sha2::{Digest,Sha256};
 use std::collections::{BTreeMap,HashSet};
@@ -15,14 +15,20 @@ const MAX_RESPONSE: u64 = 8 * 1024 * 1024;
 const ENDPOINT: &str = "https://public-ubiservices.ubi.com/v1/profiles/me/uplay/graphql";
 const APP_ID: &str = "f68a4bb5-608a-4ff2-8123-be8ef797e0a6";
 static SYNC: Mutex<()> = Mutex::new(());
+const SESSION: &str = "krysta-ubisoft-session-v2";
+const REFRESH: &str = "krysta-ubisoft-refresh-at-v2";
 
 #[derive(Debug,PartialEq,Eq)]
 pub enum Error { Missing, Invalid, Expired, Transport, Storage, Encryption }
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct Saved { account: Account }
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all="camelCase")]
-struct Account { ticket: String, session_id: String, user_id: String, name_on_platform: String }
+struct Account {
+    ticket: String, session_id: String, user_id: String, name_on_platform: String,
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    remember_me_ticket: Option<String>,
+}
 #[derive(Deserialize)]
 #[serde(rename_all="camelCase")]
 struct Owned { id: String, name: String, space_id: Option<String> }
@@ -32,6 +38,7 @@ fn decode_session(plain:&str)->Result<Account,Error> {
     let a:Saved=serde_json::from_str(plain).map_err(|_|Error::Invalid)?;
     let a=a.account;
     if !valid(&a.ticket,32768)||!valid(&a.session_id,256)||!valid(&a.user_id,256)||!valid(&a.name_on_platform,512) { return Err(Error::Invalid); }
+    if a.remember_me_ticket.as_ref().is_some_and(|s| !valid(s,32768)) { return Err(Error::Invalid); }
     Ok(a)
 }
 fn legacy_account()->Result<Account,Error> {
@@ -44,6 +51,58 @@ fn legacy_account()->Result<Account,Error> {
     if bytes.len() as u64>MAX_SESSION || (cfg!(target_os="linux") && bytes.starts_with(b"v10")) { return Err(Error::Encryption); }
     let plain=hydra_safe_storage::decrypt_string(&bytes).map_err(|_|Error::Encryption)?;
     decode_session(&plain)
+}
+fn persist(db:&Db, account:&Account)->Result<(),Error>{
+    let plain=serde_json::to_string(&json!({"account":account})).map_err(|_|Error::Invalid)?;
+    let (value,encrypted)=hydra_safe_storage::seal(&plain).map_err(|_|Error::Encryption)?;
+    if !encrypted { return Err(Error::Encryption); }
+    db.put(SESSION,&json!({"value":value,"encrypted":true})).map_err(|_|Error::Storage)
+}
+fn load(db:&Db)->Result<Account,Error>{
+    let Some(record)=db.get_value(SESSION) else { return legacy_account(); };
+    if record.get("encrypted").and_then(Value::as_bool)!=Some(true){return Err(Error::Encryption);}
+    let value=record.get("value").and_then(Value::as_str).ok_or(Error::Invalid)?;
+    if value.len()>MAX_SESSION as usize*2{return Err(Error::Invalid);}
+    let plain=hydra_safe_storage::open(value,true).ok_or(Error::Encryption)?;
+    decode_session(&plain)
+}
+fn renew(db:&Db,account:&mut Account)->Result<(),Error>{
+    let now=chrono::Utc::now().timestamp();
+    let last=db.get_value(REFRESH).and_then(|v|v.as_i64()).unwrap_or(0);
+    if now.saturating_sub(last)<60{return Err(Error::Expired);}
+    db.put(REFRESH,&now).map_err(|_|Error::Storage)?;
+    let client=reqwest::blocking::Client::builder().redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(30)).build().map_err(|_|Error::Transport)?;
+    let endpoint="https://public-ubiservices.ubi.com/v3/profiles/sessions";
+    let request=if let Some(token)=&account.remember_me_ticket {
+        client.post(endpoint).header("Authorization",format!("rm_v1 t={token}")).json(&json!({"rememberMe":true}))
+    }else{
+        client.put(endpoint).header("Authorization",format!("Ubi_v1 t={}",account.ticket))
+    };
+    let response=request.header("Ubi-AppId",APP_ID).header("Ubi-SessionId",&account.session_id)
+        .header("Content-Type","application/json").send().map_err(|_|Error::Transport)?;
+    if matches!(response.status().as_u16(),401|403){return Err(Error::Expired);}
+    if !response.status().is_success(){return Err(Error::Transport);}
+    let mut bytes=Vec::new();
+    response.take(MAX_SESSION+1).read_to_end(&mut bytes).map_err(|_|Error::Transport)?;
+    if bytes.len() as u64>MAX_SESSION{return Err(Error::Invalid);}
+    let v:Value=serde_json::from_slice(&bytes).map_err(|_|Error::Invalid)?;
+    if v.get("userId").and_then(Value::as_str)!=Some(account.user_id.as_str()){return Err(Error::Invalid);}
+    let ticket=v.get("ticket").and_then(Value::as_str).filter(|s|valid(s,32768)).ok_or(Error::Invalid)?;
+    let session=v.get("sessionId").and_then(Value::as_str).filter(|s|valid(s,256)).ok_or(Error::Invalid)?;
+    account.ticket=ticket.to_owned();
+    account.session_id=session.to_owned();
+    if let Some(token)=v.get("rememberMeTicket").and_then(Value::as_str){
+        if !valid(token,32768){return Err(Error::Invalid);}
+        account.remember_me_ticket=Some(token.to_owned());
+    }
+    persist(db,account)
+}
+pub fn forget_native(db:&Db)->Result<(),Error>{
+    let _guard=SYNC.lock().map_err(|_|Error::Storage)?;
+    db.delete(SESSION).map_err(|_|Error::Storage)?;
+    db.delete(REFRESH).map_err(|_|Error::Storage)?;
+    Ok(())
 }
 fn parse_owned(value:Value)->Result<Vec<Owned>,Error>{
     if value.get("errors").and_then(Value::as_array).is_some_and(|a|!a.is_empty()) {
@@ -128,8 +187,13 @@ fn merge(db:&Db,user:&str,owned:Vec<Owned>)->Result<usize,Error>{
 }
 pub fn import_and_sync(db:&Db)->Result<usize,Error>{
     let _guard=SYNC.lock().map_err(|_|Error::Storage)?;
-    let account=legacy_account()?;
-    let games=fetch_owned(&account)?;
+    let mut account=load(db)?;
+    persist(db,&account)?;
+    let games=match fetch_owned(&account){
+        Ok(games)=>games,
+        Err(Error::Expired)=>{renew(db,&mut account)?;fetch_owned(&account)?},
+        Err(e)=>return Err(e),
+    };
     merge(db,&account.user_id,games)
 }
 #[cfg(test)]
@@ -141,6 +205,10 @@ mod tests{
         assert_eq!(parse_owned(v).unwrap().len(),1);
         assert!(matches!(parse_owned(json!({"errors":[{"extensions":{"code":"INVALID_TICKET"}}]})),Err(Error::Expired)));
         assert!(parse_owned(json!({})).is_err());
+    }
+    #[test]fn rejects_invalid_refresh_token(){
+        let plain=r#"{"account":{"ticket":"t","sessionId":"s","userId":"u","nameOnPlatform":"n","rememberMeTicket":""}}"#;
+        assert!(decode_session(plain).is_err());
     }
     #[test]fn validates_old_session(){
         assert!(decode_session(r#"{"account":{"ticket":"t","sessionId":"s","userId":"u","nameOnPlatform":"n"}}"#).is_ok());

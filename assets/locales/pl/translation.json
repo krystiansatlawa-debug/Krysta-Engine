@@ -932,6 +932,8 @@
   "settings": {
     "krysta_private_cloud": "Krysta Cloud",
     "krysta_ubi_account": "Ubisoft Connect",
+    "krysta_ubi_forget": "Usuń sesję Krysta 2.0",
+    "krysta_ubi_forgotten": "Sesja usunięta. Biblioteka zachowana. Możesz ponownie zaimportować konto ze starej Krysty.",
     "krysta_ubi_hint": "Wczytaj zaszyfrowaną sesję poprzedniej Krysty i zaimportuj posiadane gry, także niezainstalowane.",
     "krysta_ubi_sync": "Importuj konto i bibliotekę",
     "krysta_ubi_expired": "Sesja Ubisoft wygasła. Zaloguj się ponownie w poprzedniej Krysta.",

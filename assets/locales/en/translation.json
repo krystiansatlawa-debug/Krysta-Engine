@@ -1372,6 +1372,8 @@
   "settings": {
     "krysta_private_cloud": "Krysta Cloud",
     "krysta_ubi_account": "Ubisoft Connect",
+    "krysta_ubi_forget": "Remove Krysta 2.0 session",
+    "krysta_ubi_forgotten": "Session removed. Library retained. You can import the previous account again.",
     "krysta_ubi_hint": "Load the encrypted previous Krysta session and import owned games, including uninstalled games.",
     "krysta_ubi_sync": "Import account and library",
     "krysta_ubi_expired": "Ubisoft session expired. Sign in again in the previous Krysta.",
