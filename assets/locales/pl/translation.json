@@ -931,6 +931,10 @@
   },
   "settings": {
     "krysta_private_cloud": "Krysta Cloud",
+    "krysta_cloud_manual_restore": "Krysta Cloud – przywróć najnowszą kopię",
+    "krysta_cloud_restore_confirm": "Najnowsza kopia zastąpi wyłącznie rozpoznane istniejące pliki tej gry. Lokalne oryginały zostaną wcześniej zapisane w katalogu odzyskiwania. Kontynuować?",
+    "krysta_cloud_restore_done": "Zapisy przywrócone. Poprzednie pliki zachowano w katalogu odzyskiwania.",
+    "krysta_cloud_restore_failed": "Nie udało się przywrócić zapisów. Sprawdź katalog odzyskiwania przed uruchomieniem gry.",
     "krysta_cloud_manual_backup": "Krysta Cloud – wykonaj kopię",
     "krysta_cloud_manual_recover": "Krysta Cloud – pobierz najnowszą kopię",
     "krysta_cloud_backup_done": "Kopia zweryfikowana i zapisana w chmurze.",

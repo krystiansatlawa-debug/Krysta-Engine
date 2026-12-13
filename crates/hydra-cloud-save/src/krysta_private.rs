@@ -603,6 +603,92 @@ pub async fn latest_synology(root: &str, username: &str, password: &str, keys: &
     newest(all)
 }
 
+
+struct ReplaceFile { target: PathBuf, temp: PathBuf, old_hash: String, new_hash: String, backup_name: String }
+impl Drop for ReplaceFile {
+    fn drop(&mut self) { let _ = std::fs::remove_file(&self.temp); }
+}
+fn file_hash(bytes: &[u8]) -> String { format!("{:x}", Sha256::digest(bytes)) }
+fn stage_file(target: &Path, bytes: &[u8]) -> Result<PathBuf, ReadError> {
+    let parent = target.parent().ok_or(ReadError::InvalidEntry)?;
+    let temp = parent.join(format!(".krysta-restore-{}.tmp", uuid::Uuid::new_v4()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    { use std::os::unix::fs::OpenOptionsExt; options.mode(0o600); }
+    let mut file = options.open(&temp).map_err(|_| ReadError::Storage)?;
+    if file.write_all(bytes).and_then(|_| file.sync_all()).is_err() {
+        drop(file); let _ = std::fs::remove_file(&temp); return Err(ReadError::Storage);
+    }
+    Ok(temp)
+}
+fn local_manifest(dir: &Path) -> Result<Manifest, ReadError> {
+    let path = dir.join("manifest.json");
+    let metadata = std::fs::symlink_metadata(&path).map_err(|_| ReadError::Storage)?;
+    if !metadata.file_type().is_file() || metadata.len() > MAX_MANIFEST as u64 { return Err(ReadError::InvalidManifest); }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).map_err(|_| ReadError::Storage)?.take(MAX_MANIFEST as u64 + 1)
+        .read_to_end(&mut bytes).map_err(|_| ReadError::Storage)?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| ReadError::InvalidManifest)?;
+    parse_manifest(&bytes, value.get("id").and_then(serde_json::Value::as_str).ok_or(ReadError::InvalidManifest)?)
+}
+
+/// Explicit same-machine restore only. A remote original path is never used
+/// unless it exactly matches a currently discovered local save. No creation
+/// of missing game files, deletion, or cross-device remapping in this path.
+pub fn restore_existing(recovered: &Path, allowed: &[PathBuf], user_data: &Path, stopped: impl Fn() -> bool) -> Result<PathBuf, ReadError> {
+    if !stopped() { return Err(ReadError::Integrity); }
+    let manifest = local_manifest(recovered)?;
+    let mut allowed = allowed.to_vec(); allowed.sort(); allowed.dedup();
+    if manifest.files.len() != allowed.len() { return Err(ReadError::InvalidEntry); }
+    let mut destinations = HashSet::new();
+    for entry in &manifest.files {
+        let target = PathBuf::from(&entry.original);
+        if !allowed.contains(&target) || !destinations.insert(target) { return Err(ReadError::InvalidEntry); }
+    }
+    // Preserve all originals before touching any game file.
+    let LocalSnapshot { manifest: old, recovery, .. } = local_snapshot(&allowed, user_data, &stopped)?;
+    let backup = recovery.finish(&old)?;
+    let mut staged = Vec::new();
+    for entry in &manifest.files {
+        if !stopped() { return Err(ReadError::Integrity); }
+        let target = PathBuf::from(&entry.original);
+        let before = old.files.iter().find(|f| f.original == entry.original).ok_or(ReadError::InvalidEntry)?;
+        let bytes = read_source(&recovered.join(&entry.name))?;
+        verify_decoded(entry, &bytes)?;
+        let old_hash = before.sha256.clone().ok_or(ReadError::Unverified)?;
+        let new_hash = file_hash(&bytes);
+        let temp = stage_file(&target, &bytes)?;
+        staged.push(ReplaceFile { target, temp, old_hash, new_hash, backup_name: before.name.clone() });
+    }
+    // Check all files before replacing and again immediately before each write.
+    for entry in &staged {
+        if !stopped() || file_hash(&read_source(&entry.target)?) != entry.old_hash { return Err(ReadError::Integrity); }
+    }
+    let mut applied = 0;
+    for entry in &staged {
+        let unchanged = stopped() && read_source(&entry.target).map(|b| file_hash(&b) == entry.old_hash).unwrap_or(false);
+        if !unchanged || std::fs::rename(&entry.temp, &entry.target).is_err() {
+            // Best-effort rollback only if the destination still contains
+            // our replacement. Never overwrite another writer's changes.
+            for done in staged[..applied].iter().rev() {
+                if read_source(&done.target).map(|b| file_hash(&b) == done.new_hash).unwrap_or(false) {
+                    if let Ok(bytes) = read_source(&backup.join(&done.backup_name)) {
+                        if file_hash(&bytes) == done.old_hash {
+                            if let Ok(tmp) = stage_file(&done.target, &bytes) {
+                                if std::fs::rename(&tmp, &done.target).is_err() { let _ = std::fs::remove_file(tmp); }
+                            }
+                        }
+                    }
+                }
+            }
+            return Err(ReadError::Integrity);
+        }
+        applied += 1;
+    }
+    Ok(backup)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -615,6 +701,22 @@ mod tests {
     }
     fn parse(v: serde_json::Value) -> Result<Manifest, ReadError> {
         parse_manifest(&serde_json::to_vec(&v).unwrap(), ID)
+    }
+    #[test]
+    fn restore_replaces_only_discovered_files_and_keeps_originals() {
+        let root = std::env::temp_dir().join(format!("krysta-restore-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let target = root.join("save.dat");
+        std::fs::write(&target, b"remote").unwrap();
+        let LocalSnapshot { manifest, recovery, .. } = local_snapshot(&[target.clone()], &root, || true).unwrap();
+        let downloaded = recovery.finish(&manifest).unwrap();
+        std::fs::write(&target, b"local").unwrap();
+        assert_eq!(restore_existing(&downloaded, &[root.join("other.dat")], &root, || true), Err(ReadError::InvalidEntry));
+        assert_eq!(std::fs::read(&target).unwrap(), b"local");
+        let backup = restore_existing(&downloaded, &[target.clone()], &root, || true).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"remote");
+        assert_eq!(std::fs::read(backup.join("0")).unwrap(), b"local");
+        std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn dav_history_ignores_nested_and_foreign_paths() {

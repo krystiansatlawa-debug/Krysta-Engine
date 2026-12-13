@@ -1371,6 +1371,10 @@
   },
   "settings": {
     "krysta_private_cloud": "Krysta Cloud",
+    "krysta_cloud_manual_restore": "Krysta Cloud – restore latest backup",
+    "krysta_cloud_restore_confirm": "The newest backup will replace only the game's recognized existing files. Local originals will first be saved to the recovery directory. Continue?",
+    "krysta_cloud_restore_done": "Saves restored. Previous files retained in the recovery directory.",
+    "krysta_cloud_restore_failed": "Restore failed. Check the recovery directory before launching the game.",
     "krysta_cloud_manual_backup": "Krysta Cloud – back up now",
     "krysta_cloud_manual_recover": "Krysta Cloud – download latest backup",
     "krysta_cloud_backup_done": "Backup verified and saved in the cloud.",

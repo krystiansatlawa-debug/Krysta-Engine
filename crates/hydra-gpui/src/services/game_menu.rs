@@ -272,6 +272,8 @@ fn items(open: &Open, cx: &App) -> Vec<Item> {
             .disabled(running || deleting));
         list.push(Item::new("krysta-recover", tr("settings.krysta_cloud_manual_recover"), "cloud-arrow-down-fill")
             .disabled(running || deleting));
+        list.push(Item::new("krysta-restore", tr("settings.krysta_cloud_manual_restore"), "cloud-arrow-down-fill")
+            .disabled(running || deleting));
     }
     let pinned = game.flag("isPinned");
     let mut manage = vec![
@@ -765,6 +767,31 @@ fn activated(id: &str, window: &mut Window, cx: &mut App) {
                     Err(_) => toast::error(tr("settings.krysta_cloud_operation_failed"), cx),
                 }
             });
+        }
+        "krysta-restore" => {
+            let id = hydra_cloud_save::model::GameId::new(game.shop(), game.object_id());
+            modal::confirm(Confirm::new(
+                tr("settings.krysta_cloud_manual_restore"),
+                tr("settings.krysta_cloud_restore_confirm"),
+                tr("settings.krysta_cloud_manual_restore"),
+                tr("game_details.cancel"),
+                true,
+                move |_, cx| {
+                    let id = id.clone();
+                    ui_thread::spawn("krysta-manual-restore", move || {
+                        let ctx = hydra_cloud_save::ctx::try_ctx().ok_or(hydra_cloud_save::krysta_private::ReadError::Missing)?;
+                        hydra_cloud_save::krysta_accounts::restore_last_backup(&ctx, &id, || !games::running_keys().is_empty())
+                    }, |result, cx| {
+                        match result {
+                            Ok(path) => {
+                                crate::game::options::reveal(&path);
+                                toast::success(tr("settings.krysta_cloud_restore_done"), cx);
+                            }
+                            Err(_) => toast::error(tr("settings.krysta_cloud_restore_failed"), cx),
+                        }
+                    });
+                },
+            ), cx);
         }
         "open-folder" => {
             if let Some(exe) = game.executable_path() {

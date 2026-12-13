@@ -271,6 +271,18 @@ pub fn recover_last_backup(ctx: &super::Ctx, game: &super::model::GameId) -> Res
     })
 }
 
+/// Explicit user-confirmed restore of the newest remote snapshot, restricted
+/// to the exact save files currently recognized by the game scanner.
+pub fn restore_last_backup(ctx: &super::Ctx, game: &super::model::GameId, any_running: impl Fn() -> bool) -> Result<std::path::PathBuf, super::krysta_private::ReadError> {
+    use super::krysta_private::{self, ReadError};
+    if any_running() || ctx.game_running(game) { return Err(ReadError::Integrity); }
+    let recovered = recover_last_backup(ctx, game)?;
+    let _guard = BACKUP.lock().map_err(|_| ReadError::Storage)?;
+    let files = super::save_files::local_save_files(ctx, game).map_err(|_| ReadError::Missing)?;
+    let paths: Vec<_> = files.into_iter().map(|f| f.absolute_path).collect();
+    krysta_private::restore_existing(&recovered, &paths, &ctx.user_data, || !any_running() && !ctx.game_running(game))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
