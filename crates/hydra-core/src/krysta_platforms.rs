@@ -175,6 +175,31 @@ fn library_write(db: &Db, store: Store, found: Vec<Found>) -> Result<usize,Strin
                 count += 1;
                 continue;
             }
+            // A GOG account import creates the same stable identity as a
+            // registry import. Fill only a missing executable, never replace
+            // the user's manual executable or revive a deleted record.
+            if store == Store::Gog {
+                let owned:Vec<_>=existing.iter().enumerate().filter(|(_, (k,g))|{
+                    k==&key || (g.get("krystaStore").and_then(Value::as_str)==Some("gog")
+                        && g.get("krystaStoreId").and_then(Value::as_str)==Some(item.id.as_str()))
+                }).map(|(i,_)|i).collect();
+                if owned.len()>1 { continue; }
+                if let Some(&i)=owned.first(){
+                    let (old_key,game)=&mut existing[i];
+                    if game.get("isDeleted").and_then(Value::as_bool)==Some(true)
+                        || game.get("executablePath").and_then(Value::as_str).is_some_and(|p|!p.is_empty())
+                        || game.get("hasActiveSteamImport").and_then(Value::as_bool)==Some(true)
+                        || game.get("hasActiveEpicImport").and_then(Value::as_bool)==Some(true) { continue; }
+                    let Some(obj)=game.as_object_mut() else {continue};
+                    obj.insert("executablePath".into(),json!(exe));
+                    obj.insert("executablePathUpdatedAt".into(),json!(crate::library_actions::now_iso()));
+                    obj.insert("krystaStore".into(),json!("gog"));
+                    obj.insert("krystaStoreId".into(),json!(item.id));
+                    obj.insert("krystaInstallPath".into(),json!(folder));
+                    db.put_in(keys::GAMES,old_key,game).map_err(|e|e.to_string())?;
+                    count+=1;continue;
+                }
+            }
             // Link a single previously imported owned Ubisoft game when installed.
             if store == Store::Ubisoft {
                 let name=normalized(&item.title);
