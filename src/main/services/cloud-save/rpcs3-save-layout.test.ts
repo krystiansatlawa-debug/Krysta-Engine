@@ -108,14 +108,14 @@ describe("RPCS3 save layout", () => {
   });
 
   it("resolves the default and custom VFS mounts", () => {
-    const root = path.join(path.sep, "rpcs3", "config");
+    const root = path.join(path.resolve(path.sep), "rpcs3", "config");
     assert.equal(resolveRpcs3VfsHdd0(root, null), path.join(root, "dev_hdd0"));
     assert.equal(
       resolveRpcs3VfsHdd0(
         root,
-        `"$(EmulatorDir)": "${path.join(path.sep, "rpcs3", "portable")}/"\n"/dev_hdd0/": "$(EmulatorDir)hdd/"\n`
+        `"$(EmulatorDir)": "${path.join(path.resolve(path.sep), "rpcs3", "portable")}/"\n"/dev_hdd0/": "$(EmulatorDir)hdd/"\n`
       ),
-      path.join(path.sep, "rpcs3", "portable", "hdd")
+      path.join(path.resolve(path.sep), "rpcs3", "portable", "hdd")
     );
     assert.throws(
       () =>
