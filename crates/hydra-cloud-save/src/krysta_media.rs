@@ -282,6 +282,29 @@ pub fn apply_export(ctx:&Ctx,game:&GameId,category:&str,export:&Path,stopped:imp
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn existing_file_is_never_replaced(){
+        let root=std::env::temp_dir().join(format!("krysta-restore-test-{}",uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let a=root.join("a.mp4");let b=root.join("b.mp4");
+        std::fs::write(&a,b"remote").unwrap();
+        std::fs::write(&b,b"local").unwrap();
+        assert!(!copy_new(&a,&b).unwrap());
+        assert_eq!(std::fs::read(&b).unwrap(),b"local");
+        let fresh=root.join("fresh.mp4");
+        assert!(copy_new(&a,&fresh).unwrap());
+        assert!(copy_new(&a,&fresh).unwrap());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]fn export_matches_exact_game_and_category(){
+        let root=std::env::temp_dir().join(format!("krysta-export-test-{}",uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let game=GameId::new("steam","1");
+        std::fs::write(root.join("metadata.json"),br#"{"version":1,"gameKey":"steam:1","category":"achievements","items":[]}"#).unwrap();
+        assert!(export_metadata(&root,&game,"achievements").is_ok());
+        assert!(export_metadata(&root,&GameId::new("steam","2"),"achievements").is_err());
+        assert!(export_metadata(&root,&game,"recordings").is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[test]fn separate_namespaces(){
         let a=GameId::new("steam","1");
         let b=GameId::new("steam","2");

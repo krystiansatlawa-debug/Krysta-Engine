@@ -8,7 +8,7 @@ permissions:
   contents: read
 concurrency:
   group: krysta-migration-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   windows:
     runs-on: windows-2025
