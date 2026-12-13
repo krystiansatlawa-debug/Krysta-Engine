@@ -321,7 +321,7 @@ describe("Epic snapshot transport", () => {
 });
 
 describe("Epic retries and cache", () => {
-  it("refreshes once on 401 and does not loop on revoked credentials", async () => {
+  it("refreshes once on 401 and preserves the session when the endpoint refuses a refreshed token", async () => {
     let calls = 0,
       refreshes = 0;
     await assert.rejects(
@@ -335,7 +335,7 @@ describe("Epic retries and cache", () => {
           refreshes++;
         }
       ),
-      /session-expired/
+      /source-permission/
     );
     assert.equal(calls, 2);
     assert.equal(refreshes, 1);
