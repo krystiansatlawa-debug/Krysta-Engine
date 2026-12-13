@@ -58,6 +58,7 @@ async function setup(t: TestContext) {
     "@renderer/context": { useCollectionContextMenu: () => ({}) },
     "@renderer/pages/library/library-category": {
       getLibraryPresentationBadgeSource: () => null,
+      getLibraryNativeBadgeSources: () => ({ ubisoft: false, rockstar: false }),
     },
   };
   const filename = new URL("./sidebar-game-item.tsx", import.meta.url);
