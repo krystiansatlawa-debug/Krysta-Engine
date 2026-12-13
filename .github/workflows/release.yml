@@ -9,6 +9,11 @@ concurrency:
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - fix/achievement-recovery
+    paths:
+      - '.github/workflows/release.yml'
 
 jobs:
   build:
