@@ -14,9 +14,15 @@ Branch: migration/hydra-5.0.1. Stable Krysta 1.x is unchanged.
 - Keep upstream anti-cheat, online-session and official store-install restrictions. Do not override them to force hooks into protected games.
 - Package both x64 and x86 achievement DLLs and the overlay DLLs using the upstream packaging layout. Migration CI checks compilation and presence of these files; runtime tests remain necessary.
 
-## Remaining integration work
+## Platform migration status
 
-Ubisoft, Rockstar and GOG account authentication and owned-library import are distinct from local achievement detection. Port only missing functionality from Krysta 1.x. Preserve local library identities, existing progress and edition separation. Do not duplicate the native Hydra achievement watcher or overlay.
+- Steam and Epic: upstream native integrations.
+- Ubisoft: dedicated sign-in, encrypted native session, legacy migration and explicit refresh; owned library import implemented, real account testing pending.
+- GOG: dedicated sign-in, paginated account library import and stable local IDs; website API compatibility and real account testing pending.
+- Rockstar: dedicated sign-in, last verified identity, explicit removal of its dedicated browser profile, local import covering 14 known editions. Full purchase entitlement import remains blocked: no verified public owned-library endpoint. Do not treat played games, achievements or registry entries as proof of purchase.
+- Library source filters and labels plus a single sequential local scan for all three additional platforms.
+- Native achievements and Overlay are unchanged. Preserve the upstream restrictions and do not duplicate the watcher.
+- All new features require successful Windows compilation and practical tests before release.
 
 ## Validation
 

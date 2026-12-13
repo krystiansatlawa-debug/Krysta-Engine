@@ -1132,7 +1132,19 @@ fn krysta_platform_import() -> impl IntoElement {
     let mut card = div().p(px(17.)).flex().flex_col().gap(px(12.))
         .rounded(px(8.)).border_1().border_color(theme::border()).bg(gpui::rgba(0x0000001f))
         .child(div().font_weight(FontWeight::BOLD).child(t("krysta_local_platforms")))
-        .child(div().text_size(px(theme::SMALL_SIZE)).child(t("krysta_local_platforms_hint")));
+        .child(div().text_size(px(theme::SMALL_SIZE)).child(t("krysta_local_platforms_hint")))
+        .child(button("krysta-import-all-local",ButtonTheme::Outline)
+            .disabled(!cfg!(windows)).label(t("krysta_import_all_local"))
+            .on_click(|_,_,cx|{
+                let db=app::db();
+                ui_thread::spawn("krysta-import-all",move||hydra_core::krysta_platforms::import_all(&db),|result,cx|{
+                    crate::shell::reload_library(cx);
+                    match result{
+                        Ok(count)=>toast::success(format!("{}: {count}",t("krysta_import_result")),cx),
+                        Err(_)=>toast::error(t("krysta_import_failed"),cx),
+                    }
+                });
+            }));
     for (store, title) in [(Store::Ubisoft, "Ubisoft Connect"), (Store::Rockstar, "Rockstar Games"), (Store::Gog, "GOG Galaxy")] {
         card = card.child(div().flex().items_center().justify_between()
             .child(title)
@@ -1185,11 +1197,19 @@ fn krysta_platform_import() -> impl IntoElement {
             }))
         .child(div().h(px(1.)).bg(theme::border()))
         .child(div().font_weight(FontWeight::MEDIUM).child("Rockstar Social Club"))
+        .child(div().text_size(px(theme::SMALL_SIZE)).child(
+            hydra_core::krysta_rockstar_account::last_verified(&app::db())
+                .map(|s|format!("{}: {s}",t("krysta_rockstar_last_verified")))
+                .unwrap_or_else(||t("krysta_rockstar_not_verified").to_string())))
+        .child(div().text_size(px(theme::SMALL_SIZE)).child(t("krysta_rockstar_library_limit")))
         .child(div().text_size(px(theme::SMALL_SIZE)).child(t("krysta_rockstar_login_hint")))
         .child(button("krysta-rockstar-sign-in", ButtonTheme::Outline)
             .disabled(!cfg!(windows))
             .label(t("krysta_rockstar_login"))
             .on_click(|_, _, cx| crate::services::auth_window::open_rockstar(cx)))
+        .child(button("krysta-rockstar-forget",ButtonTheme::Outline)
+            .disabled(!cfg!(windows)).label(t("krysta_rockstar_forget"))
+            .on_click(|_,_,cx|crate::services::auth_window::forget_rockstar(cx)))
         .child(div().h(px(1.)).bg(theme::border()))
         .child(div().font_weight(FontWeight::MEDIUM).child("GOG Galaxy"))
         .child(div().text_size(px(theme::SMALL_SIZE)).child(t("krysta_gog_import_hint")))

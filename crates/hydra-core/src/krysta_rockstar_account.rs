@@ -1,12 +1,14 @@
 //! Read-only verification of the account explicitly authorized in Krysta's
 //! dedicated Rockstar webview. No access to other browser profiles, no
 //! persistent bearer token, no alteration of native achievement hooks.
-use serde_json::Value;
+use serde_json::{Value,json};
+use hydra_db::Db;
+const PROFILE_KEY:&str="krysta-rockstar-verified-profile-v1";
 use std::io::Read;
 use std::time::Duration;
 
 #[derive(Debug,PartialEq,Eq)]
-pub enum Error { Invalid, Unauthorized, Network }
+pub enum Error { Invalid, Unauthorized, Network, Storage }
 pub struct Profile { pub username:String, pub id:String }
 
 pub fn allowed_host(host:&str)->bool {
@@ -43,6 +45,23 @@ pub fn verify(token:&str)->Result<Profile,Error>{
     response.take(524289).read_to_end(&mut body).map_err(|_|Error::Network)?;
     if body.len()>524288{return Err(Error::Invalid);}
     parse(serde_json::from_slice(&body).map_err(|_|Error::Invalid)?)
+}
+/// Only a verified profile is persisted. Never store the bearer token.
+pub fn verify_and_import(db:&Db,token:&str)->Result<(Profile,usize),Error>{
+    let profile=verify(token)?;
+    db.put(PROFILE_KEY,&json!({"username":profile.username,"id":profile.id,"verifiedAt":chrono::Utc::now().to_rfc3339()})).map_err(|_|Error::Storage)?;
+    let count=crate::krysta_platforms::import(db,crate::krysta_platforms::Store::Rockstar).map_err(|_|Error::Storage)?;
+    Ok((profile,count))
+}
+pub fn last_verified(db:&Db)->Option<String>{
+    let record=db.get_value(PROFILE_KEY)?;
+    let name=record.get("username")?.as_str()?;
+    let time=record.get("verifiedAt")?.as_str()?;
+    let parsed=chrono::DateTime::parse_from_rfc3339(time).ok()?;
+    Some(format!("{} · {}",name,parsed.format("%Y-%m-%d %H:%M UTC")))
+}
+pub fn forget_profile(db:&Db)->Result<(),Error>{
+    db.delete(PROFILE_KEY).map_err(|_|Error::Storage)
 }
 #[cfg(test)]
 mod tests{

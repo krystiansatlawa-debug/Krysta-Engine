@@ -109,6 +109,12 @@ mod windows {
                     ("maxpayne3","Max Payne 3","MaxPayne3.exe","204100"),
                     ("lanoire","L.A. Noire","LANoire.exe","110800"),
                     ("bully","Bully: Scholarship Edition","Bully.exe","12200"),
+                    ("gta3","Grand Theft Auto III","gta3.exe","12100"),
+                    ("gtavc","Grand Theft Auto: Vice City","gta-vc.exe","12110"),
+                    ("gtasa","Grand Theft Auto: San Andreas","gta_sa.exe","12120"),
+                    ("gta3-de","Grand Theft Auto III – The Definitive Edition",r"Gameface\Binaries\Win64\LibertyCity.exe","1546970"),
+                    ("gtavc-de","Grand Theft Auto: Vice City – The Definitive Edition",r"Gameface\Binaries\Win64\ViceCity.exe","1546990"),
+                    ("gtasa-de","Grand Theft Auto: San Andreas – The Definitive Edition",r"Gameface\Binaries\Win64\SanAndreas.exe","1547000"),
                 ];
                 for root in roots(r"SOFTWARE\Rockstar Games") {
                     for sub in root.enum_keys().take(500).flatten() {
@@ -138,6 +144,14 @@ fn deduplicate(found: Vec<Found>) -> Vec<Found> {
     groups.into_values().filter_map(|mut g| if g.len() == 1 { g.pop() } else { None }).collect()
 }
 
+/// Explicit, sequential local scan. Each store retains its own stable IDs.
+pub fn import_all(db:&Db)->Result<usize,String>{
+    let mut total=0;
+    for store in [Store::Ubisoft,Store::Rockstar,Store::Gog] {
+        total+=import(db,store)?;
+    }
+    Ok(total)
+}
 pub fn import(db: &Db, store: Store) -> Result<usize, String> {
     let _guard = SCAN.lock().map_err(|_| "scan busy".to_string())?;
     #[cfg(windows)]

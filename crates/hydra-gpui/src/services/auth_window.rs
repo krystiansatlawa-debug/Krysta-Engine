@@ -172,6 +172,33 @@ pub fn open_gog(_cx: &mut App) {}
 #[cfg(not(windows))]
 pub fn open_rockstar(_cx: &mut App) {}
 
+/// Clear the saved Rockstar webview profile on explicit user request, only
+/// with all auth windows closed. Do not touch Hydra/GOG/Ubisoft profiles.
+#[cfg(windows)]
+pub fn forget_rockstar(cx:&mut App){
+    if OPEN.with(|o|o.borrow().is_some()){
+        toast::error(tr("settings.krysta_close_login_first"),cx);return;
+    }
+    let db=app::db();
+    ui_thread::spawn("krysta-rockstar-forget",move || {
+        let root=hydra_db::paths::native_user_data().ok_or(())?;
+        let path=root.join("Rockstar-WebView2");
+        match std::fs::symlink_metadata(&path){
+            Ok(m) if m.file_type().is_symlink()=>return Err(()),
+            Ok(m) if m.is_dir()=>std::fs::remove_dir_all(&path).map_err(|_|())?,
+            Ok(_)=>return Err(()),
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+            Err(_)=>return Err(()),
+        }
+        hydra_core::krysta_rockstar_account::forget_profile(&db).map_err(|_|())
+    },|result,cx|{
+        if result.is_ok(){toast::success(tr("settings.krysta_rockstar_forgotten"),cx);}
+        else{toast::error(tr("settings.krysta_rockstar_forget_failed"),cx);}
+    });
+}
+#[cfg(not(windows))]
+pub fn forget_rockstar(_cx:&mut App){}
+
 #[cfg(not(target_os = "linux"))]
 fn show_window(url: String, cx: &mut App) {
     show_native_window(url, NativeSite::Hydra, cx);
@@ -300,9 +327,13 @@ fn show_native_window(url: String, site: NativeSite, cx: &mut App) {
                                 toast::error(tr("settings.krysta_rockstar_unverified"),cx);
                                 return;
                             };
-                            ui_thread::spawn("krysta-rockstar-profile", move || hydra_core::krysta_rockstar_account::verify(&token), |result,cx| {
+                            let db=app::db();
+                            ui_thread::spawn("krysta-rockstar-profile", move || hydra_core::krysta_rockstar_account::verify_and_import(&db,&token), |result,cx| {
                                 match result {
-                                    Ok(profile)=>toast::success(format!("{}: {}",tr("settings.krysta_rockstar_verified"),profile.username),cx),
+                                    Ok((profile,count))=>{
+                                        crate::shell::reload_library(cx);
+                                        toast::success(format!("{}: {} · {}: {count}",tr("settings.krysta_rockstar_verified"),profile.username,tr("settings.krysta_import_result")),cx);
+                                    },
                                     Err(_)=>toast::error(tr("settings.krysta_rockstar_unverified"),cx),
                                 }
                             });
