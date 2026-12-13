@@ -9,7 +9,7 @@ import {
 } from "./cloud-save-linux-path.js";
 
 async function fixture(t: TestContext) {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), "epic-save-path-"));
+  const root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), "epic-save-path-"));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const prefix = path.join(root, "prefix");
   const profile = path.join(prefix, "drive_c", "users", "steamuser");
