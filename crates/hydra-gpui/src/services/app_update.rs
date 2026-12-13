@@ -122,7 +122,12 @@ const CONFIRM_AFTER: Duration = Duration::from_secs(60);
 /// Right after the single-instance lock: counts this start against a
 /// waiting install, which is rolled back once it failed too often. True
 /// when the old build was started instead: exit at once.
+// The upstream Hydra release feed must not replace a Krysta migration build.
+// Re-enable only after a Krysta-specific signed release feed is implemented.
+const KRYSTA_UPDATER_READY: bool = false;
+
 pub fn on_start(user_data: &std::path::Path) -> bool {
+    if !KRYSTA_UPDATER_READY { return false; }
     let current = hydra_core::config::app_version();
     let dir = UPDATER_DIR.get_or_init(|| user_data.join("updater"));
     hydra_update::health::on_start(dir, current) == hydra_update::health::Start::RolledBack
@@ -133,6 +138,7 @@ pub fn on_start(user_data: &std::path::Path) -> bool {
 /// down, it was killed) goes in now, and the new build starts with this
 /// start's arguments. True when it took over: exit at once.
 pub fn install_on_start(args: &[String]) -> bool {
+    if !KRYSTA_UPDATER_READY { return false; }
     let Some(dir) = UPDATER_DIR.get() else {
         return false;
     };
@@ -229,6 +235,7 @@ pub fn init(cx: &mut App) {
         changed_at: Instant::now(),
     });
     cx.set_global(UpdateGlobal(entity));
+    if !KRYSTA_UPDATER_READY { return; }
     if let Ok(state) = std::env::var("HYDRA_DEV_UPDATE_STATE") {
         dev_state(&state, cx);
         return;
@@ -375,6 +382,7 @@ fn recheck_pending() {
 /// The check for updates: the feed, then (when this copy can
 /// install itself) the download and staging.
 pub fn check(_cx: &mut App) {
+    if !KRYSTA_UPDATER_READY { return; }
     let config = match Config::from_env() {
         Ok(config) => config,
         Err(e) => {
@@ -738,6 +746,7 @@ fn current_program() -> Option<PathBuf> {
 /// install the staged update, then start the new build when this was a
 /// restart.
 pub fn on_exit() {
+    if !KRYSTA_UPDATER_READY { return; }
     // a clean quit: this build works
     if UPDATER_DIR.get().is_some() {
         confirm();
