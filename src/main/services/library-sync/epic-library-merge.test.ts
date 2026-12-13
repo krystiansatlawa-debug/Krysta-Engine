@@ -3,7 +3,7 @@ import fs from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
 import { test } from "node:test";
-import { chunk } from "lodash-es";
+import { chunk, isEqual } from "lodash-es";
 import * as playtime from "../../../shared/playtime.js";
 import { preserveEpicDefaultArtwork } from "../../../shared/artwork-resolver.js";
 import { mergeLibraryCatalogueMetadata } from "../../../shared/library-catalogue.js";
@@ -101,7 +101,7 @@ function fixture() {
     },
   };
   const modules: Record<string, unknown> = {
-    "lodash-es": { chunk },
+    "lodash-es": { chunk, isEqual },
     "@shared": {
       ...playtime,
       preserveEpicDefaultArtwork,
