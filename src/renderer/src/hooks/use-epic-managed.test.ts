@@ -449,7 +449,7 @@ describe("Epic managed UI lifecycle", () => {
       {
         "@renderer/hooks/use-game-linux-compatibility": hook,
         "react-i18next": {
-          useTranslation: () => ({ t: (key: string) => key }),
+          useTranslation: () => ({ t: (key: string) => key, i18n: { language: "en" } }),
         },
         "@phosphor-icons/react": {
           FolderOpenIcon: () => null,
@@ -734,7 +734,7 @@ describe("Epic managed UI lifecycle", () => {
         },
         "lodash-es": { orderBy: (items: unknown[]) => items },
         "react-i18next": {
-          useTranslation: () => ({ t: (key: string) => key }),
+          useTranslation: () => ({ t: (key: string) => key, i18n: { language: "en" } }),
         },
         "react-router-dom": { useNavigate: () => () => {} },
         "react-tooltip": { Tooltip: () => null },
@@ -894,7 +894,7 @@ describe("Epic managed UI lifecycle", () => {
         },
         "lodash-es": { orderBy: (items: unknown[]) => items },
         "react-i18next": {
-          useTranslation: () => ({ t: (key: string) => key }),
+          useTranslation: () => ({ t: (key: string) => key, i18n: { language: "en" } }),
         },
         "react-router-dom": { useNavigate: () => () => {} },
         "react-tooltip": { Tooltip: () => null },
