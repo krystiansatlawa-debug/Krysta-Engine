@@ -45,8 +45,7 @@ pub fn open_or_import(
     let staging = native_dir.join(format!("{db_name}.importing"));
     let _ = std::fs::remove_dir_all(&staging);
     copy_dir_without_lock(&source, &staging)?;
-    std::fs::rename(&staging, &target).map_err(|e| Error(format!("{}: {e}", target.display())))?;
-    let db = Db::open(&target)?;
+    let db = Db::open(&staging)?;
 
     let mut local_storage_entries = 0;
     if let Some(electron_dir) = electron_dir {
@@ -70,6 +69,16 @@ pub fn open_or_import(
         }
     }
 
+    if let Some(electron_dir) = electron_dir {
+        if let Some(config) = legacy_cloud_preferences(electron_dir) {
+            db.put(keys::KRYSTA_PENDING_CLOUD_IMPORT, &config)?;
+        }
+    }
+
+    // Publish only after all imports finish and the staged database is closed.
+    drop(db);
+    std::fs::rename(&staging, &target).map_err(|e| Error(format!("{}: {e}", target.display())))?;
+    let db = Db::open(&target)?;
     Ok((
         db,
         Origin::Imported {
@@ -77,4 +86,65 @@ pub fn open_or_import(
             local_storage_entries,
         },
     ))
+}
+
+// Read only non-secret preferences. Credentials, tokens and cloud files are not
+// copied. The pending key is intentionally not an active cloud configuration.
+fn legacy_cloud_preferences(root: &Path) -> Option<serde_json::Value> {
+    use serde_json::Value;
+    for name in ["krysta-cloud.json", "krysta-cloud.json.bak"] {
+        let file = root.join(name);
+        let Ok(meta) = std::fs::symlink_metadata(&file) else { continue };
+        if !meta.file_type().is_file() || meta.len() > 256 * 1024 {
+            continue;
+        }
+        let Ok(raw) = std::fs::read(&file) else { continue };
+        if raw.len() > 256 * 1024 { continue; }
+        let Ok(value) = serde_json::from_slice::<Value>(&raw) else { continue };
+        if let Some(pending) = pending_cloud_preferences(&value) {
+            return Some(Value::Object(pending));
+        }
+    }
+    None
+}
+
+fn pending_cloud_preferences(value: &serde_json::Value) -> Option<serde_json::Map<String, serde_json::Value>> {
+    use serde_json::{Map, Value};
+    let provider = value.get("provider")?.as_str()?;
+    if !matches!(provider, "google" | "synology" | "local" | "hydra") {
+        return None;
+    }
+    let mut pending = Map::new();
+    pending.insert("provider".into(), Value::String(provider.into()));
+    for key in ["autoBackup", "syncBeforeLaunch", "backupScreenshots", "backupRecordings", "backupSaves"] {
+        if let Some(flag) = value.get(key).and_then(Value::as_bool) {
+            pending.insert(key.into(), Value::Bool(flag));
+        }
+    }
+    if let Some(folder) = value.get("folder").and_then(Value::as_str) {
+        if folder.len() <= 32768 && Path::new(folder).is_absolute() {
+            pending.insert("folder".into(), Value::String(folder.into()));
+        }
+    }
+    Some(pending)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn cloud_preferences_are_pending_and_allowlisted() {
+        let pending = pending_cloud_preferences(&json!({
+            "provider": "google", "autoBackup": true, "syncBeforeLaunch": false,
+            "refreshToken": "secret", "password": "secret", "folder": "relative"
+        })).unwrap();
+        assert_eq!(pending, json!({"provider":"google","autoBackup":true,"syncBeforeLaunch":false}).as_object().unwrap().clone());
+    }
+
+    #[test]
+    fn rejects_unknown_provider() {
+        assert!(pending_cloud_preferences(&json!({"provider":"unknown"})).is_none());
+    }
 }

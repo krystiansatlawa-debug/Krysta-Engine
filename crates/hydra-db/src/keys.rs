@@ -36,6 +36,8 @@ pub const CLOUD_SAVE_LOCAL_HASH_CACHE: &str = "cloud-save-local-hash-cache";
 pub const CLOUD_SAVE_PREFIX_GENERATIONS: &str = "cloud-save-prefix-generations";
 pub const CLOUD_SAVE_SYNC_ANCHORS: &str = "cloud-save-sync-anchors";
 pub const CLOUD_SAVE_AUTOMATIC_SYNC_SETTINGS: &str = "cloud-save-automatic-sync-settings";
+/// Imported preferences awaiting a Krysta provider implementation and user review.
+pub const KRYSTA_PENDING_CLOUD_IMPORT: &str = "krysta-pending-cloud-import";
 pub const CLOUD_SAVE_CUSTOM_PATHS: &str = "cloud-save-custom-paths";
 pub const CLOUD_SAVE_EMULATOR_DESTINATIONS: &str = "cloud-save-emulator-destinations";
 pub const CLOUD_SAVE_RETROARCH_BINDINGS: &str = "cloud-save-retroarch-bindings";

@@ -278,7 +278,7 @@ fn main() {
     // FFmpeg's OpenSSL needs the Windows certificate store as a PEM file (trailers).
     hydra_media::video::prepare_tls(&user_data);
     let db_name = hydra_db::paths::database_name(&hydra_core::config::api_url());
-    let electron = hydra_db::paths::electron_user_data();
+    let electron = hydra_db::paths::electron_user_data_for(db_name);
     let opened = hydra_db::import::open_or_import(&user_data, electron.as_deref(), db_name);
     let db = match opened {
         Ok((db, origin)) => {
