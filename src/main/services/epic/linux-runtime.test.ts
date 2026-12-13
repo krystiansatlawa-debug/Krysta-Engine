@@ -22,7 +22,7 @@ function gate() {
 }
 
 async function fixture(t: TestContext) {
-  const root = await fsp.mkdtemp(path.join(os.tmpdir(), "epic-linux-runtime-"));
+  const root = await fsp.mkdtemp(path.join(await fsp.realpath(os.tmpdir()), "epic-linux-runtime-"));
   t.after(() => fsp.rm(root, { recursive: true, force: true }));
   const proton = path.join(root, "Proton with spaces");
   const umu = path.join(root, "umu-run");
