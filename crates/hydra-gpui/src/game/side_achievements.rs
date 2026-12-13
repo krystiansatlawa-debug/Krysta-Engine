@@ -67,10 +67,19 @@ impl GamePage {
         let subscribed = session.has_subscription;
         let shop = self.route.shop.clone();
         let count = self.achievements.as_ref().map_or(0, Vec::len);
+        let archived=hydra_cloud_save::krysta_media::archived_achievements(&crate::app::db(),&hydra_cloud_save::model::GameId::new(&shop,&self.route.object_id));
+        let archive_count=archived.len();
+        let private_archive=|| div().flex().flex_col().gap(px(5.))
+            .child(format!("{}: {archive_count}",crate::app::tr("settings.krysta_media_private_achievements")))
+            .children(archived.iter().take(4).filter_map(|v|v.get("name").and_then(Value::as_str).map(str::to_owned)).map(|name|div().text_size(px(12.)).child(name)))
+            .into_any_element();
         let ra_banner = crate::components::ra_connect::wanted(&shop, self.ra_game_id);
         // whether the list shows
         let render = (signed_in && count > 0) || ra_banner;
         if !signed_in && !render {
+            if archive_count>0{
+                return Some(self.section("achievements",crate::app::tr("settings.krysta_media_private_achievements"),now,div().p(px(16.)).child(private_archive()).into_any_element(),cx));
+            }
             return Some(self.achievements_signed_out(now, cx));
         }
         // whether the list is still loading
@@ -112,6 +121,9 @@ impl GamePage {
             return Some(self.section("achievements", title, now, content, cx));
         }
         if !render {
+            if archive_count>0{
+                return Some(self.section("achievements",crate::app::tr("settings.krysta_media_private_achievements"),now,div().p(px(16.)).child(private_archive()).into_any_element(),cx));
+            }
             return None;
         }
 
@@ -146,6 +158,7 @@ impl GamePage {
             None,
         );
         let mut items: Vec<AnyElement> = Vec::new();
+        if archive_count>0{items.push(private_archive());}
         if ra_banner {
             items.push(
                 crate::components::ra_connect::banner("sidebar-ra-connect", true)

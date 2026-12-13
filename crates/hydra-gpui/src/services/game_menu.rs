@@ -267,7 +267,12 @@ fn items(open: &Open, cx: &App) -> Vec<Item> {
             ]),
         );
     }
-    if has_executable && hydra_cloud_save::krysta_accounts::active_provider(&app::db()).is_some() {
+    let krysta_id=hydra_cloud_save::model::GameId::new(game.shop(),game.object_id());
+    if !hydra_cloud_save::krysta_media::archived_achievements(&app::db(),&krysta_id).is_empty(){
+        list.push(Item::new("krysta-archive-achievements",tr("settings.krysta_media_private_achievements"),"folder"));
+    }
+    list.push(Item::new("krysta-recordings-folder",tr("settings.krysta_media_recordings_folder"),"folder"));
+    if hydra_cloud_save::krysta_accounts::active_provider(&app::db()).is_some() {
         list.push(Item::new("krysta-media-backup", tr("settings.krysta_media_backup"), "cloud-arrow-up").disabled(running || deleting));
         list.push(Item::new("krysta-media-recover", tr("settings.krysta_media_recover"), "cloud-arrow-down-fill").disabled(running || deleting)
             .submenu(vec![
@@ -276,12 +281,14 @@ fn items(open: &Open, cx: &App) -> Vec<Item> {
                 Item::new("krysta-media-recover-recordings",tr("settings.krysta_media_recordings"),"cloud-arrow-down-fill"),
                 Item::new("krysta-media-recover-artwork",tr("settings.krysta_media_artwork"),"cloud-arrow-down-fill"),
             ]));
+        if has_executable {
         list.push(Item::new("krysta-backup", tr("settings.krysta_cloud_manual_backup"), "cloud-arrow-up")
             .disabled(running || deleting));
         list.push(Item::new("krysta-recover", tr("settings.krysta_cloud_manual_recover"), "cloud-arrow-down-fill")
             .disabled(running || deleting));
         list.push(Item::new("krysta-restore", tr("settings.krysta_cloud_manual_restore"), "cloud-arrow-down-fill")
             .disabled(running || deleting));
+        }
     }
     let pinned = game.flag("isPinned");
     let mut manage = vec![
@@ -748,6 +755,16 @@ fn activated(id: &str, window: &mut Window, cx: &mut App) {
             |_| {},
             cx,
         ),
+        "krysta-archive-achievements" => {
+            let count=hydra_cloud_save::krysta_media::archived_achievements(&app::db(),&hydra_cloud_save::model::GameId::new(game.shop(),game.object_id())).len();
+            toast::success(format!("{}: {count}",tr("settings.krysta_media_private_achievements")),cx);
+        }
+        "krysta-recordings-folder" => {
+            if let Some(root)=hydra_db::paths::native_user_data(){
+                let folder=root.join("recordings");
+                if std::fs::create_dir_all(&folder).is_ok(){crate::game::options::reveal(&folder);}
+            }
+        }
         "krysta-media-backup" => {
             let id=hydra_cloud_save::model::GameId::new(game.shop(),game.object_id());
             ui_thread::spawn("krysta-media-backup",move||{
@@ -763,9 +780,25 @@ fn activated(id: &str, window: &mut Window, cx: &mut App) {
             let id=hydra_cloud_save::model::GameId::new(game.shop(),game.object_id());
             ui_thread::spawn("krysta-media-recover",move||{
                 let ctx=hydra_cloud_save::ctx::try_ctx().ok_or(hydra_cloud_save::krysta_private::ReadError::Missing)?;
-                hydra_cloud_save::krysta_accounts::recover_media(&ctx,&id,&category)
+                let path=hydra_cloud_save::krysta_accounts::recover_media(&ctx,&id,&category)?;
+                let imported=hydra_cloud_save::krysta_media::apply_export(&ctx,&id,&category,&path,||games::running_keys().is_empty())?;
+                let mut count=imported.count;
+                if !imported.screenshots.is_empty(){
+                    let service=crate::screenshots::service().ok_or(hydra_cloud_save::krysta_private::ReadError::Missing)?;
+                    for shot in imported.screenshots{
+                        if service.store.get(&shot.client_id).is_none(){
+                            service.store.put(shot).map_err(|_|hydra_cloud_save::krysta_private::ReadError::Storage)?;
+                            count+=1;
+                        }
+                    }
+                }
+                Ok::<_,hydra_cloud_save::krysta_private::ReadError>((path,count))
             },|result,cx|match result{
-                Ok(path)=>{crate::game::options::reveal(&path);toast::success(tr("settings.krysta_cloud_recovery_done"),cx);},
+                Ok((path,count))=>{
+                    crate::shell::reload_library(cx);
+                    crate::game::options::reveal(&path);
+                    toast::success(format!("{}: {count}",tr("settings.krysta_media_restored")),cx);
+                },
                 Err(_)=>toast::error(tr("settings.krysta_cloud_operation_failed"),cx),
             });
         }
