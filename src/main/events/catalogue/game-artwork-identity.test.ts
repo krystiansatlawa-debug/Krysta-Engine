@@ -10,6 +10,7 @@ import type {
   ShopAssets,
   ShopDetailsWithAssets,
 } from "@types";
+import { createCatalogueRefreshCache } from "../../services/catalogue-refresh-cache.js";
 import { composeAssetsWithArtwork } from "../../../shared/artwork-resolver.js";
 
 const catalogue = { shop: "steam" as const, objectId: "123" };
@@ -101,6 +102,7 @@ function fixture({ cachedAssets = true, cachedDetails = true } = {}) {
       getSteamAppDetails: async () => ({ ...metadata }),
       logger: { error: () => {} },
     },
+    "@main/services/catalogue-refresh-cache": { createCatalogueRefreshCache },
     "@main/services/game-artwork": {
       resolveEpicDefaultArtwork: async (assets: ShopAssets) => assets,
     },
