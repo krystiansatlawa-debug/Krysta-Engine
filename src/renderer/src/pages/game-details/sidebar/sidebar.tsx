@@ -179,7 +179,7 @@ export function Sidebar() {
     useGlobalLeaderboardsFeature();
   const achievementsCount = achievements?.length ?? 0;
   const shouldRenderAchievementsSection =
-    accountAchievements || (!!userDetails && achievementsCount > 0) ||
+    accountAchievements || (!!userDetails && (achievementsCount > 0 || achievementsRefreshFailed || achievementsRefreshing || (achievements !== null && shop === "steam" && !!shopDetails?.categories?.some(category => category.id === 22)))) ||
     (shop === "launchbox" &&
       !!shopDetails?.retroAchievementsGameId &&
       !userPreferences?.retroAchievementsWebApiKey);
@@ -311,7 +311,7 @@ export function Sidebar() {
               : t("achievements")
           }
         >
-          {(achievementsCount > 0 || accountAchievements) && objectId && (
+          {(achievementsCount > 0 || accountAchievements || achievementsRefreshFailed || (shop === "steam" && !!shopDetails?.categories?.some(category => category.id === 22))) && objectId && (
             <AchievementSourceIndicator
               key={`${achievementIdentity?.shop ?? game?.shop ?? shop}:${achievementIdentity?.objectId ?? game?.objectId ?? objectId}`}
               shop={achievementIdentity?.shop ?? game?.shop ?? shop}
@@ -324,7 +324,7 @@ export function Sidebar() {
           )}
           {achievementsRefreshing && <p role="status">{pl ? "Odświeżanie osiągnięć…" : "Refreshing achievements…"}</p>}
           {achievementsRefreshFailed && <p role="alert">{pl ? "Nie udało się odczytać postępu. Sprawdź połączenie konta i ponów synchronizację." : "Could not read progress. Check the account connection and retry."}</p>}
-          {accountAchievements && achievements?.length === 0 && !achievementsRefreshFailed && !achievementsRefreshing && <p>{pl ? "Brak dostępnych osiągnięć dla tej gry." : "No achievements available for this game."}</p>}
+          {achievements?.length === 0 && !achievementsRefreshFailed && !achievementsRefreshing && <p>{pl ? "Nie pobrano listy osiągnięć. Spróbuj odświeżyć." : "No achievements loaded. Try refreshing."}</p>}
           <ul className="list">
             <RetroAchievementsConnectBanner />
 
