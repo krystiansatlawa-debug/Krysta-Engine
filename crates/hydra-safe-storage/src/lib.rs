@@ -299,7 +299,7 @@ mod platform {
     use super::{B64, Error, chromium, test_keys};
 
     /// Hydra's own password (`hydra_db::paths::native_user_data`'s name).
-    const NEO_APPLICATION: &str = "hydralauncher-native";
+    const NEO_APPLICATION: &str = "krysta-launcher-native";
     /// The Electron app's name, the application its OSCrypt key is kept
     /// under.
     const ELECTRON_APPLICATION: &str = "hydralauncher";

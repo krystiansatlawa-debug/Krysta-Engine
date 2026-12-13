@@ -1371,6 +1371,9 @@
   },
   "settings": {
     "krysta_private_cloud": "Krysta Cloud",
+    "krysta_cloud_import_account": "Import previous account",
+    "krysta_cloud_account_imported": "Account data securely saved. Sync remains disabled.",
+    "krysta_cloud_account_import_failed": "Could not import account. Check the old profile and OS key store.",
     "krysta_cloud_previous_provider": "Previous provider",
     "krysta_cloud_migration_pending": "Private sync is inactive. Existing backups and credentials remain unchanged.",
     "updates": "Updates",

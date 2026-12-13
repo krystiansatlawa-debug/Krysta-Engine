@@ -1081,4 +1081,21 @@ fn krysta_cloud_status() -> impl IntoElement {
         .child(div().font_weight(FontWeight::BOLD).child(t("krysta_private_cloud")))
         .child(div().text_size(px(theme::HINT_SIZE)).child(format!("{}: {provider}", t("krysta_cloud_previous_provider"))))
         .child(div().text_size(px(theme::HINT_SIZE)).text_color(hex(theme::SUBTLE)).child(t("krysta_cloud_migration_pending")))
+        .child(
+            button("krysta-import-cloud-account", ButtonTheme::Outline)
+                .label(t("krysta_cloud_import_account"))
+                .on_click(|_, _, cx| {
+                    let db = app::db();
+                    ui_thread::spawn(
+                        "krysta-cloud-account-import",
+                        move || hydra_cloud_save::krysta_accounts::import_legacy(&db),
+                        |result, cx| {
+                            match result {
+                                Ok(()) => toast::success(t("krysta_cloud_account_imported"), cx),
+                                Err(_) => toast::error(t("krysta_cloud_account_import_failed"), cx),
+                            }
+                        },
+                    );
+                }),
+        )
 }
