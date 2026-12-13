@@ -113,7 +113,7 @@ describe("RPCS3 save layout", () => {
     assert.equal(
       resolveRpcs3VfsHdd0(
         root,
-        `"$(EmulatorDir)": "${path.join(path.resolve(path.sep), "rpcs3", "portable")}/"\n"/dev_hdd0/": "$(EmulatorDir)hdd/"\n`
+        `"$(EmulatorDir)": "${path.join(path.resolve(path.sep), "rpcs3", "portable").replaceAll("\\", "/")}/"\n"/dev_hdd0/": "$(EmulatorDir)hdd/"\n`
       ),
       path.join(path.resolve(path.sep), "rpcs3", "portable", "hdd")
     );
