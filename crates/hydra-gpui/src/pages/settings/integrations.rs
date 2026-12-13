@@ -1101,6 +1101,19 @@ fn krysta_cloud_status() -> impl IntoElement {
                 }),
         )
         .child(
+            button("krysta-toggle-prelaunch", ButtonTheme::Outline)
+                .disabled(hydra_cloud_save::krysta_accounts::active_provider(&app::db()).is_none())
+                .label(if hydra_cloud_save::krysta_accounts::prelaunch_enabled(&app::db()){t("krysta_cloud_disable_prelaunch")}else{t("krysta_cloud_enable_prelaunch")})
+                .on_click(|_,_,cx|{
+                    let db=app::db();
+                    let enabled=!hydra_cloud_save::krysta_accounts::prelaunch_enabled(&db);
+                    if hydra_cloud_save::krysta_accounts::set_prelaunch(&db,enabled).is_ok(){
+                        toast::success(if enabled{t("krysta_cloud_enable_prelaunch")}else{t("krysta_cloud_disable_prelaunch")},cx);
+                    }else{toast::error(t("krysta_cloud_operation_failed"),cx);}
+                }),
+        )
+        .child(div().text_size(px(theme::HINT_SIZE)).child(t("krysta_cloud_prelaunch_hint")))
+        .child(
             button("krysta-disable-private-backup", ButtonTheme::Outline).label(t("krysta_cloud_disable_backup"))
                 .on_click(|_, _, cx| {
                     if hydra_cloud_save::krysta_accounts::disable_backup(&app::db()).is_ok() {

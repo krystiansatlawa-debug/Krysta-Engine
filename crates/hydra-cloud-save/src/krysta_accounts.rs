@@ -165,12 +165,28 @@ pub async fn recover_snapshot(db: &Db, provider: &str, game_key: &str, id: &str,
 
 const ACTIVE: &str = "krysta-private-backup-provider-v1";
 const RECEIPTS: &str = "krysta-private-backup-receipts-v1";
+const PRELAUNCH:&str="krysta-private-prelaunch-v1";
+const STATUS:&str="krysta-private-sync-status-v1";
+pub fn prelaunch_enabled(db:&Db)->bool{db.get::<bool>(PRELAUNCH)==Some(true)}
+pub fn set_prelaunch(db:&Db,enabled:bool)->Result<(),AccountError>{
+    if enabled&&active_provider(db).is_none(){return Err(AccountError::Missing);}
+    db.put(PRELAUNCH,&enabled).map_err(|_|AccountError::Storage)
+}
+pub fn last_status(db:&Db)->Option<String>{
+    let v=db.get_value(STATUS)?;
+    Some(format!("{} · {}",v.get("state")?.as_str()?,v.get("at")?.as_str()?))
+}
+fn status(db:&Db,state:&str){
+    let _=db.put(STATUS,&serde_json::json!({"state":state,"at":chrono::Utc::now().format("%Y-%m-%d %H:%M UTC").to_string()}));
+}
+
 static BACKUP: Mutex<()> = Mutex::new(());
 
 pub fn active_provider(db: &Db) -> Option<String> {
     db.get::<String>(ACTIVE).filter(|s| s == "google" || s == "synology")
 }
 pub fn disable_backup(db: &Db) -> Result<(), AccountError> {
+    db.delete(PRELAUNCH).map_err(|_|AccountError::Storage)?;
     db.delete(ACTIVE).map_err(|_| AccountError::Storage)
 }
 pub fn enable_backup(db: &Db, provider: &str) -> Result<(), AccountError> {
@@ -180,6 +196,7 @@ pub fn enable_backup(db: &Db, provider: &str) -> Result<(), AccountError> {
         "synology" if a.synology.is_some() => {},
         _ => return Err(AccountError::Missing),
     }
+    if active_provider(db).as_deref()!=Some(provider){set_prelaunch(db,false)?;}
     db.put(ACTIVE, &provider).map_err(|_| AccountError::Storage)
 }
 
@@ -238,6 +255,68 @@ pub fn backup_game(ctx: &super::Ctx, game: &super::model::GameId, any_running: i
     })
 }
 
+
+/// Conservative automatic restore, opt-in and fail-open before touching
+/// files. Network discovery is time-bounded; only exact game IDs are used.
+pub fn before_launch(ctx:&super::Ctx,game:&super::model::GameId,any_running:impl Fn()->bool)->Result<(),super::krysta_private::ReadError>{
+    use super::krysta_private::{self as private,ReadError,PrelaunchChoice};
+    use sha2::{Digest,Sha256};
+    if !prelaunch_enabled(&ctx.db){return Ok(());}
+    let Some(provider)=active_provider(&ctx.db) else{return Ok(());};
+    let Ok(_guard)=BACKUP.try_lock() else{status(&ctx.db,"busy");return Ok(());};
+    let stopped=||!any_running()&&!ctx.game_running(game)&&active_provider(&ctx.db).as_deref()==Some(provider.as_str())&&prelaunch_enabled(&ctx.db);
+    if !stopped(){status(&ctx.db,"busy");return Ok(());}
+    let account=load(&ctx.db).map_err(|_|ReadError::Missing)?;
+    let account_json=match provider.as_str(){
+        "google"=>serde_json::to_vec(&account.google),
+        "synology"=>serde_json::to_vec(&account.synology),
+        _=>return Err(ReadError::InvalidEndpoint),
+    }.map_err(|_|ReadError::InvalidEntry)?;
+    let identity=format!("{:x}",Sha256::digest(account_json));
+    let key=format!("{:x}",Sha256::digest(game.level_key().as_bytes()));
+    let receipt_key=format!("{provider}:{identity}:{key}");
+    let Some(receipt)=ctx.db.get_in::<serde_json::Value>(RECEIPTS,&receipt_key) else{status(&ctx.db,"no_baseline");return Ok(());};
+    let baseline=receipt.get("fingerprint").and_then(serde_json::Value::as_str).ok_or(ReadError::InvalidManifest)?;
+    let id=receipt.get("id").and_then(serde_json::Value::as_str).ok_or(ReadError::InvalidManifest)?;
+    let files=super::save_files::local_save_files(ctx,game).map_err(|_|ReadError::Missing)?;
+    let paths:Vec<_>=files.into_iter().map(|f|f.absolute_path).collect();
+    if paths.is_empty(){status(&ctx.db,"no_local_files");return Ok(());}
+    let local=private::local_snapshot(&paths,&ctx.user_data,&stopped)?;
+    if local.fingerprint!=baseline{status(&ctx.db,"local_kept");return Ok(());}
+    let downloaded=super::block_on(async {
+        tokio::time::timeout(Duration::from_secs(20),async {
+            if provider=="google"{
+                let token=google_access_token(&ctx.db).await.map_err(|_|ReadError::Transport)?;
+                match private::prelaunch_google(&token,&key,id,baseline,&local.fingerprint).await?{
+                    PrelaunchChoice::Restore(k,id)=>{
+                        let dir=private::recover_google(&token,&k,&id,&ctx.user_data).await?;
+                        Ok(Some((id,dir)))
+                    },
+                    PrelaunchChoice::Unchanged=>{status(&ctx.db,"unchanged");Ok(None)},
+                    PrelaunchChoice::KeepLocal=>{status(&ctx.db,"local_kept");Ok(None)},
+                }
+            }else{
+                let s=account.synology.ok_or(ReadError::Missing)?;
+                match private::prelaunch_synology(&s.url,&s.username,&s.password,&key,id,baseline,&local.fingerprint).await?{
+                    PrelaunchChoice::Restore(k,id)=>{
+                        let dir=private::recover_synology(&s.url,&s.username,&s.password,&k,&id,&ctx.user_data).await?;
+                        Ok(Some((id,dir)))
+                    },
+                    PrelaunchChoice::Unchanged=>{status(&ctx.db,"unchanged");Ok(None)},
+                    PrelaunchChoice::KeepLocal=>{status(&ctx.db,"local_kept");Ok(None)},
+                }
+            }
+        }).await.map_err(|_|ReadError::Transport)?
+    })?;
+    if let Some((id,dir))=downloaded{
+        let fingerprint=private::recovered_fingerprint(&dir)?;
+        // Restore rechecks every local byte against the known baseline.
+        private::restore_checked(&dir,&paths,&ctx.user_data,Some(baseline),&stopped)?;
+        ctx.db.put_in(RECEIPTS,&receipt_key,&serde_json::json!({"id":id,"fingerprint":fingerprint})).map_err(|_|ReadError::Storage)?;
+        status(&ctx.db,"restored");
+    }
+    Ok(())
+}
 
 pub fn recover_last_backup(ctx: &super::Ctx, game: &super::model::GameId) -> Result<std::path::PathBuf, super::krysta_private::ReadError> {
     use super::krysta_private::{self as private, ReadError};

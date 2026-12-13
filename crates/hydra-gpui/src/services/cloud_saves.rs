@@ -247,9 +247,15 @@ pub fn gate_launch(
     let id = GameId::new(shop, object_id);
     let mut launch = Some(launch);
     let gated = hydra_cloud_save::sync::run_with_launch_gate(&id, || {
-        // Private backup is intentionally post-exit only. Do not mix Hydra
-        // Cloud automatic restore with the selected private provider.
+        // Private provider remains separate from Hydra Cloud. Opt-in
+        // pre-launch restore compares a known common baseline and keeps
+        // changed local saves. Never launch if a restore reports integrity
+        // failure (its preserved originals may need manual review).
         if hydra_cloud_save::krysta_accounts::active_provider(&ctx.db).is_some() {
+            if let Err(e)=hydra_cloud_save::krysta_accounts::before_launch(&ctx,&id,||!super::games::running_keys().is_empty()){
+                log::warn!("Krysta private pre-launch sync: {e:?}");
+                if e==hydra_cloud_save::krysta_private::ReadError::Integrity{return false;}
+            }
             if let Some(launch) = launch.take() { launch(); }
             return true;
         }

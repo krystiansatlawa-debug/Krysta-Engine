@@ -604,6 +604,52 @@ pub async fn latest_synology(root: &str, username: &str, password: &str, keys: &
 }
 
 
+/// Compare the exact paths and verified content of a snapshot, using the
+/// same ordering and digest as local_snapshot. Never use timestamps alone
+/// to decide whether local data may be overwritten.
+pub fn manifest_fingerprint(manifest:&Manifest)->Result<String,ReadError>{
+    let mut files=manifest.files.iter().collect::<Vec<_>>();
+    files.sort_by_key(|e|PathBuf::from(&e.original));
+    let mut seen=HashSet::new();
+    let mut digest=Sha256::new();
+    for entry in files {
+        let path=PathBuf::from(&entry.original);
+        if !path.is_absolute()||!seen.insert(path){return Err(ReadError::InvalidEntry);}
+        let hash=entry.sha256.as_ref().ok_or(ReadError::Unverified)?;
+        digest.update(serde_json::to_vec(&(&entry.original,hash)).map_err(|_|ReadError::InvalidEntry)?);
+    }
+    Ok(format!("{:x}",digest.finalize()))
+}
+
+#[derive(Debug,PartialEq,Eq)]
+pub enum PrelaunchChoice { Unchanged, KeepLocal, Restore(String,String) }
+/// Only restore when the last shared copy is still present, local files
+/// match it exactly, and a strictly newer remote manifest is unambiguous.
+pub fn choose_prelaunch(history:Vec<(String,Manifest)>,baseline_id:&str,baseline_hash:&str,local_hash:&str)->Result<PrelaunchChoice,ReadError>{
+    if local_hash!=baseline_hash{return Ok(PrelaunchChoice::KeepLocal);}
+    let mut baseline=history.iter().filter(|(_,m)|m.id==baseline_id);
+    let Some((_,old))=baseline.next() else{return Ok(PrelaunchChoice::KeepLocal);};
+    if baseline.next().is_some()||manifest_fingerprint(old)?!=baseline_hash{return Err(ReadError::Integrity);}
+    let old_date=DateTime::parse_from_rfc3339(&old.created_at).map_err(|_|ReadError::InvalidManifest)?;
+    let mut dates=history.iter().map(|(key,m)|Ok((DateTime::parse_from_rfc3339(&m.created_at).map_err(|_|ReadError::InvalidManifest)?,key,m))).collect::<Result<Vec<_>,ReadError>>()?;
+    dates.sort_by(|a,b|b.0.cmp(&a.0));
+    let Some((date,key,latest))=dates.first() else{return Ok(PrelaunchChoice::KeepLocal);};
+    if dates.iter().skip(1).any(|x|x.0==*date){return Err(ReadError::Ambiguous);}
+    if latest.id==baseline_id||manifest_fingerprint(latest)?==local_hash{return Ok(PrelaunchChoice::Unchanged);}
+    if *date<=old_date{return Ok(PrelaunchChoice::KeepLocal);}
+    let old_paths:HashSet<_>=old.files.iter().map(|e|&e.original).collect();
+    let new_paths:HashSet<_>=latest.files.iter().map(|e|&e.original).collect();
+    if old_paths!=new_paths{return Ok(PrelaunchChoice::KeepLocal);}
+    Ok(PrelaunchChoice::Restore((*key).clone(),latest.id.clone()))
+}
+pub async fn prelaunch_google(token:&str,key:&str,baseline_id:&str,baseline_hash:&str,local_hash:&str)->Result<PrelaunchChoice,ReadError>{
+    choose_prelaunch(google_history(&client()?,token,key).await?,baseline_id,baseline_hash,local_hash)
+}
+pub async fn prelaunch_synology(root:&str,user:&str,password:&str,key:&str,baseline_id:&str,baseline_hash:&str,local_hash:&str)->Result<PrelaunchChoice,ReadError>{
+    choose_prelaunch(synology_history(root,user,password,key).await?,baseline_id,baseline_hash,local_hash)
+}
+pub fn recovered_fingerprint(dir:&Path)->Result<String,ReadError>{manifest_fingerprint(&local_manifest(dir)?)}
+
 struct ReplaceFile { target: PathBuf, temp: PathBuf, old_hash: String, new_hash: String, backup_name: String }
 impl Drop for ReplaceFile {
     fn drop(&mut self) { let _ = std::fs::remove_file(&self.temp); }
@@ -637,6 +683,9 @@ fn local_manifest(dir: &Path) -> Result<Manifest, ReadError> {
 /// unless it exactly matches a currently discovered local save. No creation
 /// of missing game files, deletion, or cross-device remapping in this path.
 pub fn restore_existing(recovered: &Path, allowed: &[PathBuf], user_data: &Path, stopped: impl Fn() -> bool) -> Result<PathBuf, ReadError> {
+    restore_checked(recovered,allowed,user_data,None,&stopped)
+}
+pub fn restore_checked(recovered:&Path,allowed:&[PathBuf],user_data:&Path,expected:Option<&str>,stopped:impl Fn()->bool)->Result<PathBuf,ReadError>{
     if !stopped() { return Err(ReadError::Integrity); }
     let manifest = local_manifest(recovered)?;
     let mut allowed = allowed.to_vec(); allowed.sort(); allowed.dedup();
@@ -647,7 +696,8 @@ pub fn restore_existing(recovered: &Path, allowed: &[PathBuf], user_data: &Path,
         if !allowed.contains(&target) || !destinations.insert(target) { return Err(ReadError::InvalidEntry); }
     }
     // Preserve all originals before touching any game file.
-    let LocalSnapshot { manifest: old, recovery, .. } = local_snapshot(&allowed, user_data, &stopped)?;
+    let LocalSnapshot { manifest: old, recovery, fingerprint } = local_snapshot(&allowed, user_data, &stopped)?;
+    if expected.is_some_and(|hash|hash!=fingerprint){return Err(ReadError::Integrity);}
     let backup = recovery.finish(&old)?;
     let mut staged = Vec::new();
     for entry in &manifest.files {
@@ -701,6 +751,19 @@ mod tests {
     }
     fn parse(v: serde_json::Value) -> Result<Manifest, ReadError> {
         parse_manifest(&serde_json::to_vec(&v).unwrap(), ID)
+    }
+    #[test]
+    fn prelaunch_preserves_changed_local_and_rejects_missing_baseline(){
+        let old=parse(fixture()).unwrap();
+        let fingerprint=manifest_fingerprint(&old);
+        // Fixture uses a Windows path; use a native absolute path on Unix.
+        let mut old=old;
+        old.files[0].original=std::env::temp_dir().join("save.dat").to_string_lossy().into_owned();
+        let hash=manifest_fingerprint(&old).unwrap();
+        assert_eq!(choose_prelaunch(vec![],"old",&hash,&hash),Ok(PrelaunchChoice::KeepLocal));
+        assert_eq!(choose_prelaunch(vec![],ID,&hash,"changed"),Ok(PrelaunchChoice::KeepLocal));
+        assert_eq!(choose_prelaunch(vec![("key".into(),old)],ID,&hash,&hash),Ok(PrelaunchChoice::Unchanged));
+        let _=fingerprint;
     }
     #[test]
     fn restore_replaces_only_discovered_files_and_keeps_originals() {
