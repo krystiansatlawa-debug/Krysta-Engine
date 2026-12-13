@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import path from "node:path";
+import { readFile } from "node:fs/promises";
 import sharp from "sharp";
 
 /**
@@ -56,7 +57,7 @@ export const transcodeNotificationIcon = async (
   const hash = crypto.createHash("sha256").update(imagePath).digest("hex");
   const outputPath = path.join(outputDirectory, `icon-${hash}.png`);
 
-  await sharp(imagePath)
+  await sharp(await readFile(imagePath))
     .resize(NOTIFICATION_ICON_SIZE, NOTIFICATION_ICON_SIZE, {
       fit: "inside",
       withoutEnlargement: true,
