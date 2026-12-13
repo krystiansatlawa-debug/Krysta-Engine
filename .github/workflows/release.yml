@@ -80,6 +80,13 @@ jobs:
       - name: Install dependencies
         run: yarn --frozen-lockfile
 
+      - name: TypeScript validation
+        run: yarn typecheck
+
+      - name: Automated tests
+        if: runner.os == 'Windows'
+        run: yarn test
+
       # Save before packaging so later failures do not discard compiled dependencies.
       - name: Save vcpkg binary packages
         if: steps.torrent-bridge.outputs.current != 'true' && steps.vcpkg-cache.outputs.cache-hit != 'true'
@@ -157,6 +164,10 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           draft: true
+          prerelease: true
+          tag_name: v4.4.4-beta.1
+          name: Krysta Engine 4.4.4 Beta 1
+          target_commitish: ${{ github.sha }}
           files: |
             dist/*.exe
             dist/*.zip
