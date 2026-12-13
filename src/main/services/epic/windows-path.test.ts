@@ -9,7 +9,7 @@ import {
 } from "./windows-path.js";
 
 test("Windows references resolve spaces/casing and reject escape or ambiguous names", async (t) => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), "epic-win-path-"));
+  const root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), "epic-win-path-"));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   await fs.mkdir(path.join(root, "Game Binaries"));
   const exe = path.join(root, "Game Binaries", "Game.exe");
