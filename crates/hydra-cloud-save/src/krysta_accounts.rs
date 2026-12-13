@@ -146,6 +146,22 @@ pub async fn probe_synology(db: &Db) -> Result<(), AccountError> {
     Ok(())
 }
 
+/// Explicit recovery using imported credentials, with no automatic restore.
+pub async fn recover_snapshot(db: &Db, provider: &str, game_key: &str, id: &str, user_data: &std::path::Path) -> Result<std::path::PathBuf, super::krysta_private::ReadError> {
+    use super::krysta_private::{self, ReadError};
+    match provider {
+        "google" => {
+            let token = google_access_token(db).await.map_err(|_| ReadError::Transport)?;
+            krysta_private::recover_google(&token, game_key, id, user_data).await
+        }
+        "synology" => {
+            let s = load(db).map_err(|_| ReadError::Missing)?.synology.ok_or(ReadError::Missing)?;
+            krysta_private::recover_synology(&s.url, &s.username, &s.password, game_key, id, user_data).await
+        }
+        _ => Err(ReadError::InvalidEndpoint),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

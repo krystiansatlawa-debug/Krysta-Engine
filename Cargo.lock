@@ -3741,6 +3741,7 @@ dependencies = [
  "chrono",
  "dirs 6.0.0",
  "filetime",
+ "flate2",
  "globetter",
  "globset",
  "hydra-analytics",

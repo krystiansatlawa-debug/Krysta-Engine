@@ -17,6 +17,7 @@ hydra-safe-storage = { path = "../hydra-safe-storage" }
 anyhow = "1.0"
 blake3 = "=1.8.5"
 filetime = "0.2"
+flate2 = "1"
 globetter = "=0.2.0"
 globset = "=0.4.15"
 indexmap = { version = "2.14", features = ["serde"] }

@@ -1,8 +1,10 @@
 //! Read-only compatibility with Krysta 1.x private cloud manifests.
-//! No restore, delete, upload, credential persistence or automatic sync here.
+//! Downloads verified copies to a separate recovery directory, never to game paths.
 use chrono::{DateTime, FixedOffset};
 use reqwest::{Client, Response, Url};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::time::Duration;
@@ -11,7 +13,7 @@ const MAX_MANIFEST: usize = 8 * 1024 * 1024;
 const MAX_FILE: u64 = 64 * 1024 * 1024;
 const MAX_TOTAL: u64 = 5 * 1024 * 1024 * 1024;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Manifest {
     pub id: String,
@@ -20,7 +22,7 @@ pub struct Manifest {
     pub native: Option<serde_json::Value>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Entry {
     pub name: String,
@@ -43,6 +45,9 @@ pub enum ReadError {
     Integrity,
     Unverified,
     Encoded,
+    Storage,
+    Ambiguous,
+    Missing,
 }
 
 fn hex(s: &str) -> bool {
@@ -120,11 +125,7 @@ pub async fn read_google_manifest(token: &str, file_id: &str, snapshot_id: &str)
     if !uuid(snapshot_id) || file_id.is_empty() || file_id.len() > 256
         || !file_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
     { return Err(ReadError::InvalidId); }
-    let mut url = Url::parse("https://www.googleapis.com/drive/v3/files/").map_err(|_| ReadError::InvalidEndpoint)?;
-    url.path_segments_mut().map_err(|_| ReadError::InvalidEndpoint)?.pop_if_empty().push(file_id);
-    url.query_pairs_mut().append_pair("alt", "media");
-    let response = client()?.get(url).bearer_auth(token).send().await.map_err(|_| ReadError::Transport)?;
-    parse_manifest(&bounded(response, MAX_MANIFEST).await?, snapshot_id)
+    parse_manifest(&google_bytes(&client()?, token, file_id, MAX_MANIFEST).await?, snapshot_id)
 }
 
 fn synology_manifest_url(root: &str, game_key: &str, snapshot_id: &str) -> Result<Url, ReadError> {
@@ -147,6 +148,188 @@ pub async fn read_synology_manifest(root: &str, username: &str, password: &str, 
     let url = synology_manifest_url(root, game_key, snapshot_id)?;
     let response = client()?.get(url).basic_auth(username, Some(password)).send().await.map_err(|_| ReadError::Transport)?;
     parse_manifest(&bounded(response, MAX_MANIFEST).await?, snapshot_id)
+}
+
+
+fn drive_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 256
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+async fn google_bytes(http: &Client, token: &str, id: &str, max: usize) -> Result<Vec<u8>, ReadError> {
+    if !drive_id(id) { return Err(ReadError::InvalidId); }
+    let mut url = Url::parse("https://www.googleapis.com/drive/v3/files/").map_err(|_| ReadError::InvalidEndpoint)?;
+    url.path_segments_mut().map_err(|_| ReadError::InvalidEndpoint)?.pop_if_empty().push(id);
+    url.query_pairs_mut().append_pair("alt", "media");
+    let response = http.get(url).bearer_auth(token).send().await.map_err(|_| ReadError::Transport)?;
+    bounded(response, max).await
+}
+
+#[derive(Deserialize)]
+struct DriveItem { id: String, name: String }
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DrivePage { files: Vec<DriveItem>, next_page_token: Option<String> }
+
+async fn drive_list(http: &Client, token: &str, query: &str) -> Result<Vec<DriveItem>, ReadError> {
+    let mut items = Vec::new();
+    let mut page = String::new();
+    let mut seen = HashSet::new();
+    for _ in 0..100 {
+        let mut url = Url::parse("https://www.googleapis.com/drive/v3/files").map_err(|_| ReadError::InvalidEndpoint)?;
+        url.query_pairs_mut().append_pair("q", query)
+            .append_pair("fields", "nextPageToken,files(id,name)").append_pair("pageSize", "100");
+        if !page.is_empty() { url.query_pairs_mut().append_pair("pageToken", &page); }
+        let response = http.get(url).bearer_auth(token).send().await.map_err(|_| ReadError::Transport)?;
+        let result: DrivePage = serde_json::from_slice(&bounded(response, 2 * 1024 * 1024).await?)
+            .map_err(|_| ReadError::InvalidManifest)?;
+        for item in result.files {
+            if !drive_id(&item.id) { return Err(ReadError::InvalidId); }
+            items.push(item);
+        }
+        if items.len() > 10000 { return Err(ReadError::TooLarge); }
+        page = result.next_page_token.unwrap_or_default();
+        if page.is_empty() { return Ok(items); }
+        if !seen.insert(page.clone()) { return Err(ReadError::InvalidManifest); }
+    }
+    Err(ReadError::TooLarge)
+}
+
+fn unique(items: Vec<DriveItem>) -> Result<Option<DriveItem>, ReadError> {
+    if items.len() > 1 { return Err(ReadError::Ambiguous); }
+    Ok(items.into_iter().next())
+}
+
+const FOLDER: &str = "trashed = false and mimeType = 'application/vnd.google-apps.folder'";
+
+async fn google_snapshot_folder(http: &Client, token: &str, key: &str, id: &str) -> Result<DriveItem, ReadError> {
+    if key.len() != 64 || !hex(key) || !uuid(id) { return Err(ReadError::InvalidId); }
+    let name = format!("{key}-{id}");
+    let mut found = Vec::new();
+    if let Some(root) = unique(drive_list(http, token, &format!("{FOLDER} and name = 'Krysta Cloud'")).await?)? {
+        found.extend(drive_list(http, token, &format!("{FOLDER} and '{}' in parents and name = '{name}'", root.id)).await?);
+    }
+    if let Some(root) = unique(drive_list(http, token, &format!("{FOLDER} and 'root' in parents and name = 'Zapisy Krysta'")).await?)? {
+        if let Some(game) = unique(drive_list(http, token, &format!("{FOLDER} and '{}' in parents and appProperties has {{ key='krystaGameKey' and value='{key}' }}", root.id)).await?)? {
+            if let Some(saves) = unique(drive_list(http, token, &format!("{FOLDER} and '{}' in parents and name = 'Zapisy gry'", game.id)).await?)? {
+                found.extend(drive_list(http, token, &format!("{FOLDER} and '{}' in parents and name = '{name}'", saves.id)).await?);
+            }
+        }
+    }
+    let folder = unique(found)?.ok_or(ReadError::Missing)?;
+    if folder.name != name { return Err(ReadError::InvalidManifest); }
+    Ok(folder)
+}
+
+async fn google_children(http: &Client, token: &str, folder: &str) -> Result<std::collections::HashMap<String,String>, ReadError> {
+    if !drive_id(folder) { return Err(ReadError::InvalidId); }
+    let mut out = std::collections::HashMap::new();
+    for item in drive_list(http, token, &format!("trashed = false and '{folder}' in parents")).await? {
+        if out.insert(item.name, item.id).is_some() { return Err(ReadError::Ambiguous); }
+    }
+    Ok(out)
+}
+
+fn encoded_len(entry: &Entry) -> Result<usize, ReadError> {
+    if entry.sha256.is_none() { return Err(ReadError::Unverified); }
+    match entry.encoding.as_deref() {
+        None => Ok(entry.size as usize),
+        Some("gzip") => entry.stored_size.map(|n| n as usize).ok_or(ReadError::InvalidEntry),
+        _ => Err(ReadError::Encoded),
+    }
+}
+
+fn decode_verified(entry: &Entry, stored: Vec<u8>) -> Result<Vec<u8>, ReadError> {
+    if stored.len() != encoded_len(entry)? { return Err(ReadError::Integrity); }
+    let plain = if entry.encoding.as_deref() == Some("gzip") {
+        let mut out = Vec::new();
+        flate2::read::MultiGzDecoder::new(stored.as_slice())
+            .take(entry.size + 1).read_to_end(&mut out).map_err(|_| ReadError::Integrity)?;
+        out
+    } else { stored };
+    verify_decoded(entry, &plain)?;
+    Ok(plain)
+}
+
+/// All files must verify before a recovery manifest is published. Only a
+/// newly created private directory is used; original paths are metadata.
+struct Recovery { dir: PathBuf, committed: bool }
+impl Recovery {
+    fn new(root: &Path) -> Result<Self, ReadError> {
+        let root = root.join("krysta-recovery");
+        std::fs::create_dir_all(&root).map_err(|_| ReadError::Storage)?;
+        if !std::fs::symlink_metadata(&root).map_err(|_| ReadError::Storage)?.file_type().is_dir() {
+            return Err(ReadError::Storage);
+        }
+        let dir = root.join(uuid::Uuid::new_v4().to_string());
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        { use std::os::unix::fs::DirBuilderExt; builder.mode(0o700); }
+        builder.create(&dir).map_err(|_| ReadError::Storage)?;
+        Ok(Self { dir, committed: false })
+    }
+    fn put(&self, name: &str, bytes: &[u8]) -> Result<(), ReadError> {
+        if name != "manifest.json" && (name.is_empty() || !name.bytes().all(|b| b.is_ascii_digit())) {
+            return Err(ReadError::InvalidEntry);
+        }
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        { use std::os::unix::fs::OpenOptionsExt; options.mode(0o600); }
+        let mut file = options.open(self.dir.join(name)).map_err(|_| ReadError::Storage)?;
+        file.write_all(bytes).and_then(|_| file.sync_all()).map_err(|_| ReadError::Storage)
+    }
+    fn finish(mut self, manifest: &Manifest) -> Result<PathBuf, ReadError> {
+        let mut v = serde_json::to_value(manifest).map_err(|_| ReadError::InvalidManifest)?;
+        for file in v["files"].as_array_mut().ok_or(ReadError::InvalidManifest)? {
+            let item = file.as_object_mut().ok_or(ReadError::InvalidManifest)?;
+            item.remove("encoding"); item.remove("storedSize");
+        }
+        self.put("manifest.json", &serde_json::to_vec(&v).map_err(|_| ReadError::InvalidManifest)?)?;
+        self.committed = true;
+        Ok(self.dir.clone())
+    }
+}
+impl Drop for Recovery {
+    fn drop(&mut self) {
+        if !self.committed { let _ = std::fs::remove_dir_all(&self.dir); }
+    }
+}
+
+/// Download one explicitly selected snapshot into a new recovery directory.
+/// Both legacy Google Drive folder layouts are supported. No remote writes.
+pub async fn recover_google(token: &str, key: &str, id: &str, user_data: &Path) -> Result<PathBuf, ReadError> {
+    let http = client()?;
+    let folder = google_snapshot_folder(&http, token, key, id).await?;
+    let children = google_children(&http, token, &folder.id).await?;
+    let mid = children.get("manifest.json").ok_or(ReadError::Missing)?;
+    let manifest = parse_manifest(&google_bytes(&http, token, mid, MAX_MANIFEST).await?, id)?;
+    for entry in &manifest.files { encoded_len(entry)?; }
+    let recovery = Recovery::new(user_data)?;
+    for entry in &manifest.files {
+        let fid = children.get(&entry.name).ok_or(ReadError::Missing)?;
+        let stored = google_bytes(&http, token, fid, encoded_len(entry)?).await?;
+        recovery.put(&entry.name, &decode_verified(entry, stored)?)?;
+    }
+    recovery.finish(&manifest)
+}
+
+pub async fn recover_synology(root: &str, username: &str, password: &str, key: &str, id: &str, user_data: &Path) -> Result<PathBuf, ReadError> {
+    let http = client()?;
+    let manifest_url = synology_manifest_url(root, key, id)?;
+    let response = http.get(manifest_url.clone()).basic_auth(username, Some(password))
+        .send().await.map_err(|_| ReadError::Transport)?;
+    let manifest = parse_manifest(&bounded(response, MAX_MANIFEST).await?, id)?;
+    for entry in &manifest.files { encoded_len(entry)?; }
+    let recovery = Recovery::new(user_data)?;
+    for entry in &manifest.files {
+        let mut url = manifest_url.clone();
+        url.path_segments_mut().map_err(|_| ReadError::InvalidEndpoint)?.pop().push(&entry.name);
+        let response = http.get(url).basic_auth(username, Some(password)).send().await.map_err(|_| ReadError::Transport)?;
+        let stored = bounded(response, encoded_len(entry)?).await?;
+        recovery.put(&entry.name, &decode_verified(entry, stored)?)?;
+    }
+    recovery.finish(&manifest)
 }
 
 #[cfg(test)]
@@ -193,6 +376,34 @@ mod tests {
         v["files"][0].as_object_mut().unwrap().remove("sha256");
         let m = parse(v).unwrap();
         assert_eq!(verify_decoded(&m.files[0], b"abc"), Err(ReadError::Unverified));
+    }
+    #[test]
+    fn gzip_decodes_and_verifies() {
+        let plain = vec![b'a'; 1024];
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&plain).unwrap();
+        let compressed = encoder.finish().unwrap();
+        let mut v = fixture();
+        v["files"][0]["size"] = json!(plain.len());
+        v["files"][0]["sha256"] = json!(format!("{:x}", Sha256::digest(&plain)));
+        v["files"][0]["encoding"] = json!("gzip");
+        v["files"][0]["storedSize"] = json!(compressed.len());
+        let m = parse(v).unwrap();
+        assert_eq!(decode_verified(&m.files[0], compressed).unwrap(), plain);
+        assert_eq!(decode_verified(&m.files[0], vec![]), Err(ReadError::Integrity));
+    }
+
+    #[test]
+    fn recovery_never_overwrites_or_uses_original_paths() {
+        let root = std::env::temp_dir().join(format!("krysta-test-{}", uuid::Uuid::new_v4()));
+        let r = Recovery::new(&root).unwrap();
+        let dir = r.dir.clone();
+        assert_eq!(r.put("../outside", b"x"), Err(ReadError::InvalidEntry));
+        r.put("0", b"abc").unwrap();
+        assert_eq!(r.put("0", b"new"), Err(ReadError::Storage));
+        drop(r);
+        assert!(!dir.exists());
+        std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn webdav_requires_https_and_no_embedded_credentials() {
