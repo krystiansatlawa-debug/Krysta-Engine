@@ -19,14 +19,14 @@ import {
 
 describe("RetroArch save layout", () => {
   const configPath = path.join(
-    path.sep,
+    path.resolve(path.sep),
     "home",
     "user",
     "retroarch",
     "retroarch.cfg"
   );
-  const romPath = path.join(path.sep, "roms", "gba", "Metroid.gba");
-  const homeDir = path.join(path.sep, "home", "user");
+  const romPath = path.join(path.resolve(path.sep), "roms", "gba", "Metroid.gba");
+  const homeDir = path.join(path.resolve(path.sep), "home", "user");
 
   it("reads quoted values and ignores comments", () => {
     assert.deepEqual(
@@ -137,7 +137,7 @@ describe("RetroArch save layout", () => {
     );
     assert.equal(
       retroArchPhysicalSaveName(
-        path.join(path.sep, "roms", "gba", "Metroid.zip"),
+        path.join(path.resolve(path.sep), "roms", "gba", "Metroid.zip"),
         "battery.srm"
       ),
       "Metroid.srm"
