@@ -24,5 +24,27 @@ jobs:
       - uses: ./.github/actions/windows-deps
       - name: Validate migration and private cloud
         run: cargo test --locked -p hydra-db -p hydra-cloud-save --lib
+      - name: Test native achievement detection
+        run: cargo test --locked -p hydra-core --lib achievement
       - name: Type-check native UI
         run: cargo check --locked -p hydra-gpui
+      - name: Build native achievement and overlay modules
+        shell: pwsh
+        run: |
+          cargo build --locked -p hydra-achievement-hook --lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --locked -p hydra-overlay-hook -p hydra-overlay-vulkan --lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup target add i686-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --locked -p hydra-achievement-hook --lib --target i686-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $files = @(
+            "target/debug/hydra_achievement_hook.dll",
+            "target/i686-pc-windows-msvc/debug/hydra_achievement_hook.dll",
+            "target/debug/hydra_overlay_hook.dll",
+            "target/debug/hydra_overlay_vulkan.dll"
+          )
+          foreach ($file in $files) {
+            if (!(Test-Path $file)) { throw "Missing native module: $file" }
+          }
