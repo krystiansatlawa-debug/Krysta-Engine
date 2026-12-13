@@ -622,7 +622,7 @@ pub fn manifest_fingerprint(manifest:&Manifest)->Result<String,ReadError>{
 }
 
 #[derive(Debug,PartialEq,Eq)]
-pub enum PrelaunchChoice { Unchanged, KeepLocal, Restore(String,String) }
+pub enum PrelaunchChoice { Unchanged, KeepLocal, Restore(String,String,String) }
 /// Only restore when the last shared copy is still present, local files
 /// match it exactly, and a strictly newer remote manifest is unambiguous.
 pub fn choose_prelaunch(history:Vec<(String,Manifest)>,baseline_id:&str,baseline_hash:&str,local_hash:&str)->Result<PrelaunchChoice,ReadError>{
@@ -635,12 +635,13 @@ pub fn choose_prelaunch(history:Vec<(String,Manifest)>,baseline_id:&str,baseline
     dates.sort_by(|a,b|b.0.cmp(&a.0));
     let Some((date,key,latest))=dates.first() else{return Ok(PrelaunchChoice::KeepLocal);};
     if dates.iter().skip(1).any(|x|x.0==*date){return Err(ReadError::Ambiguous);}
-    if latest.id==baseline_id||manifest_fingerprint(latest)?==local_hash{return Ok(PrelaunchChoice::Unchanged);}
+    let remote_hash=manifest_fingerprint(latest)?;
+    if latest.id==baseline_id||remote_hash==local_hash{return Ok(PrelaunchChoice::Unchanged);}
     if *date<=old_date{return Ok(PrelaunchChoice::KeepLocal);}
     let old_paths:HashSet<_>=old.files.iter().map(|e|&e.original).collect();
     let new_paths:HashSet<_>=latest.files.iter().map(|e|&e.original).collect();
     if old_paths!=new_paths{return Ok(PrelaunchChoice::KeepLocal);}
-    Ok(PrelaunchChoice::Restore((*key).clone(),latest.id.clone()))
+    Ok(PrelaunchChoice::Restore((*key).clone(),latest.id.clone(),remote_hash))
 }
 pub async fn prelaunch_google(token:&str,key:&str,baseline_id:&str,baseline_hash:&str,local_hash:&str)->Result<PrelaunchChoice,ReadError>{
     choose_prelaunch(google_history(&client()?,token,key).await?,baseline_id,baseline_hash,local_hash)
@@ -755,7 +756,6 @@ mod tests {
     #[test]
     fn prelaunch_preserves_changed_local_and_rejects_missing_baseline(){
         let old=parse(fixture()).unwrap();
-        let fingerprint=manifest_fingerprint(&old);
         // Fixture uses a Windows path; use a native absolute path on Unix.
         let mut old=old;
         old.files[0].original=std::env::temp_dir().join("save.dat").to_string_lossy().into_owned();
@@ -763,7 +763,17 @@ mod tests {
         assert_eq!(choose_prelaunch(vec![],"old",&hash,&hash),Ok(PrelaunchChoice::KeepLocal));
         assert_eq!(choose_prelaunch(vec![],ID,&hash,"changed"),Ok(PrelaunchChoice::KeepLocal));
         assert_eq!(choose_prelaunch(vec![("key".into(),old)],ID,&hash,&hash),Ok(PrelaunchChoice::Unchanged));
-        let _=fingerprint;
+        // A newer cloud version may only be selected against the unchanged baseline.
+        let mut old=parse(fixture()).unwrap();
+        old.files[0].original=std::env::temp_dir().join("save.dat").to_string_lossy().into_owned();
+        let mut next=parse(fixture()).unwrap();
+        next.id="22345678-1234-1234-1234-123456789abc".into();
+        next.created_at="2026-12-07T12:00:00Z".into();
+        next.files[0].original=old.files[0].original.clone();
+        next.files[0].sha256=Some(file_hash(b"new"));
+        let next_hash=manifest_fingerprint(&next).unwrap();
+        let next_id=next.id.clone();
+        assert_eq!(choose_prelaunch(vec![("key".into(),old),("key".into(),next)],ID,&hash,&hash),Ok(PrelaunchChoice::Restore("key".into(),next_id,next_hash)));
     }
     #[test]
     fn restore_replaces_only_discovered_files_and_keeps_originals() {

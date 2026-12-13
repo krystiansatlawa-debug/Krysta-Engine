@@ -191,8 +191,13 @@ fn on_lifecycle(event: Lifecycle, key: &str, _game: &serde_json::Map<String, Val
     std::thread::spawn(move || {
         if let Some(ctx) = hydra_cloud_save::ctx::try_ctx() {
             if hydra_cloud_save::krysta_accounts::active_provider(&ctx.db).is_some() {
-                if let Err(e) = hydra_cloud_save::krysta_accounts::backup_game(&ctx, &id, || !super::games::running_keys().is_empty()) {
-                    log::warn!("Krysta private backup after exit: {e:?}");
+                match hydra_cloud_save::krysta_accounts::backup_game(&ctx, &id, || !super::games::running_keys().is_empty()) {
+                    Ok(true)=>hydra_cloud_save::krysta_accounts::status(&ctx.db,"uploaded"),
+                    Ok(false)=>hydra_cloud_save::krysta_accounts::status(&ctx.db,"skipped"),
+                    Err(e)=>{
+                        hydra_cloud_save::krysta_accounts::status(&ctx.db,"error");
+                        log::warn!("Krysta private backup after exit: {e:?}");
+                    }
                 }
             } else if automatic::mode(&ctx, &id) == Mode::V2 {
                 automatic::run_post_exit(&ctx, &id);
@@ -253,6 +258,7 @@ pub fn gate_launch(
         // failure (its preserved originals may need manual review).
         if hydra_cloud_save::krysta_accounts::active_provider(&ctx.db).is_some() {
             if let Err(e)=hydra_cloud_save::krysta_accounts::before_launch(&ctx,&id,||!super::games::running_keys().is_empty()){
+                hydra_cloud_save::krysta_accounts::status(&ctx.db,"error");
                 log::warn!("Krysta private pre-launch sync: {e:?}");
                 if e==hydra_cloud_save::krysta_private::ReadError::Integrity{return false;}
             }

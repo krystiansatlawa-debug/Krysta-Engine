@@ -1113,6 +1113,22 @@ fn krysta_cloud_status() -> impl IntoElement {
                 }),
         )
         .child(div().text_size(px(theme::HINT_SIZE)).child(t("krysta_cloud_prelaunch_hint")))
+        .child(div().text_size(px(theme::HINT_SIZE)).child(
+            hydra_cloud_save::krysta_accounts::last_status(&app::db()).map(|(state,at)|{
+                let key=match state.as_str(){
+                    "uploaded"=>"krysta_cloud_status_uploaded",
+                    "restored"=>"krysta_cloud_status_restored",
+                    "unchanged"=>"krysta_cloud_status_unchanged",
+                    "local_kept"=>"krysta_cloud_status_local_kept",
+                    "busy"=>"krysta_cloud_status_busy",
+                    "no_baseline"=>"krysta_cloud_status_no_baseline",
+                    "no_local_files"=>"krysta_cloud_status_no_local_files",
+                    "skipped"=>"krysta_cloud_status_skipped",
+                    _=>"krysta_cloud_status_error",
+                };
+                format!("{} · {at}",t(key))
+            }).unwrap_or_else(||t("krysta_cloud_status_none").to_string())
+        ))
         .child(
             button("krysta-disable-private-backup", ButtonTheme::Outline).label(t("krysta_cloud_disable_backup"))
                 .on_click(|_, _, cx| {

@@ -172,11 +172,11 @@ pub fn set_prelaunch(db:&Db,enabled:bool)->Result<(),AccountError>{
     if enabled&&active_provider(db).is_none(){return Err(AccountError::Missing);}
     db.put(PRELAUNCH,&enabled).map_err(|_|AccountError::Storage)
 }
-pub fn last_status(db:&Db)->Option<String>{
+pub fn last_status(db:&Db)->Option<(String,String)>{
     let v=db.get_value(STATUS)?;
-    Some(format!("{} · {}",v.get("state")?.as_str()?,v.get("at")?.as_str()?))
+    Some((v.get("state")?.as_str()?.to_owned(),v.get("at")?.as_str()?.to_owned()))
 }
-fn status(db:&Db,state:&str){
+pub fn status(db:&Db,state:&str){
     let _=db.put(STATUS,&serde_json::json!({"state":state,"at":chrono::Utc::now().format("%Y-%m-%d %H:%M UTC").to_string()}));
 }
 
@@ -283,14 +283,14 @@ pub fn before_launch(ctx:&super::Ctx,game:&super::model::GameId,any_running:impl
     if paths.is_empty(){status(&ctx.db,"no_local_files");return Ok(());}
     let local=private::local_snapshot(&paths,&ctx.user_data,&stopped)?;
     if local.fingerprint!=baseline{status(&ctx.db,"local_kept");return Ok(());}
-    let downloaded=super::block_on(async {
+    let downloaded:Option<(String,std::path::PathBuf,String)>=super::block_on(async {
         tokio::time::timeout(Duration::from_secs(20),async {
             if provider=="google"{
                 let token=google_access_token(&ctx.db).await.map_err(|_|ReadError::Transport)?;
                 match private::prelaunch_google(&token,&key,id,baseline,&local.fingerprint).await?{
-                    PrelaunchChoice::Restore(k,id)=>{
+                    PrelaunchChoice::Restore(k,id,expected)=>{
                         let dir=private::recover_google(&token,&k,&id,&ctx.user_data).await?;
-                        Ok(Some((id,dir)))
+                        Ok::<_,ReadError>(Some((id,dir,expected)))
                     },
                     PrelaunchChoice::Unchanged=>{status(&ctx.db,"unchanged");Ok(None)},
                     PrelaunchChoice::KeepLocal=>{status(&ctx.db,"local_kept");Ok(None)},
@@ -298,9 +298,9 @@ pub fn before_launch(ctx:&super::Ctx,game:&super::model::GameId,any_running:impl
             }else{
                 let s=account.synology.ok_or(ReadError::Missing)?;
                 match private::prelaunch_synology(&s.url,&s.username,&s.password,&key,id,baseline,&local.fingerprint).await?{
-                    PrelaunchChoice::Restore(k,id)=>{
+                    PrelaunchChoice::Restore(k,id,expected)=>{
                         let dir=private::recover_synology(&s.url,&s.username,&s.password,&k,&id,&ctx.user_data).await?;
-                        Ok(Some((id,dir)))
+                        Ok::<_,ReadError>(Some((id,dir,expected)))
                     },
                     PrelaunchChoice::Unchanged=>{status(&ctx.db,"unchanged");Ok(None)},
                     PrelaunchChoice::KeepLocal=>{status(&ctx.db,"local_kept");Ok(None)},
@@ -308,8 +308,9 @@ pub fn before_launch(ctx:&super::Ctx,game:&super::model::GameId,any_running:impl
             }
         }).await.map_err(|_|ReadError::Transport)?
     })?;
-    if let Some((id,dir))=downloaded{
+    if let Some((id,dir,expected))=downloaded{
         let fingerprint=private::recovered_fingerprint(&dir)?;
+        if fingerprint!=expected{return Err(ReadError::Integrity);}
         // Restore rechecks every local byte against the known baseline.
         private::restore_checked(&dir,&paths,&ctx.user_data,Some(baseline),&stopped)?;
         ctx.db.put_in(RECEIPTS,&receipt_key,&serde_json::json!({"id":id,"fingerprint":fingerprint})).map_err(|_|ReadError::Storage)?;
