@@ -9,7 +9,7 @@ import {
 } from "./ownership-token.js";
 
 async function fixture(t: TestContext) {
-  const workspace = await fs.mkdtemp(path.join(os.tmpdir(), "epic-ownership-"));
+  const workspace = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), "epic-ownership-"));
   t.after(() => fs.rm(workspace, { recursive: true, force: true }));
   const file = path.join(workspace, "tmp", "NamespaceItem.ovt");
   const parameters = (args: string[]) => ({
