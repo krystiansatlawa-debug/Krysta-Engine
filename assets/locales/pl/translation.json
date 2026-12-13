@@ -931,6 +931,11 @@
   },
   "settings": {
     "krysta_private_cloud": "Krysta Cloud",
+    "krysta_ubi_account": "Ubisoft Connect",
+    "krysta_ubi_hint": "Wczytaj zaszyfrowaną sesję poprzedniej Krysty i zaimportuj posiadane gry, także niezainstalowane.",
+    "krysta_ubi_sync": "Importuj konto i bibliotekę",
+    "krysta_ubi_expired": "Sesja Ubisoft wygasła. Zaloguj się ponownie w poprzedniej Krysta.",
+    "krysta_ubi_failed": "Nie udało się odczytać starego konta Ubisoft lub biblioteki. Dotychczasowe gry zachowano.",
     "krysta_local_platforms": "Dodatkowe platformy",
     "krysta_local_platforms_hint": "Import zainstalowanych gier z rejestru Windows. Nie wymaga logowania do konta.",
     "krysta_import_installed": "Importuj zainstalowane",

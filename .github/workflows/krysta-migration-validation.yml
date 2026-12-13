@@ -26,6 +26,8 @@ jobs:
         run: cargo test --locked -p hydra-db -p hydra-cloud-save --lib
       - name: Test additional platform import
         run: cargo test --locked -p hydra-core --lib krysta_platforms
+      - name: Test Ubisoft account migration
+        run: cargo test --locked -p hydra-core --lib krysta_ubisoft_account
       - name: Test native achievement detection
         run: cargo test --locked -p hydra-core --lib achievement
       - name: Type-check native UI

@@ -1371,6 +1371,11 @@
   },
   "settings": {
     "krysta_private_cloud": "Krysta Cloud",
+    "krysta_ubi_account": "Ubisoft Connect",
+    "krysta_ubi_hint": "Load the encrypted previous Krysta session and import owned games, including uninstalled games.",
+    "krysta_ubi_sync": "Import account and library",
+    "krysta_ubi_expired": "Ubisoft session expired. Sign in again in the previous Krysta.",
+    "krysta_ubi_failed": "Could not read the previous Ubisoft account or library. Existing games retained.",
     "krysta_local_platforms": "Additional platforms",
     "krysta_local_platforms_hint": "Import installed games from the Windows registry. No account sign-in required.",
     "krysta_import_installed": "Import installed games",

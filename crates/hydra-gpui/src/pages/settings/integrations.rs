@@ -1152,5 +1152,22 @@ fn krysta_platform_import() -> impl IntoElement {
                     });
                 })));
     }
-    card
+    card.child(div().h(px(1.)).bg(theme::border()))
+        .child(div().font_weight(FontWeight::MEDIUM).child(t("krysta_ubi_account")))
+        .child(div().text_size(px(theme::SMALL_SIZE)).child(t("krysta_ubi_hint")))
+        .child(button("krysta-ubi-import-account", ButtonTheme::Outline)
+            .label(t("krysta_ubi_sync"))
+            .on_click(|_, _, cx| {
+                let db = app::db();
+                ui_thread::spawn("krysta-ubi-account", move || hydra_core::krysta_ubisoft_account::import_and_sync(&db), |result, cx| {
+                    match result {
+                        Ok(count) => {
+                            crate::shell::reload_library(cx);
+                            toast::success(format!("{}: {count}", t("krysta_import_result")), cx);
+                        }
+                        Err(hydra_core::krysta_ubisoft_account::Error::Expired) => toast::error(t("krysta_ubi_expired"), cx),
+                        Err(_) => toast::error(t("krysta_ubi_failed"), cx),
+                    }
+                });
+            }))
 }

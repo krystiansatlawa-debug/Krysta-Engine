@@ -3781,6 +3781,7 @@ dependencies = [
  "flate2",
  "hydra-anim",
  "hydra-db",
+ "hydra-safe-storage",
  "icu_collator",
  "icu_locale_core",
  "icu_properties",
