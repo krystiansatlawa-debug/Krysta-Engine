@@ -53,6 +53,7 @@ it("refreshes grouped progress on member changes and preserves known offline tot
       useViewportCatalogueImageUrl: () => null,
     },
     "./library-category": {
+      getLibraryNativeBadgeSources: () => ({ ubisoft: false, rockstar: false }),
       getLibraryPresentationImportSources: () => ({
         steam: true,
         epic: false,
