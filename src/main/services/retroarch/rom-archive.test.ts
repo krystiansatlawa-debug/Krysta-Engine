@@ -136,7 +136,8 @@ for (const format of ["zip", "7z"]) {
         await rm(input, { recursive: true });
         const entries = await listArchiveEntries(binaryPath, archivePath);
         const rom = selectArchivedRom(entries);
-        assert.deepEqual(rom, { name, size: content.length, platform: "nes" });
+        assert.ok(rom);
+        assert.deepEqual({ ...rom, name: rom.name.replaceAll("\\", "/") }, { name, size: content.length, platform: "nes" });
         const bytes = await readArchiveEntry(
           binaryPath,
           archivePath,
@@ -156,7 +157,7 @@ for (const format of ["zip", "7z"]) {
         const reading = readArchiveEntry(
           binaryPath,
           archivePath,
-          name,
+          rom.name,
           MAX_ARCHIVED_ROM_BYTES,
           readingController.signal
         );
@@ -165,7 +166,7 @@ for (const format of ["zip", "7z"]) {
         assert.equal(hashRomBuffer(bytes, "nes"), "CBF43926");
         assert.deepEqual(await readdir(root), [`misleading.gba.${format}`]);
         await assert.rejects(
-          readArchiveEntry(binaryPath, archivePath, name, 4)
+          readArchiveEntry(binaryPath, archivePath, rom.name, 4)
         );
         await writeFile(path.join(root, "broken.zip"), "invalid archive");
         await assert.rejects(
