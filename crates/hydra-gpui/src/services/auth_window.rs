@@ -147,13 +147,28 @@ fn show_window(url: String, cx: &mut App) {
 }
 
 /// A 600x640 window, not resizable, the webview filling it.
+#[cfg(windows)]
+pub fn open_rockstar(cx: &mut App) {
+    show_native_window("https://www.rockstargames.com/".into(), true, cx);
+}
+
+#[cfg(not(windows))]
+pub fn open_rockstar(_cx: &mut App) {}
+
 #[cfg(not(target_os = "linux"))]
 fn show_window(url: String, cx: &mut App) {
-    let bounds = Bounds::centered(None, size(px(600.), px(640.)), cx);
+    show_native_window(url, false, cx);
+}
+
+#[cfg(not(target_os = "linux"))]
+fn show_native_window(url: String, rockstar: bool, cx: &mut App) {
+    if OPEN.with(|o| o.borrow().is_some()) { return; }
+    let (width,height) = if rockstar { (980.,760.) } else { (600.,640.) };
+    let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions {
-            title: Some("Hydra".into()),
+            title: Some(if rockstar { "Rockstar Games".into() } else { "Hydra".into() }),
             appears_transparent: false,
             traffic_light_position: None,
         }),
@@ -173,12 +188,42 @@ fn show_window(url: String, cx: &mut App) {
             if let Some(any) = should_close_target.get()
                 && let Some(open) = take_open_if(any)
             {
+                if rockstar {
+                    // Only inspect the dedicated, user-opened Rockstar webview.
+                    // WebView2 cookie retrieval pumps messages; perform it outside
+                    // the GPUI borrow. Keep the parent alive until the view drops.
+                    cx.spawn(async move |cx| {
+                        let token = open._webview.as_ref().and_then(|view| {
+                            let cookies=view.cookies_for_url("https://www.rockstargames.com/").ok()?;
+                            cookies.into_iter().find(|cookie| {
+                                cookie.name()=="BearerToken"
+                                    && cookie.domain().is_some_and(|d| hydra_core::krysta_rockstar_account::allowed_host(d.trim_start_matches('.')))
+                            }).map(|cookie|cookie.value().to_owned())
+                        });
+                        drop(open);
+                        let _ = cx.update(|cx| {
+                            let _ = any.update(cx, |_, window, _| window.remove_window());
+                            focus_main(cx);
+                            let Some(token)=token else {
+                                toast::error(tr("settings.krysta_rockstar_unverified"),cx);
+                                return;
+                            };
+                            ui_thread::spawn("krysta-rockstar-profile", move || hydra_core::krysta_rockstar_account::verify(&token), |result,cx| {
+                                match result {
+                                    Ok(profile)=>toast::success(format!("{}: {}",tr("settings.krysta_rockstar_verified"),profile.username),cx),
+                                    Err(_)=>toast::error(tr("settings.krysta_rockstar_unverified"),cx),
+                                }
+                            });
+                        });
+                    }).detach();
+                    return false;
+                }
                 drop(open);
                 focus_main(cx);
             }
             true
         });
-        super::analytics::watch(window, "window.sign_in", cx);
+        if !rockstar { super::analytics::watch(window, "window.sign_in", cx); }
         cx.new(|_| AuthView { attached: false })
     });
     let handle = match result {
@@ -217,18 +262,29 @@ fn show_window(url: String, cx: &mut App) {
     };
     cx.spawn(async move |cx| {
         let parent = Parent(raw);
-        let mut context =
-            wry::WebContext::new(hydra_db::paths::native_user_data().map(|d| d.join("WebView2")));
+        let directory = hydra_db::paths::native_user_data().map(|d| d.join(if rockstar {"Rockstar-WebView2"} else {"WebView2"}));
+        if rockstar && directory.is_none() {
+            let _=cx.update(|cx|{
+                if take_open_if(any).is_some() { let _=any.update(cx,|_,window,_|window.remove_window()); }
+                show_open_failed(cx);
+            });
+            return;
+        }
+        let mut context = wry::WebContext::new(directory);
         let built = wry::WebViewBuilder::new_with_web_context(&mut context)
             .with_url(url.as_str())
             .with_background_color((0x1c, 0x1c, 0x1c, 0xff))
             .with_general_autofill_enabled(false)
             .with_bounds(wry::Rect {
                 position: wry::dpi::LogicalPosition::new(0.0, 0.0).into(),
-                size: wry::dpi::LogicalSize::new(600.0, 640.0).into(),
+                size: wry::dpi::LogicalSize::new(width as f64, height as f64).into(),
             })
-            .with_navigation_handler(move |url| on_navigation_for(url, Some(any)))
-            .with_new_window_req_handler(on_new_window)
+            .with_navigation_handler(move |url| if rockstar {
+                hydra_core::krysta_rockstar_account::allowed_url(&url)
+            } else { on_navigation_for(url, Some(any)) })
+            .with_new_window_req_handler(move |url, features| if rockstar {
+                wry::NewWindowResponse::Deny
+            } else { on_new_window(url, features) })
             .with_on_page_load_handler(move |event, _| {
                 if matches!(event, wry::PageLoadEvent::Finished) {
                     ui_thread::invoke(move |cx| reveal_if(cx, any));

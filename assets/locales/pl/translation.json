@@ -932,6 +932,11 @@
   "settings": {
     "krysta_private_cloud": "Krysta Cloud",
     "krysta_ubi_account": "Ubisoft Connect",
+    "krysta_rockstar_login": "Otwórz logowanie Rockstar",
+    "krysta_rockstar_login_hint": "Zaloguj się na stronie Rockstar w osobnym oknie, a następnie je zamknij, aby sprawdzić konto.",
+    "krysta_rockstar_verified": "Zweryfikowano konto Rockstar",
+    "krysta_rockstar_unverified": "Nie udało się potwierdzić sesji Rockstar. Osiągnięcia lokalne pozostają dostępne.",
+    "krysta_gog_open_library": "Otwórz bibliotekę GOG w przeglądarce",
     "krysta_ubi_forget": "Usuń sesję Krysta 2.0",
     "krysta_ubi_forgotten": "Sesja usunięta. Biblioteka zachowana. Możesz ponownie zaimportować konto ze starej Krysty.",
     "krysta_ubi_hint": "Wczytaj zaszyfrowaną sesję poprzedniej Krysty i zaimportuj posiadane gry, także niezainstalowane.",

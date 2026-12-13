@@ -1179,4 +1179,16 @@ fn krysta_platform_import() -> impl IntoElement {
                     else { toast::error(t("krysta_ubi_failed"),cx); }
                 });
             }))
+        .child(div().h(px(1.)).bg(theme::border()))
+        .child(div().font_weight(FontWeight::MEDIUM).child("Rockstar Social Club"))
+        .child(div().text_size(px(theme::SMALL_SIZE)).child(t("krysta_rockstar_login_hint")))
+        .child(button("krysta-rockstar-sign-in", ButtonTheme::Outline)
+            .disabled(!cfg!(windows))
+            .label(t("krysta_rockstar_login"))
+            .on_click(|_, _, cx| crate::services::auth_window::open_rockstar(cx)))
+        .child(div().h(px(1.)).bg(theme::border()))
+        .child(div().font_weight(FontWeight::MEDIUM).child("GOG Galaxy"))
+        .child(button("krysta-gog-account-web", ButtonTheme::Outline)
+            .label(t("krysta_gog_open_library"))
+            .on_click(|_, _, _| crate::services::checkout::open_external("https://www.gog.com/account")))
 }
