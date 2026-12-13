@@ -16,7 +16,7 @@ import * as windowsPath from "./windows-path.js";
 
 async function fixture(t: TestContext, options: { linux?: boolean } = {}) {
   const root = await fsp.mkdtemp(
-    path.join(os.tmpdir(), "epic-launch-session-")
+    path.join(await fsp.realpath(os.tmpdir()), "epic-launch-session-")
   );
   t.after(() => fsp.rm(root, { recursive: true, force: true }));
   const executable = path.join(root, "Game with spaces.exe");
