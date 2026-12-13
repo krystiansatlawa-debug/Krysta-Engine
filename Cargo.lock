@@ -3753,6 +3753,7 @@ dependencies = [
  "log",
  "rayon",
  "reqwest",
+ "roxmltree 0.21.2",
  "rustls",
  "serde",
  "serde_json",

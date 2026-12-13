@@ -499,6 +499,110 @@ pub async fn google_has_snapshot(token: &str, key: &str, id: &str) -> Result<boo
     Ok(m.files.iter().all(|e| children.contains_key(&e.name) && e.sha256.is_some()))
 }
 
+
+fn snapshot_id(name: &str, key: &str) -> Option<String> {
+    let id = name.strip_prefix(key)?.strip_prefix('-')?;
+    uuid(id).then(|| id.to_owned())
+}
+
+/// Read histories in both Drive layouts. Never guess a folder when duplicates exist.
+async fn google_history(http: &Client, token: &str, key: &str) -> Result<Vec<(String, Manifest)>, ReadError> {
+    if key.len() != 64 || !hex(key) { return Err(ReadError::InvalidId); }
+    let mut folders = Vec::new();
+    if let Some(root) = unique(drive_list(http, token, &format!("{FOLDER} and name = 'Krysta Cloud'")).await?)? {
+        folders.extend(drive_list(http, token, &format!("{FOLDER} and '{}' in parents and name contains '{key}-'", root.id)).await?);
+    }
+    if let Some(root) = unique(drive_list(http, token, &format!("{FOLDER} and 'root' in parents and name = 'Zapisy Krysta'")).await?)? {
+        if let Some(game) = unique(drive_list(http, token, &format!("{FOLDER} and '{}' in parents and appProperties has {{ key='krystaGameKey' and value='{key}' }}", root.id)).await?)? {
+            if let Some(saves) = unique(drive_list(http, token, &format!("{FOLDER} and '{}' in parents and name = 'Zapisy gry'", game.id)).await?)? {
+                folders.extend(drive_list(http, token, &format!("{FOLDER} and '{}' in parents", saves.id)).await?);
+            }
+        }
+    }
+    if folders.len() > 200 { return Err(ReadError::TooLarge); }
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for folder in folders {
+        let Some(id) = snapshot_id(&folder.name, key) else { continue };
+        if !seen.insert(id.clone()) { return Err(ReadError::Ambiguous); }
+        let children = google_children(http, token, &folder.id).await?;
+        // An interrupted upload has no manifest and is not a committed copy.
+        let Some(mid) = children.get("manifest.json") else { continue };
+        let manifest = parse_manifest(&google_bytes(http, token, mid, MAX_MANIFEST).await?, &id)?;
+        out.push((key.to_owned(), manifest));
+    }
+    Ok(out)
+}
+
+fn dav_cloud_url(root: &str, key: &str) -> Result<Url, ReadError> {
+    let mut url = synology_manifest_url(root, key, "12345678-1234-1234-1234-123456789abc")?;
+    url.path_segments_mut().map_err(|_| ReadError::InvalidEndpoint)?.pop().pop().push("");
+    Ok(url)
+}
+
+fn dav_history_ids(body: &str, cloud: &Url, key: &str) -> Result<Vec<String>, ReadError> {
+    let doc = roxmltree::Document::parse(body).map_err(|_| ReadError::InvalidManifest)?;
+    let mut ids = HashSet::new();
+    for node in doc.descendants().filter(|n| n.has_tag_name(("DAV:", "href"))) {
+        let Some(href) = node.text() else { continue };
+        let Ok(url) = cloud.join(href) else { continue };
+        if url.origin() != cloud.origin() || url.query().is_some() || url.fragment().is_some() { continue; }
+        let Some(suffix) = url.path().strip_prefix(cloud.path()) else { continue };
+        let name = suffix.trim_end_matches('/');
+        if name.contains('/') { continue; }
+        if let Some(id) = snapshot_id(name, key) { ids.insert(id); }
+    }
+    if ids.len() > 200 { return Err(ReadError::TooLarge); }
+    Ok(ids.into_iter().collect())
+}
+
+async fn synology_history(root: &str, username: &str, password: &str, key: &str) -> Result<Vec<(String, Manifest)>, ReadError> {
+    let cloud = dav_cloud_url(root, key)?;
+    let http = client()?;
+    let method = reqwest::Method::from_bytes(b"PROPFIND").map_err(|_| ReadError::InvalidEndpoint)?;
+    let res = http.request(method, cloud.clone()).basic_auth(username, Some(password)).header("Depth", "1")
+        .send().await.map_err(|_| ReadError::Transport)?;
+    if res.status().as_u16() == 404 { return Ok(Vec::new()); }
+    if res.status().as_u16() != 207 { return Err(ReadError::Http(res.status().as_u16())); }
+    let body = bounded(res, MAX_MANIFEST).await?;
+    let ids = dav_history_ids(std::str::from_utf8(&body).map_err(|_| ReadError::InvalidManifest)?, &cloud, key)?;
+    let mut out = Vec::new();
+    for id in ids {
+        match read_synology_manifest(root, username, password, key, &id).await {
+            Ok(m) => out.push((key.to_owned(), m)),
+            Err(ReadError::Http(404)) => {},
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(out)
+}
+
+fn newest(mut candidates: Vec<(String, Manifest)>) -> Result<(String, String), ReadError> {
+    let mut dated = Vec::new();
+    for (key, m) in candidates.drain(..) {
+        let date = DateTime::parse_from_rfc3339(&m.created_at).map_err(|_| ReadError::InvalidManifest)?;
+        dated.push((date, key, m.id));
+    }
+    dated.sort_by(|a,b| b.0.cmp(&a.0));
+    let first = dated.first().ok_or(ReadError::Missing)?;
+    if dated.iter().skip(1).any(|x| x.0 == first.0 && (x.1 != first.1 || x.2 != first.2)) {
+        return Err(ReadError::Ambiguous);
+    }
+    Ok((first.1.clone(), first.2.clone()))
+}
+
+pub async fn latest_google(token: &str, keys: &[String]) -> Result<(String,String), ReadError> {
+    let http = client()?;
+    let mut all = Vec::new();
+    for key in keys { all.extend(google_history(&http, token, key).await?); }
+    newest(all)
+}
+pub async fn latest_synology(root: &str, username: &str, password: &str, keys: &[String]) -> Result<(String,String), ReadError> {
+    let mut all = Vec::new();
+    for key in keys { all.extend(synology_history(root, username, password, key).await?); }
+    newest(all)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -511,6 +615,14 @@ mod tests {
     }
     fn parse(v: serde_json::Value) -> Result<Manifest, ReadError> {
         parse_manifest(&serde_json::to_vec(&v).unwrap(), ID)
+    }
+    #[test]
+    fn dav_history_ignores_nested_and_foreign_paths() {
+        let key = "a".repeat(64);
+        let cloud = dav_cloud_url("https://nas.example/dav/", &key).unwrap();
+        let name = format!("{key}-{ID}");
+        let xml = format!(r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/dav/Krysta%20Cloud/{name}/</d:href></d:response><d:response><d:href>https://evil.example/dav/Krysta%20Cloud/{name}/</d:href></d:response><d:response><d:href>/dav/Krysta%20Cloud/sub/{name}/</d:href></d:response></d:multistatus>"#);
+        assert_eq!(dav_history_ids(&xml, &cloud, &key).unwrap(), vec![ID.to_string()]);
     }
     #[test]
     fn manifest_omits_absent_legacy_fields() {

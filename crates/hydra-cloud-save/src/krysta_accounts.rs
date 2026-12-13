@@ -240,22 +240,35 @@ pub fn backup_game(ctx: &super::Ctx, game: &super::model::GameId, any_running: i
 
 
 pub fn recover_last_backup(ctx: &super::Ctx, game: &super::model::GameId) -> Result<std::path::PathBuf, super::krysta_private::ReadError> {
-    use super::krysta_private::ReadError;
+    use super::krysta_private::{self as private, ReadError};
     use sha2::{Digest, Sha256};
+    use unicode_normalization::UnicodeNormalization;
     let _guard = BACKUP.lock().map_err(|_| ReadError::Storage)?;
     if ctx.game_running(game) { return Err(ReadError::Integrity); }
     let provider = active_provider(&ctx.db).ok_or(ReadError::Missing)?;
     let account = load(&ctx.db).map_err(|_| ReadError::Missing)?;
-    let account_json = match provider.as_str() {
-        "google" => serde_json::to_vec(&account.google),
-        "synology" => serde_json::to_vec(&account.synology),
-        _ => return Err(ReadError::InvalidEndpoint),
-    }.map_err(|_| ReadError::InvalidEntry)?;
-    let identity = format!("{:x}", Sha256::digest(account_json));
-    let key = format!("{:x}", Sha256::digest(game.level_key().as_bytes()));
-    let receipt = ctx.db.get_in::<serde_json::Value>(RECEIPTS, &format!("{provider}:{identity}:{key}")).ok_or(ReadError::Missing)?;
-    let id = receipt.get("id").and_then(serde_json::Value::as_str).ok_or(ReadError::Missing)?;
-    super::block_on(recover_snapshot(&ctx.db, &provider, &key, id, &ctx.user_data))
+    let record = ctx.game(game).ok_or(ReadError::Missing)?;
+    let mut keys = vec![format!("{:x}", Sha256::digest(game.level_key().as_bytes()))];
+    if game.shop != "launchbox" {
+        if let Some(title) = record.get("title").and_then(serde_json::Value::as_str) {
+            let normalized = title.nfkc().collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+            if !normalized.is_empty() {
+                let key = format!("{:x}", Sha256::digest(format!("krysta-save-title-v1:{normalized}").as_bytes()));
+                if !keys.contains(&key) { keys.push(key); }
+            }
+        }
+    }
+    super::block_on(async {
+        if provider == "google" {
+            let token = google_access_token(&ctx.db).await.map_err(|_| ReadError::Transport)?;
+            let (key, id) = private::latest_google(&token, &keys).await?;
+            private::recover_google(&token, &key, &id, &ctx.user_data).await
+        } else {
+            let s = account.synology.ok_or(ReadError::Missing)?;
+            let (key, id) = private::latest_synology(&s.url, &s.username, &s.password, &keys).await?;
+            private::recover_synology(&s.url, &s.username, &s.password, &key, &id, &ctx.user_data).await
+        }
+    })
 }
 
 #[cfg(test)]

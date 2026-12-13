@@ -1372,7 +1372,7 @@
   "settings": {
     "krysta_private_cloud": "Krysta Cloud",
     "krysta_cloud_manual_backup": "Krysta Cloud – back up now",
-    "krysta_cloud_manual_recover": "Krysta Cloud – download last own backup",
+    "krysta_cloud_manual_recover": "Krysta Cloud – download latest backup",
     "krysta_cloud_backup_done": "Backup verified and saved in the cloud.",
     "krysta_cloud_backup_skipped": "Skipped: no changes, no saves, or a game is running.",
     "krysta_cloud_recovery_done": "Backup downloaded to recovery folder. Originals unchanged.",
