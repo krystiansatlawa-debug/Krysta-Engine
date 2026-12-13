@@ -199,6 +199,9 @@ fn on_lifecycle(event: Lifecycle, key: &str, _game: &serde_json::Map<String, Val
                         log::warn!("Krysta private backup after exit: {e:?}");
                     }
                 }
+                if let Err(e)=hydra_cloud_save::krysta_accounts::backup_media(&ctx,&id,||!super::games::running_keys().is_empty()){
+                    log::warn!("Krysta private media backup after exit: {e:?}");
+                }
             } else if automatic::mode(&ctx, &id) == Mode::V2 {
                 automatic::run_post_exit(&ctx, &id);
             }

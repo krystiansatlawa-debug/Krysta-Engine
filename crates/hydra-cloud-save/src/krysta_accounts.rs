@@ -319,6 +319,72 @@ pub fn before_launch(ctx:&super::Ctx,game:&super::model::GameId,any_running:impl
     Ok(())
 }
 
+/// Separate cloud namespaces for private media, never mixed with save manifests.
+pub fn backup_media(ctx:&super::Ctx,game:&super::model::GameId,any_running:impl Fn()->bool)->Result<usize,super::krysta_private::ReadError>{
+    use super::{krysta_media as media,krysta_private as private};
+    use private::ReadError;
+    use sha2::{Digest,Sha256};
+    let Some(provider)=active_provider(&ctx.db) else{return Ok(0);};
+    let _guard=BACKUP.lock().map_err(|_|ReadError::Storage)?;
+    let stopped=||!any_running()&&!ctx.game_running(game)&&active_provider(&ctx.db).as_deref()==Some(provider.as_str());
+    if !stopped(){return Ok(0);}
+    let account=load(&ctx.db).map_err(|_|ReadError::Missing)?;
+    let account_json=if provider=="google"{serde_json::to_vec(&account.google)}else{serde_json::to_vec(&account.synology)}.map_err(|_|ReadError::InvalidEntry)?;
+    let identity=format!("{:x}",Sha256::digest(account_json));
+    let mut count=0;
+    for category in media::CATEGORIES{
+        if !media::enabled(&ctx.db,category)||!stopped(){continue;}
+        let Some((paths,metadata))=media::collect(ctx,game,category)? else{continue;};
+        let allowed=||stopped()&&media::enabled(&ctx.db,category);
+        let snapshot=private::media_snapshot(&paths,&metadata,&ctx.user_data,&allowed)?;
+        let key=media::cloud_key(game,category);
+        let receipt_key=format!("{provider}:{identity}:{key}");
+        let receipt=ctx.db.get_in::<serde_json::Value>(RECEIPTS,&receipt_key);
+        let unchanged=receipt.as_ref().and_then(|r|r.get("fingerprint")).and_then(serde_json::Value::as_str)==Some(snapshot.fingerprint.as_str());
+        let previous=receipt.as_ref().and_then(|r|r.get("id")).and_then(serde_json::Value::as_str);
+        let uploaded=super::block_on(async {
+            if provider=="google"{
+                let token=google_access_token(&ctx.db).await.map_err(|_|ReadError::Transport)?;
+                if unchanged{if let Some(id)=previous{if private::google_has_snapshot(&token,&key,id).await?{return Ok::<_,ReadError>(false);}}}
+                private::upload_google(&token,&key,&snapshot,&allowed).await?;
+            }else{
+                let s=account.synology.as_ref().ok_or(ReadError::Missing)?;
+                if unchanged{if let Some(id)=previous{match private::read_synology_manifest(&s.url,&s.username,&s.password,&key,id).await{Ok(_)=>return Ok(false),Err(ReadError::Http(404))=>{},Err(e)=>return Err(e)}}}
+                private::upload_synology(&s.url,&s.username,&s.password,&key,&snapshot,&allowed).await?;
+            }
+            Ok(true)
+        })?;
+        if uploaded{
+            ctx.db.put_in(RECEIPTS,&receipt_key,&serde_json::json!({"id":snapshot.id(),"fingerprint":snapshot.fingerprint})).map_err(|_|ReadError::Storage)?;
+            count+=1;
+        }
+    }
+    Ok(count)
+}
+
+pub fn recover_media(ctx:&super::Ctx,game:&super::model::GameId,category:&str)->Result<std::path::PathBuf,super::krysta_private::ReadError>{
+    use super::{krysta_private as private,krysta_media as media};
+    use private::ReadError;
+    if !media::CATEGORIES.contains(&category){return Err(ReadError::InvalidEntry);}
+    let _guard=BACKUP.lock().map_err(|_|ReadError::Storage)?;
+    if ctx.game_running(game){return Err(ReadError::Integrity);}
+    let provider=active_provider(&ctx.db).ok_or(ReadError::Missing)?;
+    let key=media::cloud_key(game,category);
+    let account=load(&ctx.db).map_err(|_|ReadError::Missing)?;
+    let dir=super::block_on(async {
+        if provider=="google"{
+            let token=google_access_token(&ctx.db).await.map_err(|_|ReadError::Transport)?;
+            let (k,id)=private::latest_google(&token,&[key]).await?;
+            private::recover_google(&token,&k,&id,&ctx.user_data).await
+        }else{
+            let s=account.synology.ok_or(ReadError::Missing)?;
+            let (k,id)=private::latest_synology(&s.url,&s.username,&s.password,&[key]).await?;
+            private::recover_synology(&s.url,&s.username,&s.password,&k,&id,&ctx.user_data).await
+        }
+    })?;
+    private::export_media(&dir)
+}
+
 pub fn recover_last_backup(ctx: &super::Ctx, game: &super::model::GameId) -> Result<std::path::PathBuf, super::krysta_private::ReadError> {
     use super::krysta_private::{self as private, ReadError};
     use sha2::{Digest, Sha256};

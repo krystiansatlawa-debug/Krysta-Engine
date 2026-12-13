@@ -1113,6 +1113,7 @@ fn krysta_cloud_status() -> impl IntoElement {
                 }),
         )
         .child(div().text_size(px(theme::HINT_SIZE)).child(t("krysta_cloud_prelaunch_hint")))
+        .child(krysta_media_options())
         .child(div().text_size(px(theme::HINT_SIZE)).child(
             hydra_cloud_save::krysta_accounts::last_status(&app::db()).map(|(state,at)|{
                 let key=match state.as_str(){
@@ -1249,4 +1250,23 @@ fn krysta_platform_import() -> impl IntoElement {
         .child(button("krysta-gog-account-web", ButtonTheme::Outline)
             .label(t("krysta_gog_open_library"))
             .on_click(|_, _, _| crate::services::checkout::open_external("https://www.gog.com/account")))
+}
+
+fn krysta_media_options()->impl IntoElement{
+    let mut card=div().flex().flex_col().gap(px(6.)).child(div().font_weight(FontWeight::BOLD).child(t("krysta_media_title")));
+    for category in hydra_cloud_save::krysta_media::CATEGORIES{
+        let key=match category{"achievements"=>"krysta_media_achievements","screenshots"=>"krysta_media_screenshots","recordings"=>"krysta_media_recordings",_=>"krysta_media_artwork"};
+        let enabled=hydra_cloud_save::krysta_media::enabled(&app::db(),category);
+        card=card.child(div().flex().items_center().justify_between().child(t(key))
+            .child(button(format!("krysta-media-{category}"),ButtonTheme::Outline)
+                .label(if enabled{t("krysta_media_disable")}else{t("krysta_media_enable")})
+                .on_click(move|_,_,cx|{
+                    let db=app::db();
+                    let next=!hydra_cloud_save::krysta_media::enabled(&db,category);
+                    if hydra_cloud_save::krysta_media::set_enabled(&db,category,next).is_ok(){
+                        toast::success(if next{t("krysta_media_enable")}else{t("krysta_media_disable")},cx);
+                    }else{toast::error(t("krysta_cloud_operation_failed"),cx);}
+                })));
+    }
+    card
 }

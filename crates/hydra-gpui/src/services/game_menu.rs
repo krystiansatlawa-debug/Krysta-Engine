@@ -268,6 +268,14 @@ fn items(open: &Open, cx: &App) -> Vec<Item> {
         );
     }
     if has_executable && hydra_cloud_save::krysta_accounts::active_provider(&app::db()).is_some() {
+        list.push(Item::new("krysta-media-backup", tr("settings.krysta_media_backup"), "cloud-arrow-up").disabled(running || deleting));
+        list.push(Item::new("krysta-media-recover", tr("settings.krysta_media_recover"), "cloud-arrow-down-fill").disabled(running || deleting)
+            .submenu(vec![
+                Item::new("krysta-media-recover-achievements",tr("settings.krysta_media_achievements"),"cloud-arrow-down-fill"),
+                Item::new("krysta-media-recover-screenshots",tr("settings.krysta_media_screenshots"),"cloud-arrow-down-fill"),
+                Item::new("krysta-media-recover-recordings",tr("settings.krysta_media_recordings"),"cloud-arrow-down-fill"),
+                Item::new("krysta-media-recover-artwork",tr("settings.krysta_media_artwork"),"cloud-arrow-down-fill"),
+            ]));
         list.push(Item::new("krysta-backup", tr("settings.krysta_cloud_manual_backup"), "cloud-arrow-up")
             .disabled(running || deleting));
         list.push(Item::new("krysta-recover", tr("settings.krysta_cloud_manual_recover"), "cloud-arrow-down-fill")
@@ -740,6 +748,27 @@ fn activated(id: &str, window: &mut Window, cx: &mut App) {
             |_| {},
             cx,
         ),
+        "krysta-media-backup" => {
+            let id=hydra_cloud_save::model::GameId::new(game.shop(),game.object_id());
+            ui_thread::spawn("krysta-media-backup",move||{
+                let ctx=hydra_cloud_save::ctx::try_ctx().ok_or(hydra_cloud_save::krysta_private::ReadError::Missing)?;
+                hydra_cloud_save::krysta_accounts::backup_media(&ctx,&id,||!games::running_keys().is_empty())
+            },|result,cx|match result{
+                Ok(n)=>toast::success(format!("{}: {n}",tr("settings.krysta_media_backup_done")),cx),
+                Err(_)=>toast::error(tr("settings.krysta_cloud_operation_failed"),cx),
+            });
+        }
+        "krysta-media-recover-achievements" | "krysta-media-recover-screenshots" | "krysta-media-recover-recordings" | "krysta-media-recover-artwork" => {
+            let id=hydra_cloud_save::model::GameId::new(game.shop(),game.object_id());
+            let category=action.strip_prefix("krysta-media-recover-").unwrap_or_default().to_owned();
+            ui_thread::spawn("krysta-media-recover",move||{
+                let ctx=hydra_cloud_save::ctx::try_ctx().ok_or(hydra_cloud_save::krysta_private::ReadError::Missing)?;
+                hydra_cloud_save::krysta_accounts::recover_media(&ctx,&id,&category)
+            },|result,cx|match result{
+                Ok(path)=>{crate::game::options::reveal(&path);toast::success(tr("settings.krysta_cloud_recovery_done"),cx);},
+                Err(_)=>toast::error(tr("settings.krysta_cloud_operation_failed"),cx),
+            });
+        }
         "krysta-backup" => {
             let id = hydra_cloud_save::model::GameId::new(game.shop(), game.object_id());
             ui_thread::spawn("krysta-manual-backup", move || {

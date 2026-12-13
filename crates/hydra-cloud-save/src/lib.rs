@@ -72,6 +72,7 @@ pub mod game_root;
 pub mod launch;
 pub mod krysta_private;
 pub mod krysta_accounts;
+pub mod krysta_media;
 pub mod merge;
 pub mod model;
 pub mod paths;

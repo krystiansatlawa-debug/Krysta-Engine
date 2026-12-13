@@ -388,6 +388,103 @@ pub fn local_snapshot(paths: &[PathBuf], user_data: &Path, stopped: impl Fn() ->
     Ok(LocalSnapshot { manifest, recovery, fingerprint: format!("{:x}", fingerprint.finalize()) })
 }
 
+/// Private media archive: bounded chunks, a deterministic content digest,
+/// and an explicit file map. Never restore its paths directly into a game.
+pub fn media_snapshot(paths:&[PathBuf],metadata:&serde_json::Value,user_data:&Path,stopped:impl Fn()->bool)->Result<LocalSnapshot,ReadError>{
+    let recovery=Recovery::new(user_data)?;
+    let mut manifest=Manifest{id:uuid::Uuid::new_v4().to_string(),created_at:chrono::Utc::now().to_rfc3339(),files:Vec::new(),native:None};
+    let mut digest=Sha256::new();
+    let mut total=0u64;
+    let mut map=Vec::new();
+    let mut paths=paths.to_vec();paths.sort();paths.dedup();
+    for path in paths{
+        if !stopped()||!path.is_absolute(){return Err(ReadError::Integrity);}
+        let before=std::fs::symlink_metadata(&path).map_err(|_|ReadError::Storage)?;
+        if !before.file_type().is_file(){return Err(ReadError::InvalidEntry);}
+        total=total.checked_add(before.len()).ok_or(ReadError::TooLarge)?;
+        if total>MAX_TOTAL{return Err(ReadError::TooLarge);}
+        let mut file=std::fs::File::open(&path).map_err(|_|ReadError::Storage)?;
+        let mut remaining=before.len();
+        let mut names=Vec::new();
+        let mut full=Sha256::new();
+        loop{
+            if !stopped(){return Err(ReadError::Integrity);}
+            let size=remaining.min(16*1024*1024) as usize;
+            let mut bytes=vec![0u8;size];
+            file.read_exact(&mut bytes).map_err(|_|ReadError::Integrity)?;
+            full.update(&bytes);
+            let name=manifest.files.len().to_string();
+            if manifest.files.len()>=5000{return Err(ReadError::TooLarge);}
+            let hash=format!("{:x}",Sha256::digest(&bytes));
+            recovery.put(&name,&bytes)?;
+            manifest.files.push(Entry{name:name.clone(),original:format!("krysta-media/{}/{}",map.len(),names.len()),size:size as u64,sha256:Some(hash),encoding:None,stored_size:None});
+            names.push(name);
+            remaining-=size as u64;
+            if remaining==0{break;}
+        }
+        let mut extra=[0u8;1];
+        if file.read(&mut extra).map_err(|_|ReadError::Storage)?!=0{return Err(ReadError::Integrity);}
+        let after=std::fs::symlink_metadata(&path).map_err(|_|ReadError::Storage)?;
+        if !after.file_type().is_file()||before.len()!=after.len()||before.modified().ok()!=after.modified().ok(){return Err(ReadError::Integrity);}
+        let filename=path.file_name().and_then(|n|n.to_str()).ok_or(ReadError::InvalidEntry)?;
+        map.push(serde_json::json!({"filename":filename,"size":before.len(),"sha256":format!("{:x}",full.finalize()),"parts":names}));
+    }
+    let metadata_bytes=serde_json::to_vec(metadata).map_err(|_|ReadError::InvalidManifest)?;
+    if metadata_bytes.len()>MAX_MANIFEST/2{return Err(ReadError::TooLarge);}
+    // Metadata-only snapshots (achievements / artwork choices) still have
+    // one verified blob; no authentication or entire DB is included.
+    total=total.checked_add(metadata_bytes.len() as u64).ok_or(ReadError::TooLarge)?;
+    if total>MAX_TOTAL||manifest.files.len()>=5000{return Err(ReadError::TooLarge);}
+    let name=manifest.files.len().to_string();
+    recovery.put(&name,&metadata_bytes)?;
+    manifest.files.push(Entry{name:name.clone(),original:"krysta-media/metadata.json".into(),size:metadata_bytes.len() as u64,sha256:Some(format!("{:x}",Sha256::digest(&metadata_bytes))),encoding:None,stored_size:None});
+    let native=serde_json::json!({"kind":"krysta-media-v1","files":map,"metadataBlob":name});
+    digest.update(serde_json::to_vec(&native).map_err(|_|ReadError::InvalidManifest)?);
+    digest.update(&metadata_bytes);
+    manifest.native=Some(native);
+    parse_manifest(&serde_json::to_vec(&manifest).map_err(|_|ReadError::InvalidManifest)?,&manifest.id)?;
+    Ok(LocalSnapshot{manifest,recovery,fingerprint:format!("{:x}",digest.finalize())})
+}
+
+/// Reassemble only verified numeric blobs into a new export directory.
+pub fn export_media(recovered:&Path)->Result<PathBuf,ReadError>{
+    let manifest=local_manifest(recovered)?;
+    let native=manifest.native.as_ref().filter(|v|v.get("kind").and_then(serde_json::Value::as_str)==Some("krysta-media-v1")).ok_or(ReadError::InvalidManifest)?;
+    let map=native.get("files").and_then(serde_json::Value::as_array).ok_or(ReadError::InvalidManifest)?;
+    let export=recovered.join("export");
+    std::fs::create_dir(&export).map_err(|_|ReadError::Storage)?;
+    let result=(||{
+        let mut used=HashSet::new();
+        for (i,item) in map.iter().enumerate(){
+            let name=item.get("filename").and_then(serde_json::Value::as_str).ok_or(ReadError::InvalidEntry)?;
+            if name.is_empty()||name.len()>240||name=="."||name==".."||name.chars().any(|c|c.is_control()||"<>:\\/\"|?*".contains(c))||name.ends_with(['.',' ']){return Err(ReadError::InvalidEntry);}
+            let parts=item.get("parts").and_then(serde_json::Value::as_array).ok_or(ReadError::InvalidEntry)?;
+            if parts.is_empty(){return Err(ReadError::InvalidEntry);}
+            let mut output=std::fs::OpenOptions::new().create_new(true).write(true).open(export.join(format!("{i:04}-{name}"))).map_err(|_|ReadError::Storage)?;
+            let mut hash=Sha256::new();let mut size=0u64;
+            for part in parts{
+                let id=part.as_str().ok_or(ReadError::InvalidEntry)?;
+                if !used.insert(id){return Err(ReadError::InvalidEntry);}
+                let entry=manifest.files.iter().find(|e|e.name==id).ok_or(ReadError::InvalidEntry)?;
+                let bytes=read_source(&recovered.join(id))?;
+                verify_decoded(entry,&bytes)?;
+                output.write_all(&bytes).map_err(|_|ReadError::Storage)?;
+                hash.update(&bytes);size=size.checked_add(bytes.len() as u64).ok_or(ReadError::TooLarge)?;
+            }
+            if item.get("size").and_then(serde_json::Value::as_u64)!=Some(size)||item.get("sha256").and_then(serde_json::Value::as_str)!=Some(format!("{:x}",hash.finalize()).as_str()){return Err(ReadError::Integrity);}
+            output.sync_all().map_err(|_|ReadError::Storage)?;
+        }
+        let id=native.get("metadataBlob").and_then(serde_json::Value::as_str).ok_or(ReadError::InvalidEntry)?;
+        if !used.insert(id)||used.len()!=manifest.files.len(){return Err(ReadError::InvalidEntry);}
+        let entry=manifest.files.iter().find(|e|e.name==id).ok_or(ReadError::InvalidEntry)?;
+        let bytes=read_source(&recovered.join(id))?;verify_decoded(entry,&bytes)?;
+        std::fs::OpenOptions::new().create_new(true).write(true).open(export.join("metadata.json")).and_then(|mut f|f.write_all(&bytes).and_then(|_|f.sync_all())).map_err(|_|ReadError::Storage)?;
+        Ok(export.clone())
+    })();
+    if result.is_err(){let _=std::fs::remove_dir_all(&export);}
+    result
+}
+
 impl LocalSnapshot {
     pub fn id(&self) -> &str { &self.manifest.id }
     fn payload(&self, entry: &Entry) -> Result<Vec<u8>, ReadError> {
