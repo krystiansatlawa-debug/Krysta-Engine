@@ -220,6 +220,7 @@ fn start(force: bool, quiet: Option<Quiet>) {
 /// active download (its progress is saved and it resumes on the next start)
 /// and close the running games' playtime sessions.
 pub fn before_quit() {
+    crate::screenshots::recording::shutdown();
     std::thread::Builder::new()
         .name("quit watchdog".into())
         .spawn(|| {

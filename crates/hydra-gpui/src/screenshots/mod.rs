@@ -29,6 +29,7 @@ mod foreground;
 mod input;
 mod notifier;
 mod removal;
+pub(crate) mod recording;
 mod souvenir;
 mod upload;
 mod wayland;
@@ -373,6 +374,7 @@ pub fn init() {
         return;
     }
     feedback::init();
+    recording::init(service.clone());
     input::sync_user_preferences(&service.preferences());
     std::thread::spawn(move || {
         // the feature flag, and the store's start

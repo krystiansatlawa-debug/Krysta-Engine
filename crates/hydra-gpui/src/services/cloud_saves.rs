@@ -189,6 +189,7 @@ fn on_lifecycle(event: Lifecycle, key: &str, _game: &serde_json::Map<String, Val
     }
     let id = GameId::new(shop, object_id);
     std::thread::spawn(move || {
+        crate::screenshots::recording::finish_game(&id.level_key());
         if let Some(ctx) = hydra_cloud_save::ctx::try_ctx() {
             if hydra_cloud_save::krysta_accounts::active_provider(&ctx.db).is_some() {
                 match hydra_cloud_save::krysta_accounts::backup_game(&ctx, &id, || !super::games::running_keys().is_empty()) {

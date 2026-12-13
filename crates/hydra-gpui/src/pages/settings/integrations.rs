@@ -1126,6 +1126,7 @@ fn krysta_cloud_status() -> impl IntoElement {
                 }))
         .child(div().text_size(px(theme::HINT_SIZE)).child(t("krysta_cloud_retention_hint")))
         .child(krysta_media_options())
+        .child(krysta_recording_options())
         .child(div().text_size(px(theme::HINT_SIZE)).child(
             hydra_cloud_save::krysta_accounts::last_status(&app::db()).map(|(state,at)|{
                 let key=match state.as_str(){
@@ -1281,4 +1282,36 @@ fn krysta_media_options()->impl IntoElement{
                 })));
     }
     card
+}
+
+fn krysta_recording_options()->impl IntoElement{
+    use crate::screenshots::recording as rec;
+    let db=app::db();
+    let path=rec::configured_path(&db).map(|p|p.to_string_lossy().into_owned()).unwrap_or_else(||t("krysta_rec_no_ffmpeg").to_string());
+    div().flex().flex_col().gap(px(6.))
+        .child(div().font_weight(FontWeight::BOLD).child(t("krysta_rec_title")))
+        .child(div().text_size(px(theme::HINT_SIZE)).child(t("krysta_rec_hint")))
+        .child(div().text_size(px(theme::HINT_SIZE)).child(path))
+        .child(button("krysta-rec-select",ButtonTheme::Outline).disabled(!cfg!(windows))
+            .label(t("krysta_rec_select"))
+            .on_click(|_,_,_|{
+                let db=app::db();
+                ui_thread::spawn("krysta-ffmpeg-picker",move||{
+                    let Some(path)=crate::services::file_dialog::FileDialog::new().add_filter("FFmpeg", &["exe"]).pick_file()else{return Ok(false);};
+                    rec::set_path(&db,&path).map(|_|true)
+                },|result,cx|match result{
+                    Ok(true)=>toast::success(t("krysta_rec_selected"),cx),
+                    Ok(false)=>{},
+                    Err(_)=>toast::error(t("krysta_rec_no_ffmpeg"),cx),
+                });
+            }))
+        .child(button("krysta-rec-toggle",ButtonTheme::Outline).disabled(!cfg!(windows))
+            .label(if rec::enabled(&db){t("krysta_rec_disable")}else{t("krysta_rec_enable")})
+            .on_click(|_,_,cx|{
+                let db=app::db();
+                let next=!rec::enabled(&db);
+                if rec::set_enabled(&db,next).is_ok(){
+                    toast::success(if next{t("krysta_rec_enable")}else{t("krysta_rec_disable")},cx);
+                }else{toast::error(t("krysta_rec_no_ffmpeg"),cx);}
+            }))
 }
