@@ -167,6 +167,21 @@ const ACTIVE: &str = "krysta-private-backup-provider-v1";
 const RECEIPTS: &str = "krysta-private-backup-receipts-v1";
 const PRELAUNCH:&str="krysta-private-prelaunch-v1";
 const STATUS:&str="krysta-private-sync-status-v1";
+const RETENTION:&str="krysta-private-replace-owned-v1";
+pub fn replace_previous(db:&Db)->bool{db.get::<bool>(RETENTION)==Some(true)}
+pub fn set_replace_previous(db:&Db,enabled:bool)->Result<(),AccountError>{
+    if enabled&&active_provider(db).is_none(){return Err(AccountError::Missing);}
+    db.put(RETENTION,&enabled).map_err(|_|AccountError::Storage)
+}
+fn owned_receipt(v:Option<&serde_json::Value>)->Option<(&str,&str)>{
+    let v=v?;
+    Some((v.get("id")?.as_str()?,v.get("ownedManifest")?.as_str()?))
+}
+fn receipt_value(id:&str,fingerprint:&str,owned:Option<&str>)->serde_json::Value{
+    let mut value=serde_json::json!({"id":id,"fingerprint":fingerprint});
+    if let Some(digest)=owned{value["ownedManifest"]=serde_json::json!(digest);}
+    value
+}
 pub fn prelaunch_enabled(db:&Db)->bool{db.get::<bool>(PRELAUNCH)==Some(true)}
 pub fn set_prelaunch(db:&Db,enabled:bool)->Result<(),AccountError>{
     if enabled&&active_provider(db).is_none(){return Err(AccountError::Missing);}
@@ -187,6 +202,7 @@ pub fn active_provider(db: &Db) -> Option<String> {
 }
 pub fn disable_backup(db: &Db) -> Result<(), AccountError> {
     db.delete(PRELAUNCH).map_err(|_|AccountError::Storage)?;
+    db.delete(RETENTION).map_err(|_|AccountError::Storage)?;
     db.delete(ACTIVE).map_err(|_| AccountError::Storage)
 }
 pub fn enable_backup(db: &Db, provider: &str) -> Result<(), AccountError> {
@@ -196,7 +212,7 @@ pub fn enable_backup(db: &Db, provider: &str) -> Result<(), AccountError> {
         "synology" if a.synology.is_some() => {},
         _ => return Err(AccountError::Missing),
     }
-    if active_provider(db).as_deref()!=Some(provider){set_prelaunch(db,false)?;}
+    if active_provider(db).as_deref()!=Some(provider){set_prelaunch(db,false)?;set_replace_previous(db,false)?;}
     db.put(ACTIVE, &provider).map_err(|_| AccountError::Storage)
 }
 
@@ -225,6 +241,7 @@ pub fn backup_game(ctx: &super::Ctx, game: &super::model::GameId, any_running: i
     // Legacy exact game ID remains readable by Krysta 1.x; no cross-edition merging.
     let key = format!("{:x}", Sha256::digest(game.level_key().as_bytes()));
     let receipt_key = format!("{provider}:{identity}:{key}");
+    let prior=ctx.db.get_in::<serde_json::Value>(RECEIPTS,&receipt_key);
     super::block_on(async {
         let reused=if provider=="google"{
             let token=google_access_token(&ctx.db).await.map_err(|_|ReadError::Transport)?;
@@ -232,13 +249,23 @@ pub fn backup_game(ctx: &super::Ctx, game: &super::model::GameId, any_running: i
             if reused.is_none(){private::upload_google(&token,&key,&snapshot,&stopped).await?;}
             reused
         }else{
-            let s=account.synology.ok_or(ReadError::Missing)?;
+            let s=account.synology.as_ref().ok_or(ReadError::Missing)?;
             let reused=private::reuse_synology(&s.url,&s.username,&s.password,&key,&snapshot,&stopped).await?;
             if reused.is_none(){private::upload_synology(&s.url,&s.username,&s.password,&key,&snapshot,&stopped).await?;}
             reused
         };
         let id=reused.as_deref().unwrap_or(snapshot.id());
-        ctx.db.put_in(RECEIPTS,&receipt_key,&serde_json::json!({"id":id,"fingerprint":snapshot.fingerprint})).map_err(|_|ReadError::Storage)?;
+        let digest=if reused.is_none(){Some(snapshot.manifest_digest()?)}else{owned_receipt(prior.as_ref()).filter(|(old,_)|*old==id).map(|(_,d)|d.to_owned())};
+        ctx.db.put_in(RECEIPTS,&receipt_key,&receipt_value(id,&snapshot.fingerprint,digest.as_deref())).map_err(|_|ReadError::Storage)?;
+        if reused.is_none()&&replace_previous(&ctx.db){
+            if let Some((old,old_digest))=owned_receipt(prior.as_ref()){
+                let allowed=||stopped()&&replace_previous(&ctx.db);
+                let retired=if provider=="google"{
+                    match google_access_token(&ctx.db).await{Ok(token)=>private::retire_google(&token,&key,old,old_digest,&snapshot,&allowed).await,Err(_)=>Err(ReadError::Transport)}
+                }else if let Some(s)=account.synology.as_ref(){private::retire_synology(&s.url,&s.username,&s.password,&key,old,old_digest,&snapshot,&allowed).await}else{Ok(false)};
+                if !matches!(retired,Ok(true)){log::warn!("Krysta retention skipped: prior save snapshot preserved or retirement not confirmed");}
+            }
+        }
         Ok(reused.is_none())
     })
 }
@@ -327,6 +354,7 @@ pub fn backup_media(ctx:&super::Ctx,game:&super::model::GameId,any_running:impl 
         let snapshot=private::media_snapshot(&paths,&metadata,&ctx.user_data,&allowed)?;
         let key=media::cloud_key(game,category);
         let receipt_key=format!("{provider}:{identity}:{key}");
+        let prior=ctx.db.get_in::<serde_json::Value>(RECEIPTS,&receipt_key);
         let uploaded=super::block_on(async {
             let reused=if provider=="google"{
                 let token=google_access_token(&ctx.db).await.map_err(|_|ReadError::Transport)?;
@@ -340,7 +368,17 @@ pub fn backup_media(ctx:&super::Ctx,game:&super::model::GameId,any_running:impl 
                 reused
             };
             let id=reused.as_deref().unwrap_or(snapshot.id());
-            ctx.db.put_in(RECEIPTS,&receipt_key,&serde_json::json!({"id":id,"fingerprint":snapshot.fingerprint})).map_err(|_|ReadError::Storage)?;
+            let digest=if reused.is_none(){Some(snapshot.manifest_digest()?)}else{owned_receipt(prior.as_ref()).filter(|(old,_)|*old==id).map(|(_,d)|d.to_owned())};
+            ctx.db.put_in(RECEIPTS,&receipt_key,&receipt_value(id,&snapshot.fingerprint,digest.as_deref())).map_err(|_|ReadError::Storage)?;
+            if reused.is_none()&&replace_previous(&ctx.db){
+                if let Some((old,old_digest))=owned_receipt(prior.as_ref()){
+                    let retire_allowed=||allowed()&&replace_previous(&ctx.db);
+                    let retired=if provider=="google"{
+                        match google_access_token(&ctx.db).await{Ok(token)=>private::retire_google(&token,&key,old,old_digest,&snapshot,&retire_allowed).await,Err(_)=>Err(ReadError::Transport)}
+                    }else if let Some(s)=account.synology.as_ref(){private::retire_synology(&s.url,&s.username,&s.password,&key,old,old_digest,&snapshot,&retire_allowed).await}else{Ok(false)};
+                    if !matches!(retired,Ok(true)){log::warn!("Krysta retention skipped: prior media snapshot preserved or retirement not confirmed");}
+                }
+            }
             Ok::<_,ReadError>(reused.is_none())
         })?;
         if uploaded{count+=1;}

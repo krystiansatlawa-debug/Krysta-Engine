@@ -485,8 +485,13 @@ pub fn export_media(recovered:&Path)->Result<PathBuf,ReadError>{
     result
 }
 
+fn manifest_digest(m:&Manifest)->Result<String,ReadError>{
+    let bytes=serde_json::to_vec(m).map_err(|_|ReadError::InvalidManifest)?;
+    Ok(format!("{:x}",Sha256::digest(bytes)))
+}
 impl LocalSnapshot {
     pub fn id(&self) -> &str { &self.manifest.id }
+    pub fn manifest_digest(&self)->Result<String,ReadError>{manifest_digest(&self.manifest)}
     fn payload(&self, entry: &Entry) -> Result<Vec<u8>, ReadError> {
         let bytes = read_source(&self.recovery.dir.join(&entry.name))?;
         verify_decoded(entry, &bytes)?;
@@ -736,6 +741,80 @@ pub async fn reuse_synology(root:&str,user:&str,password:&str,key:&str,local:&Lo
     Ok(Some(m.id))
 }
 
+/// Retention is only for a prior locally-created, receipt-bound snapshot.
+fn retirement_allowed(old:&Manifest,expected_digest:&str,new:&Manifest)->Result<bool,ReadError>{
+    if old.id==new.id||expected_digest.len()!=64||!hex(expected_digest){return Ok(false);}
+    let old_date=DateTime::parse_from_rfc3339(&old.created_at).map_err(|_|ReadError::InvalidManifest)?;
+    let new_date=DateTime::parse_from_rfc3339(&new.created_at).map_err(|_|ReadError::InvalidManifest)?;
+    Ok(old_date<new_date&&manifest_digest(old)?==expected_digest)
+}
+/// Trash only an exact prior folder in our legacy root, never the root,
+/// unrelated folders or old copies without an upload receipt.
+pub async fn retire_google(token:&str,key:&str,old_id:&str,old_digest:&str,new:&LocalSnapshot,allowed:impl Fn()->bool)->Result<bool,ReadError>{
+    if !allowed()||!uuid(old_id)||old_id==new.id(){return Ok(false);}
+    let http=client()?;
+    if latest_google(token,&[key.to_owned()]).await?.1!=new.id(){return Ok(false);}
+    if reuse_google(token,key,new,&allowed).await?.as_deref()!=Some(new.id()){return Ok(false);}
+    let Some(root)=unique(drive_list(&http,token,&format!("{FOLDER} and name = 'Krysta Cloud'")).await?)? else{return Ok(false);};
+    let name=format!("{key}-{old_id}");
+    let Some(folder)=unique(drive_list(&http,token,&format!("{FOLDER} and '{}' in parents and name = '{name}'",root.id)).await?)? else{return Ok(false);};
+    if folder.name!=name{return Ok(false);}
+    let children=google_children(&http,token,&folder.id).await?;
+    let Some(mid)=children.get("manifest.json")else{return Ok(false);};
+    let old=parse_manifest(&google_bytes(&http,token,mid,MAX_MANIFEST).await?,old_id)?;
+    if !retirement_allowed(&old,old_digest,&new.manifest)?||children.len()!=old.files.len()+1||old.files.iter().any(|e|!children.contains_key(&e.name)){return Ok(false);}
+    if !allowed(){return Ok(false);}
+    // Use Drive's recoverable trash, not permanent deletion.
+    let mut url=Url::parse("https://www.googleapis.com/drive/v3/files/").map_err(|_|ReadError::InvalidEndpoint)?;
+    url.path_segments_mut().map_err(|_|ReadError::InvalidEndpoint)?.pop_if_empty().push(&folder.id);
+    url.query_pairs_mut().append_pair("fields","id,trashed");
+    let response=http.patch(url).bearer_auth(token).json(&serde_json::json!({"trashed":true})).send().await.map_err(|_|ReadError::Transport)?;
+    let result:serde_json::Value=serde_json::from_slice(&bounded(response,65536).await?).map_err(|_|ReadError::InvalidManifest)?;
+    Ok(result.get("id").and_then(serde_json::Value::as_str)==Some(folder.id.as_str())&&result.get("trashed").and_then(serde_json::Value::as_bool)==Some(true))
+}
+/// Require exact known children and a strong collection ETag; servers without
+/// those guards retain the previous snapshot. No recursive unguarded DELETE.
+pub async fn retire_synology(root:&str,user:&str,password:&str,key:&str,old_id:&str,old_digest:&str,new:&LocalSnapshot,allowed:impl Fn()->bool)->Result<bool,ReadError>{
+    if !allowed()||!uuid(old_id)||old_id==new.id(){return Ok(false);}
+    if latest_synology(root,user,password,&[key.to_owned()]).await?.1!=new.id(){return Ok(false);}
+    if reuse_synology(root,user,password,key,new,&allowed).await?.as_deref()!=Some(new.id()){return Ok(false);}
+    let http=client()?;
+    let manifest_url=synology_manifest_url(root,key,old_id)?;
+    let mut folder=manifest_url.clone();
+    folder.path_segments_mut().map_err(|_|ReadError::InvalidEndpoint)?.pop().push("");
+    let old=match read_synology_manifest(root,user,password,key,old_id).await{
+        Ok(m)=>m,Err(ReadError::Http(404))=>return Ok(false),Err(e)=>return Err(e),
+    };
+    if !retirement_allowed(&old,old_digest,&new.manifest)?{return Ok(false);}
+    let head=http.head(folder.clone()).basic_auth(user,Some(password)).send().await.map_err(|_|ReadError::Transport)?;
+    if !head.status().is_success(){return Ok(false);}
+    let Some(etag)=head.headers().get(reqwest::header::ETAG).and_then(|v|v.to_str().ok()).filter(|s|s.starts_with('"')&&s.ends_with('"')&&s.len()>2).map(str::to_owned)else{return Ok(false);};
+    let method=reqwest::Method::from_bytes(b"PROPFIND").map_err(|_|ReadError::InvalidEndpoint)?;
+    let response=http.request(method,folder.clone()).basic_auth(user,Some(password)).header("Depth","1").send().await.map_err(|_|ReadError::Transport)?;
+    if response.status().as_u16()!=207{return Ok(false);}
+    let bytes=bounded(response,MAX_MANIFEST).await?;
+    let doc=roxmltree::Document::parse(std::str::from_utf8(&bytes).map_err(|_|ReadError::InvalidManifest)?).map_err(|_|ReadError::InvalidManifest)?;
+    let expected:HashSet<_>=old.files.iter().map(|e|e.name.as_str()).chain(std::iter::once("manifest.json")).collect();
+    let mut seen=HashSet::new();
+    for node in doc.descendants().filter(|n|n.has_tag_name(("DAV:","href"))){
+        let Some(href)=node.text()else{return Ok(false);};
+        let Ok(url)=folder.join(href)else{return Ok(false);};
+        if url.origin()!=folder.origin()||url.query().is_some()||url.fragment().is_some(){return Ok(false);}
+        if url.path().trim_end_matches('/')==folder.path().trim_end_matches('/'){continue;}
+        let Some(name)=url.path().strip_prefix(folder.path())else{return Ok(false);};
+        if !expected.contains(name)||!seen.insert(name.to_owned()){return Ok(false);}
+    }
+    if seen.len()!=expected.len(){return Ok(false);}
+    // Drop the borrowed XML before awaiting another request.
+    drop(doc);
+    if !allowed(){return Ok(false);}
+    let checked=read_synology_manifest(root,user,password,key,old_id).await?;
+    if !retirement_allowed(&checked,old_digest,&new.manifest)?{return Ok(false);}
+    if !allowed(){return Ok(false);}
+    let response=http.delete(folder).basic_auth(user,Some(password)).header(reqwest::header::IF_MATCH,etag).send().await.map_err(|_|ReadError::Transport)?;
+    Ok(matches!(response.status().as_u16(),200|204))
+}
+
 fn newest(mut candidates: Vec<(String, Manifest)>) -> Result<(String, String), ReadError> {
     let mut dated = Vec::new();
     for (key, m) in candidates.drain(..) {
@@ -911,6 +990,18 @@ mod tests {
     }
     fn parse(v: serde_json::Value) -> Result<Manifest, ReadError> {
         parse_manifest(&serde_json::to_vec(&v).unwrap(), ID)
+    }
+    #[test]
+    fn retention_requires_receipt_and_newer_copy(){
+        let a=parse(fixture()).unwrap();
+        let mut b=parse(fixture()).unwrap();
+        b.id="22345678-1234-1234-1234-123456789abc".into();
+        b.created_at="2099-12-07T12:00:00Z".into();
+        let digest=manifest_digest(&a).unwrap();
+        assert!(retirement_allowed(&a,&digest,&b).unwrap());
+        assert!(!retirement_allowed(&a,&digest,&a).unwrap());
+        assert!(!retirement_allowed(&a,&"0".repeat(64),&b).unwrap());
+        assert!(!retirement_allowed(&b,&manifest_digest(&b).unwrap(),&a).unwrap());
     }
     #[test]
     fn same_content_not_same_timestamp(){

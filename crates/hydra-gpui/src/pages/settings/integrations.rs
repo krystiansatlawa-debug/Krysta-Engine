@@ -1113,6 +1113,18 @@ fn krysta_cloud_status() -> impl IntoElement {
                 }),
         )
         .child(div().text_size(px(theme::HINT_SIZE)).child(t("krysta_cloud_prelaunch_hint")))
+        .child(
+            button("krysta-replace-owned", ButtonTheme::Outline)
+                .disabled(hydra_cloud_save::krysta_accounts::active_provider(&app::db()).is_none())
+                .label(if hydra_cloud_save::krysta_accounts::replace_previous(&app::db()){t("krysta_cloud_keep_versions")}else{t("krysta_cloud_replace_versions")})
+                .on_click(|_,_,cx|{
+                    let db=app::db();
+                    let next=!hydra_cloud_save::krysta_accounts::replace_previous(&db);
+                    if hydra_cloud_save::krysta_accounts::set_replace_previous(&db,next).is_ok(){
+                        toast::success(if next{t("krysta_cloud_replace_versions")}else{t("krysta_cloud_keep_versions")},cx);
+                    }else{toast::error(t("krysta_cloud_operation_failed"),cx);}
+                }))
+        .child(div().text_size(px(theme::HINT_SIZE)).child(t("krysta_cloud_retention_hint")))
         .child(krysta_media_options())
         .child(div().text_size(px(theme::HINT_SIZE)).child(
             hydra_cloud_save::krysta_accounts::last_status(&app::db()).map(|(state,at)|{
