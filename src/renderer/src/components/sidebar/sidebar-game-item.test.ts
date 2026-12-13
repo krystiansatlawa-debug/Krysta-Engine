@@ -12,7 +12,7 @@ import {
   getLibraryOperationalGame,
   groupLibraryGames,
 } from "../../../../shared/library-catalogue.js";
-import { getLibraryPresentationBadgeSource } from "../../pages/library/library-category.js";
+import { getLibraryPresentationBadgeSource, getLibraryNativeBadgeSources } from "../../pages/library/library-category.js";
 
 const requireModule = createRequire(import.meta.url);
 const filename = "src/renderer/src/components/sidebar/sidebar-game-item.tsx";
@@ -35,6 +35,7 @@ const stubs: Record<string, unknown> = {
   },
   "@renderer/pages/library/library-category": {
     getLibraryPresentationBadgeSource,
+    getLibraryNativeBadgeSources,
   },
   "react-router-dom": {
     useLocation: () => ({ pathname: "/game/steam/123" }),
