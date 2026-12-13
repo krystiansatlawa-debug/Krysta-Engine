@@ -1,6 +1,6 @@
 {
   "name": "krysta-launcher",
-  "version": "4.4.3",
+  "version": "4.4.4-beta.1",
   "description": "Krysta Launcher (based on Hydra)",
   "main": "./out/main/index.js",
   "author": "Los Broxas",
