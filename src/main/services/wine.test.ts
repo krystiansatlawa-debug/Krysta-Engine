@@ -14,7 +14,7 @@ const roots: string[] = [];
 
 const createRoot = async () => {
   const root = await fs.promises.mkdtemp(
-    path.join(os.tmpdir(), "hydra-wine-prefix-")
+    path.join(await fs.promises.realpath(os.tmpdir()), "hydra-wine-prefix-")
   );
   roots.push(root);
   return root;
