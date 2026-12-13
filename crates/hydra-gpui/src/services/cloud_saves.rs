@@ -189,10 +189,14 @@ fn on_lifecycle(event: Lifecycle, key: &str, _game: &serde_json::Map<String, Val
     }
     let id = GameId::new(shop, object_id);
     std::thread::spawn(move || {
-        if let Some(ctx) = hydra_cloud_save::ctx::try_ctx()
-            && automatic::mode(&ctx, &id) == Mode::V2
-        {
-            automatic::run_post_exit(&ctx, &id);
+        if let Some(ctx) = hydra_cloud_save::ctx::try_ctx() {
+            if hydra_cloud_save::krysta_accounts::active_provider(&ctx.db).is_some() {
+                if let Err(e) = hydra_cloud_save::krysta_accounts::backup_game(&ctx, &id, || !super::games::running_keys().is_empty()) {
+                    log::warn!("Krysta private backup after exit: {e:?}");
+                }
+            } else if automatic::mode(&ctx, &id) == Mode::V2 {
+                automatic::run_post_exit(&ctx, &id);
+            }
         }
         super::save_stats::after_exit(&id);
     });
@@ -242,6 +246,12 @@ pub fn gate_launch(
     let id = GameId::new(shop, object_id);
     let mut launch = Some(launch);
     let gated = hydra_cloud_save::sync::run_with_launch_gate(&id, || {
+        // Private backup is intentionally post-exit only. Do not mix Hydra
+        // Cloud automatic restore with the selected private provider.
+        if hydra_cloud_save::krysta_accounts::active_provider(&ctx.db).is_some() {
+            if let Some(launch) = launch.take() { launch(); }
+            return true;
+        }
         let prepared = prepare_linux_compatibility(&ctx, &id, executable_path);
         match hydra_cloud_save::launch::before_launch_prepared(
             &ctx,

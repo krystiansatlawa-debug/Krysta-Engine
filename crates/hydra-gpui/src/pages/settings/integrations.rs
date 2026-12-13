@@ -1080,7 +1080,33 @@ fn krysta_cloud_status() -> impl IntoElement {
         .map(super::group_box)
         .child(div().font_weight(FontWeight::BOLD).child(t("krysta_private_cloud")))
         .child(div().text_size(px(theme::HINT_SIZE)).child(format!("{}: {provider}", t("krysta_cloud_previous_provider"))))
-        .child(div().text_size(px(theme::HINT_SIZE)).text_color(hex(theme::SUBTLE)).child(t("krysta_cloud_migration_pending")))
+        .child(div().text_size(px(theme::HINT_SIZE)).text_color(hex(theme::SUBTLE)).child(
+            if hydra_cloud_save::krysta_accounts::active_provider(&app::db()).is_some() { t("krysta_cloud_backup_enabled") } else { t("krysta_cloud_migration_pending") }
+        ))
+        .child(
+            button("krysta-enable-google-backup", ButtonTheme::Outline).label(t("krysta_cloud_enable_google"))
+                .on_click(|_, _, cx| {
+                    if hydra_cloud_save::krysta_accounts::enable_backup(&app::db(), "google").is_ok() {
+                        toast::success(t("krysta_cloud_backup_enabled"), cx);
+                    } else { toast::error(t("krysta_cloud_account_import_failed"), cx); }
+                }),
+        )
+        .child(
+            button("krysta-enable-nas-backup", ButtonTheme::Outline).label(t("krysta_cloud_enable_nas"))
+                .on_click(|_, _, cx| {
+                    if hydra_cloud_save::krysta_accounts::enable_backup(&app::db(), "synology").is_ok() {
+                        toast::success(t("krysta_cloud_backup_enabled"), cx);
+                    } else { toast::error(t("krysta_cloud_account_import_failed"), cx); }
+                }),
+        )
+        .child(
+            button("krysta-disable-private-backup", ButtonTheme::Outline).label(t("krysta_cloud_disable_backup"))
+                .on_click(|_, _, cx| {
+                    if hydra_cloud_save::krysta_accounts::disable_backup(&app::db()).is_ok() {
+                        toast::success(t("krysta_cloud_migration_pending"), cx);
+                    }
+                }),
+        )
         .child(
             button("krysta-import-cloud-account", ButtonTheme::Outline)
                 .label(t("krysta_cloud_import_account"))

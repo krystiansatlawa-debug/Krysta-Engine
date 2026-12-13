@@ -332,6 +332,169 @@ pub async fn recover_synology(root: &str, username: &str, password: &str, key: &
     recovery.finish(&manifest)
 }
 
+
+pub struct LocalSnapshot {
+    manifest: Manifest,
+    recovery: Recovery,
+    pub fingerprint: String,
+}
+fn read_source(path: &Path) -> Result<Vec<u8>, ReadError> {
+    let before = std::fs::symlink_metadata(path).map_err(|_| ReadError::Storage)?;
+    if !before.file_type().is_file() || before.len() > MAX_FILE { return Err(ReadError::InvalidEntry); }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).map_err(|_| ReadError::Storage)?.take(MAX_FILE + 1)
+        .read_to_end(&mut bytes).map_err(|_| ReadError::Storage)?;
+    let after = std::fs::symlink_metadata(path).map_err(|_| ReadError::Storage)?;
+    if !after.file_type().is_file() || before.len() != bytes.len() as u64
+        || after.len() != before.len() || before.modified().ok() != after.modified().ok() {
+        return Err(ReadError::Integrity);
+    }
+    Ok(bytes)
+}
+
+/// Collect only files discovered by the game save scanner. No recursive
+/// profile scan; no deletion. Snapshot staging disappears on drop.
+pub fn local_snapshot(paths: &[PathBuf], user_data: &Path, stopped: impl Fn() -> bool) -> Result<LocalSnapshot, ReadError> {
+    let mut paths = paths.to_vec();
+    paths.sort(); paths.dedup();
+    if paths.is_empty() || paths.len() > 5000 { return Err(ReadError::InvalidManifest); }
+    let recovery = Recovery::new(user_data)?;
+    let mut manifest = Manifest { id: uuid::Uuid::new_v4().to_string(), created_at: chrono::Utc::now().to_rfc3339(), files: Vec::new(), native: None };
+    let mut total = 0u64;
+    let mut fingerprint = Sha256::new();
+    for (i, path) in paths.iter().enumerate() {
+        if !stopped() || !path.is_absolute() { return Err(ReadError::InvalidEntry); }
+        let bytes = read_source(path)?;
+        total = total.checked_add(bytes.len() as u64).ok_or(ReadError::TooLarge)?;
+        if total > MAX_TOTAL { return Err(ReadError::TooLarge); }
+        let hash = format!("{:x}", Sha256::digest(&bytes));
+        let original = path.to_str().ok_or(ReadError::InvalidEntry)?.to_string();
+        let name = i.to_string();
+        recovery.put(&name, &bytes)?;
+        fingerprint.update(serde_json::to_vec(&(&original, &hash)).map_err(|_| ReadError::InvalidEntry)?);
+        manifest.files.push(Entry { name, original, size: bytes.len() as u64, sha256: Some(hash), encoding: None, stored_size: None });
+    }
+    // A second pass catches files that changed during the multi-file scan.
+    for (path, entry) in paths.iter().zip(&manifest.files) {
+        if !stopped() { return Err(ReadError::Integrity); }
+        verify_decoded(entry, &read_source(path)?)?;
+    }
+    let raw = serde_json::to_vec(&manifest).map_err(|_| ReadError::InvalidManifest)?;
+    parse_manifest(&raw, &manifest.id)?;
+    Ok(LocalSnapshot { manifest, recovery, fingerprint: format!("{:x}", fingerprint.finalize()) })
+}
+
+impl LocalSnapshot {
+    pub fn id(&self) -> &str { &self.manifest.id }
+    fn payload(&self, entry: &Entry) -> Result<Vec<u8>, ReadError> {
+        let bytes = read_source(&self.recovery.dir.join(&entry.name))?;
+        verify_decoded(entry, &bytes)?;
+        Ok(bytes)
+    }
+}
+
+async fn drive_create_folder(http: &Client, token: &str, name: &str, parent: &str) -> Result<String, ReadError> {
+    if !drive_id(parent) { return Err(ReadError::InvalidId); }
+    let body = serde_json::to_vec(&serde_json::json!({"name":name,"mimeType":"application/vnd.google-apps.folder","parents":[parent]})).map_err(|_| ReadError::InvalidManifest)?;
+    let res = http.post("https://www.googleapis.com/drive/v3/files?fields=id")
+        .bearer_auth(token).header("Content-Type","application/json").body(body)
+        .send().await.map_err(|_| ReadError::Transport)?;
+    let value: serde_json::Value = serde_json::from_slice(&bounded(res, 65536).await?).map_err(|_| ReadError::InvalidManifest)?;
+    value.get("id").and_then(serde_json::Value::as_str).filter(|s| drive_id(s)).map(str::to_owned).ok_or(ReadError::InvalidId)
+}
+
+async fn drive_put(http: &Client, token: &str, parent: &str, name: &str, bytes: Vec<u8>) -> Result<String, ReadError> {
+    if !drive_id(parent) || (name != "manifest.json" && (name.is_empty() || !name.bytes().all(|b| b.is_ascii_digit()))) {
+        return Err(ReadError::InvalidEntry);
+    }
+    let boundary = format!("krysta-{}", uuid::Uuid::new_v4());
+    let meta = serde_json::to_string(&serde_json::json!({"name":name,"parents":[parent]})).map_err(|_| ReadError::InvalidEntry)?;
+    let mut body = format!("--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{meta}\r\n--{boundary}\r\nContent-Type: application/octet-stream\r\n\r\n").into_bytes();
+    body.extend_from_slice(&bytes);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    let res = http.post("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,sha256Checksum,size")
+        .bearer_auth(token).header("Content-Type", format!("multipart/related; boundary={boundary}")).body(body)
+        .send().await.map_err(|_| ReadError::Transport)?;
+    let value: serde_json::Value = serde_json::from_slice(&bounded(res, 65536).await?).map_err(|_| ReadError::InvalidManifest)?;
+    let hash = format!("{:x}", Sha256::digest(&bytes));
+    if value.get("sha256Checksum").and_then(serde_json::Value::as_str) != Some(hash.as_str())
+        || value.get("size").and_then(serde_json::Value::as_str).and_then(|s| s.parse::<usize>().ok()) != Some(bytes.len()) {
+        return Err(ReadError::Integrity);
+    }
+    value.get("id").and_then(serde_json::Value::as_str).filter(|s| drive_id(s)).map(str::to_owned).ok_or(ReadError::InvalidId)
+}
+
+/// Append-only upload using the compatible legacy layout. Manifest is sent
+/// last, after all numbered files are verified. No remote deletion.
+pub async fn upload_google(token: &str, key: &str, snapshot: &LocalSnapshot, stopped: impl Fn() -> bool) -> Result<(), ReadError> {
+    if key.len() != 64 || !hex(key) || !stopped() { return Err(ReadError::InvalidId); }
+    let http = client()?;
+    let root = match unique(drive_list(&http, token, &format!("{FOLDER} and name = 'Krysta Cloud'")).await?)? {
+        Some(item) => item.id,
+        None => drive_create_folder(&http, token, "Krysta Cloud", "root").await?,
+    };
+    let name = format!("{key}-{}", snapshot.id());
+    if !drive_list(&http, token, &format!("{FOLDER} and '{root}' in parents and name = '{name}'")).await?.is_empty() {
+        return Err(ReadError::Ambiguous);
+    }
+    let folder = drive_create_folder(&http, token, &name, &root).await?;
+    for entry in &snapshot.manifest.files {
+        if !stopped() { return Err(ReadError::Integrity); }
+        drive_put(&http, token, &folder, &entry.name, snapshot.payload(entry)?).await?;
+    }
+    if !stopped() { return Err(ReadError::Integrity); }
+    let manifest = serde_json::to_vec(&snapshot.manifest).map_err(|_| ReadError::InvalidManifest)?;
+    let id = drive_put(&http, token, &folder, "manifest.json", manifest.clone()).await?;
+    if google_bytes(&http, token, &id, MAX_MANIFEST).await? != manifest { return Err(ReadError::Integrity); }
+    Ok(())
+}
+
+pub async fn upload_synology(root: &str, username: &str, password: &str, key: &str, snapshot: &LocalSnapshot, stopped: impl Fn() -> bool) -> Result<(), ReadError> {
+    let http = client()?;
+    let manifest_url = synology_manifest_url(root, key, snapshot.id())?;
+    let mut folder = manifest_url.clone();
+    folder.path_segments_mut().map_err(|_| ReadError::InvalidEndpoint)?.pop().push("");
+    let mut cloud = manifest_url.clone();
+    cloud.path_segments_mut().map_err(|_| ReadError::InvalidEndpoint)?.pop().pop().push("");
+    let mkcol = reqwest::Method::from_bytes(b"MKCOL").map_err(|_| ReadError::InvalidEndpoint)?;
+    for (url, existing_ok) in [(cloud, true), (folder, false)] {
+        if !stopped() { return Err(ReadError::Integrity); }
+        let res = http.request(mkcol.clone(), url).basic_auth(username, Some(password)).send().await.map_err(|_| ReadError::Transport)?;
+        let status = res.status().as_u16();
+        if status != 201 && !(existing_ok && status == 405) { return Err(ReadError::Http(status)); }
+    }
+    for entry in &snapshot.manifest.files {
+        if !stopped() { return Err(ReadError::Integrity); }
+        let mut url = manifest_url.clone();
+        url.path_segments_mut().map_err(|_| ReadError::InvalidEndpoint)?.pop().push(&entry.name);
+        let bytes = snapshot.payload(entry)?;
+        let res = http.put(url.clone()).basic_auth(username, Some(password)).header("If-None-Match","*").body(bytes)
+            .send().await.map_err(|_| ReadError::Transport)?;
+        if !res.status().is_success() { return Err(ReadError::Http(res.status().as_u16())); }
+        let res = http.get(url).basic_auth(username, Some(password)).send().await.map_err(|_| ReadError::Transport)?;
+        verify_decoded(entry, &bounded(res, entry.size as usize).await?)?;
+    }
+    if !stopped() { return Err(ReadError::Integrity); }
+    let manifest = serde_json::to_vec(&snapshot.manifest).map_err(|_| ReadError::InvalidManifest)?;
+    let res = http.put(manifest_url.clone()).basic_auth(username, Some(password)).header("If-None-Match","*").body(manifest.clone())
+        .send().await.map_err(|_| ReadError::Transport)?;
+    if !res.status().is_success() { return Err(ReadError::Http(res.status().as_u16())); }
+    let res = http.get(manifest_url).basic_auth(username, Some(password)).send().await.map_err(|_| ReadError::Transport)?;
+    if bounded(res, MAX_MANIFEST).await? != manifest { return Err(ReadError::Integrity); }
+    Ok(())
+}
+
+pub async fn google_has_snapshot(token: &str, key: &str, id: &str) -> Result<bool, ReadError> {
+    let http = client()?;
+    let folder = match google_snapshot_folder(&http, token, key, id).await {
+        Ok(f) => f, Err(ReadError::Missing) => return Ok(false), Err(e) => return Err(e),
+    };
+    let children = google_children(&http, token, &folder.id).await?;
+    let mid = children.get("manifest.json").ok_or(ReadError::Missing)?;
+    let m = parse_manifest(&google_bytes(&http, token, mid, MAX_MANIFEST).await?, id)?;
+    Ok(m.files.iter().all(|e| children.contains_key(&e.name) && e.sha256.is_some()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

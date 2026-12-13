@@ -162,6 +162,82 @@ pub async fn recover_snapshot(db: &Db, provider: &str, game_key: &str, id: &str,
     }
 }
 
+
+const ACTIVE: &str = "krysta-private-backup-provider-v1";
+const RECEIPTS: &str = "krysta-private-backup-receipts-v1";
+static BACKUP: Mutex<()> = Mutex::new(());
+
+pub fn active_provider(db: &Db) -> Option<String> {
+    db.get::<String>(ACTIVE).filter(|s| s == "google" || s == "synology")
+}
+pub fn disable_backup(db: &Db) -> Result<(), AccountError> {
+    db.delete(ACTIVE).map_err(|_| AccountError::Storage)
+}
+pub fn enable_backup(db: &Db, provider: &str) -> Result<(), AccountError> {
+    let a = load(db)?;
+    match provider {
+        "google" if a.google.is_some() => {},
+        "synology" if a.synology.is_some() => {},
+        _ => return Err(AccountError::Missing),
+    }
+    db.put(ACTIVE, &provider).map_err(|_| AccountError::Storage)
+}
+
+/// Run on a worker thread. Explicit opt-in only, sequential across games.
+/// Private backups are append-only until automatic restore is validated.
+pub fn backup_game(ctx: &super::Ctx, game: &super::model::GameId, any_running: impl Fn() -> bool) -> Result<bool, super::krysta_private::ReadError> {
+    use super::krysta_private::{self as private, ReadError};
+    use sha2::{Digest, Sha256};
+    let Some(provider) = active_provider(&ctx.db) else { return Ok(false); };
+    let _guard = BACKUP.lock().map_err(|_| ReadError::Storage)?;
+    let stopped = || !any_running() && !ctx.game_running(game) && active_provider(&ctx.db).as_deref() == Some(provider.as_str());
+    if !stopped() { return Ok(false); }
+    let record = ctx.game(game).ok_or(ReadError::Missing)?;
+    if record.get("executablePath").and_then(serde_json::Value::as_str).is_none_or(str::is_empty) { return Ok(false); }
+    let files = super::save_files::local_save_files(ctx, game).map_err(|_| ReadError::Missing)?;
+    if files.is_empty() { return Ok(false); }
+    let paths: Vec<_> = files.into_iter().map(|f| f.absolute_path).collect();
+    let snapshot = private::local_snapshot(&paths, &ctx.user_data, &stopped)?;
+    let account = load(&ctx.db).map_err(|_| ReadError::Missing)?;
+    let account_json = match provider.as_str() {
+        "google" => serde_json::to_vec(&account.google),
+        "synology" => serde_json::to_vec(&account.synology),
+        _ => return Err(ReadError::InvalidEndpoint),
+    }.map_err(|_| ReadError::InvalidEntry)?;
+    let identity = format!("{:x}", Sha256::digest(account_json));
+    // Legacy exact game ID remains readable by Krysta 1.x; no cross-edition merging.
+    let key = format!("{:x}", Sha256::digest(game.level_key().as_bytes()));
+    let receipt_key = format!("{provider}:{identity}:{key}");
+    let receipt = ctx.db.get_in::<serde_json::Value>(RECEIPTS, &receipt_key);
+    let unchanged = receipt.as_ref().and_then(|r| r.get("fingerprint")).and_then(serde_json::Value::as_str) == Some(snapshot.fingerprint.as_str());
+    let previous = receipt.as_ref().and_then(|r| r.get("id")).and_then(serde_json::Value::as_str);
+    super::block_on(async {
+        if provider == "google" {
+            let token = google_access_token(&ctx.db).await.map_err(|_| ReadError::Transport)?;
+            if unchanged {
+                if let Some(id) = previous {
+                    if private::google_has_snapshot(&token, &key, id).await? { return Ok(false); }
+                }
+            }
+            private::upload_google(&token, &key, &snapshot, &stopped).await?;
+        } else {
+            let s = account.synology.ok_or(ReadError::Missing)?;
+            if unchanged {
+                if let Some(id) = previous {
+                    match private::read_synology_manifest(&s.url, &s.username, &s.password, &key, id).await {
+                        Ok(_) => return Ok(false),
+                        Err(ReadError::Http(404)) => {},
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
+            private::upload_synology(&s.url, &s.username, &s.password, &key, &snapshot, &stopped).await?;
+        }
+        ctx.db.put_in(RECEIPTS, &receipt_key, &serde_json::json!({"id":snapshot.id(),"fingerprint":snapshot.fingerprint})).map_err(|_| ReadError::Storage)?;
+        Ok(true)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

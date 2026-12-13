@@ -931,6 +931,10 @@
   },
   "settings": {
     "krysta_private_cloud": "Krysta Cloud",
+    "krysta_cloud_enable_google": "Włącz kopie po grze (Google Drive)",
+    "krysta_cloud_enable_nas": "Włącz kopie po grze (Synology)",
+    "krysta_cloud_disable_backup": "Wyłącz prywatne kopie",
+    "krysta_cloud_backup_enabled": "Kopie po zamknięciu gry włączone. Automatyczne przywracanie pozostaje wyłączone.",
     "krysta_cloud_import_account": "Importuj stare konto",
     "krysta_cloud_account_imported": "Dane konta zapisano bezpiecznie. Synchronizacja pozostaje wyłączona.",
     "krysta_cloud_account_import_failed": "Nie udało się zaimportować konta. Sprawdź stary profil i systemowy magazyn kluczy.",

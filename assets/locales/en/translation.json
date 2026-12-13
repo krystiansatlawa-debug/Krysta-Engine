@@ -1371,6 +1371,10 @@
   },
   "settings": {
     "krysta_private_cloud": "Krysta Cloud",
+    "krysta_cloud_enable_google": "Enable post-game backups (Google Drive)",
+    "krysta_cloud_enable_nas": "Enable post-game backups (Synology)",
+    "krysta_cloud_disable_backup": "Disable private backups",
+    "krysta_cloud_backup_enabled": "Post-game backups enabled. Automatic restore remains disabled.",
     "krysta_cloud_import_account": "Import previous account",
     "krysta_cloud_account_imported": "Account data securely saved. Sync remains disabled.",
     "krysta_cloud_account_import_failed": "Could not import account. Check the old profile and OS key store.",
