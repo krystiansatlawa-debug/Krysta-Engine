@@ -109,7 +109,7 @@ describe("transcodeNotificationIcon", () => {
       source,
       workingDirectory
     );
-    const metadata = await sharp(outputPath).metadata();
+    const metadata = await sharp(fs.readFileSync(outputPath)).metadata();
 
     assert.equal(metadata.format, "png");
     assert.equal(metadata.pages ?? 1, 1);
@@ -123,7 +123,7 @@ describe("transcodeNotificationIcon", () => {
       source,
       workingDirectory
     );
-    const metadata = await sharp(outputPath).metadata();
+    const metadata = await sharp(fs.readFileSync(outputPath)).metadata();
 
     assert.equal(metadata.width, NOTIFICATION_ICON_SIZE);
     assert.equal(metadata.height, NOTIFICATION_ICON_SIZE);
@@ -137,7 +137,7 @@ describe("transcodeNotificationIcon", () => {
       source,
       workingDirectory
     );
-    const metadata = await sharp(outputPath).metadata();
+    const metadata = await sharp(fs.readFileSync(outputPath)).metadata();
 
     assert.equal(metadata.width, NOTIFICATION_ICON_SIZE);
     assert.equal(metadata.height, NOTIFICATION_ICON_SIZE / 4);
@@ -151,7 +151,7 @@ describe("transcodeNotificationIcon", () => {
       source,
       workingDirectory
     );
-    const metadata = await sharp(outputPath).metadata();
+    const metadata = await sharp(fs.readFileSync(outputPath)).metadata();
 
     assert.equal(metadata.width, 32);
     assert.equal(metadata.height, 32);
