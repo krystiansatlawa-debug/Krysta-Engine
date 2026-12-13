@@ -31,7 +31,25 @@ pub struct LocalSaveFile {
 }
 
 pub fn local_save_files(ctx: &Ctx, game: &GameId) -> Result<Vec<LocalSaveFile>> {
+    discover(ctx,game,false)
+}
+
+/// Private sync uses the native approved custom-location bindings as well
+/// as Ludusavi rules. Unresolved/overlapping locations stop the operation;
+/// do not silently publish an incomplete snapshot.
+pub fn private_save_files(ctx:&Ctx,game:&GameId)->Result<Vec<LocalSaveFile>>{
+    discover(ctx,game,true)
+}
+
+fn discover(ctx:&Ctx,game:&GameId,include_custom:bool)->Result<Vec<LocalSaveFile>>{
     let context = context::game_context(ctx, game, None)?;
+    let extra_rules=if include_custom{
+        let bindings=crate::custom_path_store::usable_bindings(ctx,game,&context,None,&[],None)?;
+        if !bindings.unresolved.is_empty(){
+            return Err(crate::error::Error::new("cloud_save_custom_path_needs_confirmation"));
+        }
+        Some(bindings.ready.iter().map(crate::custom_path_store::to_rule).collect())
+    }else{None};
     let record_text = |key: &str| {
         context
             .game
@@ -58,8 +76,10 @@ pub fn local_save_files(ctx: &Ctx, game: &GameId) -> Result<Vec<LocalSaveFile>> 
             steam_path: path_context.steam_path.clone(),
             environment_id: context.environment_id.clone(),
             hash_cache: Vec::new(),
-            extra_rules: None,
-            recompilation_rules: None,
+            extra_rules,
+            recompilation_rules: if include_custom {
+                crate::recompilation::save_rules(path_context,record_text("executablePath").as_deref())
+            }else{None},
         },
     ))?;
     let store_users: HashMap<String, String> = variants

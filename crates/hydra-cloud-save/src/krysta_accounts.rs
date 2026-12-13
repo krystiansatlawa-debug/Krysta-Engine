@@ -211,7 +211,7 @@ pub fn backup_game(ctx: &super::Ctx, game: &super::model::GameId, any_running: i
     if !stopped() { return Ok(false); }
     let record = ctx.game(game).ok_or(ReadError::Missing)?;
     if record.get("executablePath").and_then(serde_json::Value::as_str).is_none_or(str::is_empty) { return Ok(false); }
-    let files = super::save_files::local_save_files(ctx, game).map_err(|_| ReadError::Missing)?;
+    let files = super::save_files::private_save_files(ctx, game).map_err(|_| ReadError::Missing)?;
     if files.is_empty() { return Ok(false); }
     let paths: Vec<_> = files.into_iter().map(|f| f.absolute_path).collect();
     let snapshot = private::local_snapshot(&paths, &ctx.user_data, &stopped)?;
@@ -278,7 +278,7 @@ pub fn before_launch(ctx:&super::Ctx,game:&super::model::GameId,any_running:impl
     let Some(receipt)=ctx.db.get_in::<serde_json::Value>(RECEIPTS,&receipt_key) else{status(&ctx.db,"no_baseline");return Ok(());};
     let baseline=receipt.get("fingerprint").and_then(serde_json::Value::as_str).ok_or(ReadError::InvalidManifest)?;
     let id=receipt.get("id").and_then(serde_json::Value::as_str).ok_or(ReadError::InvalidManifest)?;
-    let files=super::save_files::local_save_files(ctx,game).map_err(|_|ReadError::Missing)?;
+    let files=super::save_files::private_save_files(ctx,game).map_err(|_|ReadError::Missing)?;
     let paths:Vec<_>=files.into_iter().map(|f|f.absolute_path).collect();
     if paths.is_empty(){status(&ctx.db,"no_local_files");return Ok(());}
     let local=private::local_snapshot(&paths,&ctx.user_data,&stopped)?;
@@ -358,7 +358,7 @@ pub fn restore_last_backup(ctx: &super::Ctx, game: &super::model::GameId, any_ru
     if any_running() || ctx.game_running(game) { return Err(ReadError::Integrity); }
     let recovered = recover_last_backup(ctx, game)?;
     let _guard = BACKUP.lock().map_err(|_| ReadError::Storage)?;
-    let files = super::save_files::local_save_files(ctx, game).map_err(|_| ReadError::Missing)?;
+    let files = super::save_files::private_save_files(ctx, game).map_err(|_| ReadError::Missing)?;
     let paths: Vec<_> = files.into_iter().map(|f| f.absolute_path).collect();
     krysta_private::restore_existing(&recovered, &paths, &ctx.user_data, || !any_running() && !ctx.game_running(game))
 }
