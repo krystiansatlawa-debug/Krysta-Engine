@@ -225,33 +225,21 @@ pub fn backup_game(ctx: &super::Ctx, game: &super::model::GameId, any_running: i
     // Legacy exact game ID remains readable by Krysta 1.x; no cross-edition merging.
     let key = format!("{:x}", Sha256::digest(game.level_key().as_bytes()));
     let receipt_key = format!("{provider}:{identity}:{key}");
-    let receipt = ctx.db.get_in::<serde_json::Value>(RECEIPTS, &receipt_key);
-    let unchanged = receipt.as_ref().and_then(|r| r.get("fingerprint")).and_then(serde_json::Value::as_str) == Some(snapshot.fingerprint.as_str());
-    let previous = receipt.as_ref().and_then(|r| r.get("id")).and_then(serde_json::Value::as_str);
     super::block_on(async {
-        if provider == "google" {
-            let token = google_access_token(&ctx.db).await.map_err(|_| ReadError::Transport)?;
-            if unchanged {
-                if let Some(id) = previous {
-                    if private::google_has_snapshot(&token, &key, id).await? { return Ok(false); }
-                }
-            }
-            private::upload_google(&token, &key, &snapshot, &stopped).await?;
-        } else {
-            let s = account.synology.ok_or(ReadError::Missing)?;
-            if unchanged {
-                if let Some(id) = previous {
-                    match private::read_synology_manifest(&s.url, &s.username, &s.password, &key, id).await {
-                        Ok(_) => return Ok(false),
-                        Err(ReadError::Http(404)) => {},
-                        Err(e) => return Err(e),
-                    }
-                }
-            }
-            private::upload_synology(&s.url, &s.username, &s.password, &key, &snapshot, &stopped).await?;
-        }
-        ctx.db.put_in(RECEIPTS, &receipt_key, &serde_json::json!({"id":snapshot.id(),"fingerprint":snapshot.fingerprint})).map_err(|_| ReadError::Storage)?;
-        Ok(true)
+        let reused=if provider=="google"{
+            let token=google_access_token(&ctx.db).await.map_err(|_|ReadError::Transport)?;
+            let reused=private::reuse_google(&token,&key,&snapshot,&stopped).await?;
+            if reused.is_none(){private::upload_google(&token,&key,&snapshot,&stopped).await?;}
+            reused
+        }else{
+            let s=account.synology.ok_or(ReadError::Missing)?;
+            let reused=private::reuse_synology(&s.url,&s.username,&s.password,&key,&snapshot,&stopped).await?;
+            if reused.is_none(){private::upload_synology(&s.url,&s.username,&s.password,&key,&snapshot,&stopped).await?;}
+            reused
+        };
+        let id=reused.as_deref().unwrap_or(snapshot.id());
+        ctx.db.put_in(RECEIPTS,&receipt_key,&serde_json::json!({"id":id,"fingerprint":snapshot.fingerprint})).map_err(|_|ReadError::Storage)?;
+        Ok(reused.is_none())
     })
 }
 
@@ -339,25 +327,23 @@ pub fn backup_media(ctx:&super::Ctx,game:&super::model::GameId,any_running:impl 
         let snapshot=private::media_snapshot(&paths,&metadata,&ctx.user_data,&allowed)?;
         let key=media::cloud_key(game,category);
         let receipt_key=format!("{provider}:{identity}:{key}");
-        let receipt=ctx.db.get_in::<serde_json::Value>(RECEIPTS,&receipt_key);
-        let unchanged=receipt.as_ref().and_then(|r|r.get("fingerprint")).and_then(serde_json::Value::as_str)==Some(snapshot.fingerprint.as_str());
-        let previous=receipt.as_ref().and_then(|r|r.get("id")).and_then(serde_json::Value::as_str);
         let uploaded=super::block_on(async {
-            if provider=="google"{
+            let reused=if provider=="google"{
                 let token=google_access_token(&ctx.db).await.map_err(|_|ReadError::Transport)?;
-                if unchanged{if let Some(id)=previous{if private::google_has_snapshot(&token,&key,id).await?{return Ok::<_,ReadError>(false);}}}
-                private::upload_google(&token,&key,&snapshot,&allowed).await?;
+                let reused=private::reuse_google(&token,&key,&snapshot,&allowed).await?;
+                if reused.is_none(){private::upload_google(&token,&key,&snapshot,&allowed).await?;}
+                reused
             }else{
                 let s=account.synology.as_ref().ok_or(ReadError::Missing)?;
-                if unchanged{if let Some(id)=previous{match private::read_synology_manifest(&s.url,&s.username,&s.password,&key,id).await{Ok(_)=>return Ok(false),Err(ReadError::Http(404))=>{},Err(e)=>return Err(e)}}}
-                private::upload_synology(&s.url,&s.username,&s.password,&key,&snapshot,&allowed).await?;
-            }
-            Ok(true)
+                let reused=private::reuse_synology(&s.url,&s.username,&s.password,&key,&snapshot,&allowed).await?;
+                if reused.is_none(){private::upload_synology(&s.url,&s.username,&s.password,&key,&snapshot,&allowed).await?;}
+                reused
+            };
+            let id=reused.as_deref().unwrap_or(snapshot.id());
+            ctx.db.put_in(RECEIPTS,&receipt_key,&serde_json::json!({"id":id,"fingerprint":snapshot.fingerprint})).map_err(|_|ReadError::Storage)?;
+            Ok::<_,ReadError>(reused.is_none())
         })?;
-        if uploaded{
-            ctx.db.put_in(RECEIPTS,&receipt_key,&serde_json::json!({"id":snapshot.id(),"fingerprint":snapshot.fingerprint})).map_err(|_|ReadError::Storage)?;
-            count+=1;
-        }
+        if uploaded{count+=1;}
     }
     Ok(count)
 }

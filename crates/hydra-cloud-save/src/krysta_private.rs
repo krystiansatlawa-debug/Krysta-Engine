@@ -674,6 +674,68 @@ async fn synology_history(root: &str, username: &str, password: &str, key: &str)
     Ok(out)
 }
 
+/// Compare the complete logical manifest, not its timestamp or snapshot ID.
+/// Legacy gzip blobs and native uncompressed blobs may carry identical bytes.
+fn equivalent(a:&Manifest,b:&Manifest)->bool{
+    if a.native!=b.native||a.files.len()!=b.files.len(){return false;}
+    let content=|m:&Manifest|{
+        let mut files=m.files.iter().map(|e|(e.original.clone(),e.size,e.sha256.clone())).collect::<Vec<_>>();
+        files.sort();
+        files
+    };
+    if a.files.iter().chain(&b.files).any(|e|e.sha256.is_none()){return false;}
+    content(a)==content(b)
+}
+fn latest_matching(history:Vec<(String,Manifest)>,local:&LocalSnapshot)->Result<Option<(String,Manifest)>,ReadError>{
+    if history.is_empty(){return Ok(None);}
+    let mut history=history;
+    history.sort_by(|a,b| {
+        let a=DateTime::parse_from_rfc3339(&a.1.created_at).ok();
+        let b=DateTime::parse_from_rfc3339(&b.1.created_at).ok();
+        b.cmp(&a)
+    });
+    let (key,manifest)=history.remove(0);
+    let date=DateTime::parse_from_rfc3339(&manifest.created_at).map_err(|_|ReadError::InvalidManifest)?;
+    if history.iter().any(|(_,m)|DateTime::parse_from_rfc3339(&m.created_at).ok()==Some(date)){
+        return Err(ReadError::Ambiguous);
+    }
+    Ok(equivalent(&manifest,&local.manifest).then_some((key,manifest)))
+}
+/// Reuse the newest copy only after checking every remote blob. A missing
+/// or damaged blob must never become the new shared baseline.
+pub async fn reuse_google(token:&str,key:&str,local:&LocalSnapshot,stopped:impl Fn()->bool)->Result<Option<String>,ReadError>{
+    let http=client()?;
+    let Some((key,m))=latest_matching(google_history(&http,token,key).await?,local)? else{return Ok(None);};
+    let folder=google_snapshot_folder(&http,token,&key,&m.id).await?;
+    let children=google_children(&http,token,&folder.id).await?;
+    for entry in &m.files{
+        if !stopped(){return Err(ReadError::Integrity);}
+        let Some(id)=children.get(&entry.name)else{return Ok(None);};
+        let stored=google_bytes(&http,token,id,encoded_len(entry)?).await?;
+        decode_verified(entry,stored)?;
+    }
+    let id=children.get("manifest.json").ok_or(ReadError::Missing)?;
+    let checked=parse_manifest(&google_bytes(&http,token,id,MAX_MANIFEST).await?,&m.id)?;
+    if !equivalent(&m,&checked){return Err(ReadError::Integrity);}
+    Ok(Some(m.id))
+}
+pub async fn reuse_synology(root:&str,user:&str,password:&str,key:&str,local:&LocalSnapshot,stopped:impl Fn()->bool)->Result<Option<String>,ReadError>{
+    let Some((key,m))=latest_matching(synology_history(root,user,password,key).await?,local)? else{return Ok(None);};
+    let http=client()?;
+    let manifest_url=synology_manifest_url(root,&key,&m.id)?;
+    for entry in &m.files{
+        if !stopped(){return Err(ReadError::Integrity);}
+        let mut url=manifest_url.clone();
+        url.path_segments_mut().map_err(|_|ReadError::InvalidEndpoint)?.pop().push(&entry.name);
+        let response=http.get(url).basic_auth(user,Some(password)).send().await.map_err(|_|ReadError::Transport)?;
+        if response.status().as_u16()==404{return Ok(None);}
+        decode_verified(entry,bounded(response,encoded_len(entry)?).await?)?;
+    }
+    let checked=read_synology_manifest(root,user,password,&key,&m.id).await?;
+    if !equivalent(&m,&checked){return Err(ReadError::Integrity);}
+    Ok(Some(m.id))
+}
+
 fn newest(mut candidates: Vec<(String, Manifest)>) -> Result<(String, String), ReadError> {
     let mut dated = Vec::new();
     for (key, m) in candidates.drain(..) {
@@ -849,6 +911,18 @@ mod tests {
     }
     fn parse(v: serde_json::Value) -> Result<Manifest, ReadError> {
         parse_manifest(&serde_json::to_vec(&v).unwrap(), ID)
+    }
+    #[test]
+    fn same_content_not_same_timestamp(){
+        let a=parse(fixture()).unwrap();
+        let mut b=parse(fixture()).unwrap();
+        b.id="22345678-1234-1234-1234-123456789abc".into();
+        b.created_at="2026-12-07T12:00:00Z".into();
+        assert!(equivalent(&a,&b));
+        b.files[0].sha256=Some(file_hash(b"different"));
+        assert!(!equivalent(&a,&b));
+        b.files[0].sha256=None;
+        assert!(!equivalent(&a,&b));
     }
     #[test]
     fn media_archive_round_trip_and_stable_fingerprint(){
