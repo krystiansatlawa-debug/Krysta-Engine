@@ -29,16 +29,20 @@ fn executable()->Option<PathBuf>{
     let exe=std::env::current_exe().ok()?.parent()?.join("ffmpeg.exe");
     std::fs::symlink_metadata(&exe).ok().filter(|m|m.is_file()&&!m.file_type().is_symlink()).map(|_|exe)
 }
-fn clips(db:&Db)->Vec<Clip>{
+fn valid_clip(path:&Path,root:&Path)->bool{
+    path.extension().and_then(|e|e.to_str())==Some("mkv")&&
+        !path.file_name().and_then(|n|n.to_str()).is_some_and(|n|n.ends_with(".partial.mkv"))&&
+        std::fs::symlink_metadata(path).is_ok_and(|m|m.is_file()&&!m.file_type().is_symlink()&&m.len()>0)&&
+        path.canonicalize().is_ok_and(|p|p.parent()==Some(root))
+}
+fn clips(db:&Db, filter:Option<&[(String,String)]>)->Vec<Clip>{
     let Some(root)=folder().and_then(|p|p.canonicalize().ok())else{return Vec::new();};
     let mut clips:Vec<Clip>=db.values(RECORDS).unwrap_or_default();
-    clips.retain(|c|c.path.extension().and_then(|e|e.to_str())==Some("mkv")&&
-        std::fs::symlink_metadata(&c.path).is_ok_and(|m|m.is_file()&&!m.file_type().is_symlink())&&
-        c.path.canonicalize().is_ok_and(|p|p.parent()==Some(root.as_path())));
+    clips.retain(|c|filter.is_none_or(|games|games.iter().any(|(shop,id)|c.shop==*shop&&c.object_id==*id))&&valid_clip(&c.path,&root));
     clips.sort_by_key(|c|std::cmp::Reverse(c.created));clips
 }
 pub fn files_for_game(db:&Db,shop:&str,id:&str)->Vec<PathBuf>{
-    clips(db).into_iter().filter(|c|c.shop==shop&&c.object_id==id).map(|c|c.path).collect()
+    clips(db,Some(&[(shop.to_owned(),id.to_owned())])).into_iter().map(|c|c.path).collect()
 }
 pub fn init(){
     #[cfg(windows)]
@@ -69,7 +73,8 @@ pub fn init(){
 }
 pub fn shutdown(){
     QUIT.store(true,Ordering::Release);STOP.store(true,Ordering::Release);
-    let deadline=Instant::now()+Duration::from_secs(3);
+    // Allow the encoder's bounded finalization to finish on explicit exit.
+    let deadline=Instant::now()+Duration::from_secs(12);
     while ACTIVE.load(Ordering::Acquire)&&Instant::now()<deadline{std::thread::sleep(Duration::from_millis(50));}
 }
 #[cfg(windows)]
@@ -283,13 +288,94 @@ pub fn panel(cx:&mut Context<crate::pages::settings::SettingsPage>)->AnyElement{
         .child(button("krysta-record-shots",ButtonTheme::Outline).label(tr("settings.krysta_recording_shots")).on_click(cx.listener(|_,_,_,_|super::open_screenshots_folder())))
         .child(button("krysta-record-refresh",ButtonTheme::Outline).label(tr("settings.krysta_recording_refresh")).on_click(cx.listener(|_,_,_,cx|cx.notify())))
         .child(tr("settings.krysta_recording_recent"));
-    let list=clips(&db);
-    if list.is_empty(){d=d.child(tr("settings.krysta_recording_none"));}
-    for clip in list.into_iter().take(30){
-        let key=format!("krysta-clip-{}",clip.id);
-        let path=clip.path.clone();
-        let actual=clip.frames as f64/(clip.elapsed_ms.max(1) as f64/1000.0);
-        d=d.child(button(key,ButtonTheme::Outline).label(format!("{} • {:.1} FPS",clip.title,actual)).on_click(cx.listener(move|_,_,_,_|open(&path))));
-    }
+    d=d.child(button("krysta-record-gallery",ButtonTheme::Outline)
+        .label(tr("settings.krysta_recording_gallery"))
+        .on_click(cx.listener(|_,_,_,cx|show_gallery(None,cx))));
     d.into_any_element()
+}
+
+/// Load and validate the local recording index off the UI thread, once per
+/// opening. No directory scan on every Settings render.
+pub fn show_gallery(filter:Option<Vec<(String,String)>>,cx:&mut gpui::App){
+    if hydra_core::test_mode::block("Open recording gallery"){return;}
+    let db=app::db();
+    crate::ui_thread::spawn("krysta-recording-gallery",move||clips(&db,filter.as_deref()),move|clips,cx|{
+        let bounds=gpui::Bounds::centered(None,gpui::size(px(1040.),px(640.)),cx);
+        let options=gpui::WindowOptions{
+            window_bounds:Some(gpui::WindowBounds::Windowed(bounds)),
+            titlebar:Some(gpui::TitlebarOptions{title:Some(tr("settings.krysta_recording_gallery")),appears_transparent:false,traffic_light_position:None}),
+            window_min_size:Some(gpui::size(px(620.),px(420.))),
+            app_id:Some(crate::services::taskbar_identity::APP_ID.into()),
+            ..Default::default()
+        };
+        if let Err(error)=crate::services::taskbar_identity::open_window(cx,options,|_,cx|{
+            cx.new(|_|RecordingGallery{clips,selected:None,player:None})
+        }){
+            log::error!("Krysta recording gallery: {error}");
+            crate::components::toast::error(tr("settings.krysta_recording_error"),cx);
+        }
+    });
+}
+
+struct RecordingGallery {
+    clips:Vec<Clip>,
+    selected:Option<usize>,
+    player:Option<crate::game::media::Player>,
+}
+
+impl RecordingGallery {
+    fn select(&mut self,index:usize,window:&mut gpui::Window){
+        let Some(clip)=self.clips.get(index)else{return;};
+        let Some(root)=folder().and_then(|p|p.canonicalize().ok())else{return;};
+        if !valid_clip(&clip.path,&root){return;}
+        let Some(path)=clip.path.to_str()else{return;};
+        if let Some(mut old)=self.player.take(){old.release(window);}
+        let mut player=crate::game::media::Player::open(0,path.to_owned(),Vec::new(),0,true);
+        player.looping=false;
+        self.player=Some(player);
+        self.selected=Some(index);
+    }
+}
+
+impl gpui::Render for RecordingGallery {
+    fn render(&mut self,window:&mut gpui::Window,cx:&mut Context<Self>)->impl IntoElement{
+        let mut list=div().id("recording-gallery-list").flex().flex_col().gap(px(6.)).p(px(8.)).w(px(250.)).flex_none().overflow_y_scroll();
+        if self.clips.is_empty(){list=list.child(tr("settings.krysta_recording_none"));}
+        for (index,clip) in self.clips.iter().enumerate(){
+            let actual=clip.frames as f64/(clip.elapsed_ms.max(1) as f64/1000.0);
+            let seconds=clip.elapsed_ms/1000;
+            let date=chrono::DateTime::from_timestamp_millis(clip.created).map(|t|t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default();
+            let text=format!("{} • {} • {:02}:{:02} • {:.1} FPS",clip.title,date,seconds/60,seconds%60,actual);
+            list=list.child(button(format!("recording-gallery-{index}"),ButtonTheme::Outline).label(text).on_click(cx.listener(move|this,_,window,cx|{this.select(index,window);cx.notify();})));
+        }
+        let mut screen=div().relative().flex_1().min_h(px(0.)).bg(hex(0x000000)).flex().items_center().justify_center();
+        let mut controls=div().flex().items_center().gap(px(8.)).p(px(8.));
+        if let Some(player)=self.player.as_mut(){
+            player.tick();
+            player.drop_retired(window);
+            if player.playing{window.request_animation_frame();}
+            if let Some(frame)=player.frame.clone(){
+                let fit=player.fit.clone();
+                screen=screen.child(gpui::canvas(|_,_,_|(),move|bounds,_,window,_|{
+                    let s=frame.size();
+                    let aspect=s.width.0 as f32/s.height.0.max(1) as f32;
+                    let (bw,bh)=(f32::from(bounds.size.width),f32::from(bounds.size.height));
+                    if bw<=0.||bh<=0.{return;}
+                    let (w,h)=if bw/bh>aspect{(bh*aspect,bh)}else{(bw,bw/aspect)};
+                    let rect=gpui::Bounds::new(gpui::point(bounds.origin.x+px((bw-w)/2.),bounds.origin.y+px((bh-h)/2.)),gpui::size(px(w),px(h)));
+                    crate::game::media::paint_frame(window,bounds,rect,gpui::Corners::default(),frame.clone(),&fit);
+                }).absolute().inset_0().size_full());
+            }else{screen=screen.child(tr("settings.krysta_recording_loading"));}
+            let playing=player.playing;
+            let time=player.time;
+            let duration=player.duration;
+            controls=controls
+                .child(button("recording-back",ButtonTheme::Outline).label("-10 s").on_click(cx.listener(|this,_,_,cx|{if let Some(p)=this.player.as_mut(){p.seek((p.time-10.).max(0.));}cx.notify();})))
+                .child(button("recording-play",ButtonTheme::Outline).label(tr(if playing{"settings.krysta_recording_pause"}else{"settings.krysta_recording_play"})).on_click(cx.listener(|this,_,_,cx|{if let Some(p)=this.player.as_mut(){p.toggle();}cx.notify();})))
+                .child(button("recording-forward",ButtonTheme::Outline).label("+10 s").on_click(cx.listener(|this,_,_,cx|{if let Some(p)=this.player.as_mut(){p.seek((p.time+10.).min(p.duration));}cx.notify();})))
+                .child(format!("{:.0} / {:.0} s",time,duration));
+        }else{screen=screen.child(tr("settings.krysta_recording_select"));}
+        div().size_full().flex().bg(hex(theme::DARK_BACKGROUND)).text_color(hex(theme::BODY)).child(list)
+            .child(div().flex().flex_col().flex_1().min_w(px(0.)).child(screen).child(controls))
+    }
 }

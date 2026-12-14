@@ -401,6 +401,8 @@ fn items(open: &Open, cx: &App) -> Vec<Item> {
             .disabled(deleting)
             .submenu(manage),
     );
+    #[cfg(windows)]
+    list.push(Item::new("krysta-recordings",tr("settings.krysta_recording_gallery"),"image").disabled(deleting));
     list.push(
         Item::new("properties", tr("game_details.properties"), "pencil")
             .separator(true)
@@ -668,6 +670,10 @@ fn activated(id: &str, window: &mut Window, cx: &mut App) {
                 // the game page with the repacks modal
                 crate::game::open_page_with(route, crate::game::PageModal::Repacks, cx);
             }
+        }
+        "krysta-recordings" => {
+            let ids=group.members.iter().map(|m|(m.shop().to_owned(),m.object_id().to_owned())).collect();
+            crate::screenshots::krysta_recording::show_gallery(Some(ids),cx);
         }
         "favorite" => toggle_favorite(cx),
         "collection-create" => {
