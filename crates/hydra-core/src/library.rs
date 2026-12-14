@@ -1134,7 +1134,22 @@ pub fn game_source(game: &LibraryGame) -> &'static str {
     } else if game.0.get("hasActiveSteamImport") == Some(&Value::Bool(true)) {
         "steam"
     } else {
-        "hydra"
+        match game.str("krystaPlatform") {
+            Some("ubisoft") => return "ubisoft",
+            Some("rockstar") => return "rockstar",
+            Some("gog") => return "gog",
+            _ => {}
+        }
+        let id = game.object_id();
+        if (game.shop() == "custom" && (id.starts_with("ubisoft-") || id.starts_with("ubi-owned-")))
+            || game.str("ubisoftLauncherId").is_some_and(|s| !s.is_empty()) {
+            "ubisoft"
+        } else if (game.shop() == "custom" && id.starts_with("rockstar-"))
+            || game.str("rockstarAchievementTitle").is_some_and(|s| !s.is_empty()) {
+            "rockstar"
+        } else if game.shop() == "custom" && id.starts_with("gog-") {
+            "gog"
+        } else { "hydra" }
     }
 }
 
@@ -1188,16 +1203,13 @@ pub fn available_sources(games: &[Presentation]) -> (Vec<&'static str>, bool) {
     let mut imported = false;
     for group in games {
         for member in &group.members {
-            set.insert(game_source(member));
-            if member.0.get("hasActiveSteamImport") == Some(&Value::Bool(true))
-                || (member.shop() == "epic" && member.flag("hasActiveEpicImport"))
-            {
-                imported = true;
-            }
+            let source = game_source(member);
+            set.insert(source);
+            imported |= source != "hydra";
         }
     }
     (
-        ["hydra", "steam", "epic"]
+        ["hydra", "steam", "epic", "ubisoft", "rockstar", "gog"]
             .into_iter()
             .filter(|s| set.contains(s))
             .collect(),

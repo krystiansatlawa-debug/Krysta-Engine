@@ -35,6 +35,8 @@ pub use steam::{on_steam_openid_return, on_steam_sync_finished, on_steam_sync_pr
 
 #[path = "integrations_epic.rs"]
 mod epic;
+#[path = "integrations_krysta.rs"]
+mod krysta;
 pub use epic::{on_epic_state, on_epic_sync, on_epic_sync_finished};
 
 fn t(key: &str) -> SharedString {
@@ -1055,6 +1057,7 @@ impl SettingsPage {
                     t("krysta_integrations_service_notice")
                 }))
             .child(column)
+            .child(krysta::panel(cx))
             // settings-context-panel__divider
             .child(div().h(px(1.)).flex_none().bg(theme::border()))
             .child(self.debrid_panel(now, cx))

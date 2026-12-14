@@ -420,6 +420,7 @@ impl Sidebar {
                 let glyph = match id {
                     "steam" => Glyph::Mono("bi-steam"),
                     "epic" => Glyph::Mono("epic-integration-logo"),
+                    "ubisoft" | "rockstar" | "gog" => Glyph::None,
                     _ => Glyph::Hydra,
                 };
                 group = group.child(item(

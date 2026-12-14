@@ -1617,7 +1617,14 @@
     "epic_error_legendary_missing": "Brakuje Legendary, komponentu logowania do Epic Games. Sprawdzona ścieżka: {{path}}",
     "epic_error_dry_run": "Tryb testowy: pominięto operację Epic. Niczego nie zapisano.",
     "epic_dry_run_sign_in": "Tryb testowy: brakuje Legendary. Okno logowania zostanie otwarte, ale konto nie zostanie połączone.",
-    "epic_sync_achievements": "Pobieranie osiągnięć Epic…"
+    "epic_sync_achievements": "Pobieranie osiągnięć Epic…",
+    "krysta_local_platforms": "Ubisoft Connect, Rockstar Games i GOG",
+    "krysta_local_platforms_hint": "Import lokalnych instalacji z rejestru Windows. Nie wymaga logowania. Nie importuje gier niezainstalowanych ani osiągnięć.",
+    "krysta_local_scan": "Wykryj i dodaj gry",
+    "krysta_local_scan_busy": "Wykrywanie gier…",
+    "krysta_local_scan_done": "Znaleziono: {{found}}. Dodano: {{added}}. Pominięto istniejące lub niejednoznaczne wpisy: {{skipped}}.",
+    "krysta_local_scan_error": "Nie udało się zaimportować gier lokalnych.",
+    "krysta_local_scan_windows": "Wykrywanie dostępne na Windows."
   },
   "notifications": {
     "download_complete": "Pobieranie ukończone",
@@ -1898,7 +1905,8 @@
     "krysta_uninstalled": "Niezainstalowane",
     "krysta_uncategorized": "Bez kategorii",
     "library_ubisoft": "Ubisoft Connect",
-    "library_rockstar": "Rockstar Games"
+    "library_rockstar": "Rockstar Games",
+    "library_gog": "GOG"
   },
   "achievement": {
     "achievement_unlocked": "Odblokowano osiągnięcie",

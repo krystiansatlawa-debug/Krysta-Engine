@@ -2246,7 +2246,14 @@
     "open_on_library_page": "Open Hydra on the Library page",
     "open_friends_panel_on_open": "Open the friends panel when Hydra opens",
     "krysta_integrations_not_configured": "Hydra API or sign-in URL is not configured. Steam and Epic account linking requires a compatible service.",
-    "krysta_integrations_service_notice": "Steam and Epic account integrations use the Hydra account service. Epic also requires Legendary."
+    "krysta_integrations_service_notice": "Steam and Epic account integrations use the Hydra account service. Epic also requires Legendary.",
+    "krysta_local_platforms": "Ubisoft Connect, Rockstar Games and GOG",
+    "krysta_local_platforms_hint": "Import local Windows registry installations. No sign-in required. Does not import uninstalled games or achievements.",
+    "krysta_local_scan": "Detect and add games",
+    "krysta_local_scan_busy": "Detecting games…",
+    "krysta_local_scan_done": "Found: {{found}}. Added: {{added}}. Skipped existing or ambiguous records: {{skipped}}.",
+    "krysta_local_scan_error": "Could not import local games.",
+    "krysta_local_scan_windows": "Detection is available on Windows."
   },
   "notifications": {
     "download_complete": "Download complete",
@@ -2812,7 +2819,8 @@
     "krysta_uninstalled": "Not installed",
     "krysta_uncategorized": "Uncategorized",
     "library_ubisoft": "Ubisoft Connect",
-    "library_rockstar": "Rockstar Games"
+    "library_rockstar": "Rockstar Games",
+    "library_gog": "GOG"
   },
   "achievement": {
     "achievement_unlocked": "Achievement unlocked",
