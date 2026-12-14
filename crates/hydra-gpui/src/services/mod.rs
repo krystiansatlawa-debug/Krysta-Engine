@@ -16,6 +16,7 @@ pub mod checkout;
 pub mod classics;
 pub mod classics_scan;
 pub mod cloud_saves;
+pub mod krysta_cloud;
 pub mod collection_modals;
 pub mod collections;
 pub mod common_redist;

@@ -62,6 +62,7 @@ fn categories(cx: &gpui::App) -> Vec<(&'static str, SharedString, &'static str)>
         list.push(("screenshots", tr("settings.screenshots_category"), ""));
     }
     list.push(("integrations", tr("settings.integrations"), ""));
+    list.push(("krysta_cloud", tr("settings.krysta_cloud"), ""));
     list.push(("compatibility", tr("settings.compatibility"), ""));
     if app::session(cx).read(cx).signed_in {
         list.push((
@@ -82,7 +83,7 @@ fn category_icon(id: &str) -> &'static str {
         "notifications" => "bell",
         "content_gameplay" => "play",
         "screenshots" => "camera",
-        "integrations" => "cloud",
+        "integrations" | "krysta_cloud" => "cloud",
         "compatibility" => "wrench",
         "account_privacy" => "shield-check",
         _ => "gamepad-2",
@@ -2110,6 +2111,7 @@ impl Render for SettingsPage {
             "download_sources" => Some(self.sources_panel(now, window, cx)),
             "account_privacy" => Some(self.account_panel(window, cx)),
             "integrations" => Some(self.integrations_panel(now, window, cx)),
+            "krysta_cloud" => Some(crate::services::krysta_cloud::settings_panel(cx)),
             "emulation" => Some(self.emulation_panel(window, cx)),
             "compatibility" => Some(self.compat_panel(window, cx)),
             "screenshots" => Some(self.screenshots_panel(window, cx)),

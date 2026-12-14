@@ -79,6 +79,7 @@ pub mod restore;
 pub mod restore_plan;
 pub mod rpcs3;
 pub mod save_files;
+pub mod krysta_folder;
 pub mod save_folder;
 pub mod shadps4;
 pub mod snapshot;

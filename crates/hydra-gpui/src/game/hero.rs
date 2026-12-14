@@ -447,7 +447,8 @@ impl GamePage {
                     crate::components::tooltip::Place::Top,
                 ))
                 .children(emulation)
-                .children(cloud);
+                .children(cloud)
+                .child(crate::services::krysta_cloud::game_controls(&route_shop, &route_id, cx));
             // Element opacity is an offscreen pass in GPUI CE: only while it slides in.
             if t < 0.999 {
                 wrapper.opacity(t).into_any_element()

@@ -190,6 +190,10 @@ fn on_lifecycle(event: Lifecycle, key: &str, _game: &serde_json::Map<String, Val
     let id = GameId::new(shop, object_id);
     std::thread::spawn(move || {
         if let Some(ctx) = hydra_cloud_save::ctx::try_ctx()
+            && hydra_cloud_save::krysta_folder::enabled(&ctx.db, &id)
+        {
+            super::krysta_cloud::sync(&ctx, &id);
+        } else if let Some(ctx) = hydra_cloud_save::ctx::try_ctx()
             && automatic::mode(&ctx, &id) == Mode::V2
         {
             automatic::run_post_exit(&ctx, &id);
@@ -240,6 +244,13 @@ pub fn gate_launch(
         return true;
     };
     let id = GameId::new(shop, object_id);
+    if hydra_cloud_save::krysta_folder::enabled(&ctx.db, &id) {
+        // Private folder mode is independent of Hydra subscription. Never run
+        // both providers' automatic restore/upload for the same game.
+        super::krysta_cloud::sync(&ctx, &id);
+        launch();
+        return true;
+    }
     let mut launch = Some(launch);
     let gated = hydra_cloud_save::sync::run_with_launch_gate(&id, || {
         let prepared = prepare_linux_compatibility(&ctx, &id, executable_path);
