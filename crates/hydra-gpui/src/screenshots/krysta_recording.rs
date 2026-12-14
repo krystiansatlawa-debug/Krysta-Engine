@@ -6,7 +6,7 @@
 #[cfg(windows)]
 #[path = "krysta_recording_audio.rs"]
 mod game_audio;
-use gpui::{AnyElement,Context,IntoElement,ParentElement,Styled,div,px,prelude::*};
+use gpui::{AnyElement,AppContext,Context,IntoElement,ParentElement,Styled,div,px,prelude::*};
 use serde::{Deserialize,Serialize};
 use std::{path::{Path,PathBuf},sync::atomic::{AtomicBool,Ordering},sync::{Mutex,Once,OnceLock},time::{Duration,Instant}};
 use crate::{app::{self,tr},components::{button,ButtonTheme},theme::{self,hex}};
@@ -120,7 +120,9 @@ fn toggle(){
     STOP.store(false,Ordering::Release);
     state("krysta_recording_active");
     if std::thread::Builder::new().name("krysta-recording".into()).spawn(||{
-        let result=record();
+        // A panic must not leave the hotkey permanently in Recording state.
+        let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(record))
+            .unwrap_or_else(|_|Err("Recorder worker panicked; partial file may remain".into()));
         if let Err(e)=&result{log::warn!("Krysta recorder: {e}");}
         state(if result.is_ok(){"krysta_recording_idle"}else{"krysta_recording_error"});
         ACTIVE.store(false,Ordering::Release);
@@ -480,7 +482,8 @@ impl RecordingGallery {
         let Some(clip)=self.clips.get(index)else{return;};
         let Some(root)=folder().and_then(|p|p.canonicalize().ok())else{return;};
         if !valid_clip(&clip.path,&root){return;}
-        let Some(path)=clip.path.to_str()else{return;};
+        let Ok(canonical)=clip.path.canonicalize()else{return;};
+        let Some(path)=canonical.to_str()else{return;};
         if let Some(mut old)=self.player.take(){old.release(window);}
         let mut player=crate::game::media::Player::open(0,path.to_owned(),Vec::new(),0,true);
         player.looping=false;

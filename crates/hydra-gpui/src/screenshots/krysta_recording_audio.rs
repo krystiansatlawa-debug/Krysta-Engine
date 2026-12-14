@@ -99,8 +99,10 @@ impl GameAudio {
             unsafe{self.capture.GetBuffer(&mut data,&mut n,&mut flags,Some(&mut pos),None)}.map_err(err)?;
             let result:Result<(),String>=(||{
                 if n>RATE*2{return Err("Unexpected WASAPI packet size".into());}
-                let base=*self.first_position.get_or_insert(pos);
                 if flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32==0 {
+                    // A packet marked with a timestamp error cannot anchor
+                    // the device clock. Account for already written samples.
+                    let base=*self.first_position.get_or_insert(pos.saturating_sub(self.frames));
                     let gap=pos.saturating_sub(base).saturating_sub(self.frames);
                     if gap>RATE as u64*2{return Err("Audio timestamp discontinuity".into());}
                     self.silence(gap)?;
@@ -123,6 +125,9 @@ impl GameAudio {
     }
     pub fn finish(mut self)->Result<u64,String>{
         if self.started{
+            // Drain packets already queued before stopping. Keep failure
+            // handling in the caller, which retains the video.
+            self.drain()?;
             unsafe{self.client.Stop()}.map_err(err)?;
             self.started=false;
         }

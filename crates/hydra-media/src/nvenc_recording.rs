@@ -42,13 +42,16 @@ impl Encoder{
             this.hw=av_hwdevice_ctx_alloc(AVHWDeviceType::AV_HWDEVICE_TYPE_D3D11VA);
             if this.hw.is_null(){return Err("D3D11 hardware device allocation failed".into());}
             let hw=(*this.hw).data.cast::<AVHWDeviceContext>();
+            if hw.is_null(){return Err("Missing hardware device context".into());}
             let d3d=(*hw).hwctx.cast::<AVD3D11VADeviceContext>();
+            if d3d.is_null(){return Err("Missing D3D11 hardware context".into());}
             // FFmpeg takes ownership of an AddRef'd COM interface.
             (*d3d).device=device.clone().into_raw().cast();
             check(av_hwdevice_ctx_init(this.hw),"Initialize D3D11 device")?;
             this.frames=av_hwframe_ctx_alloc(this.hw);
             if this.frames.is_null(){return Err("Hardware frame allocation failed".into());}
             let frames=(*this.frames).data.cast::<AVHWFramesContext>();
+            if frames.is_null(){return Err("Missing hardware frames context".into());}
             (*frames).format=AVPixelFormat::AV_PIX_FMT_D3D11;
             (*frames).sw_format=AVPixelFormat::AV_PIX_FMT_BGRA;
             (*frames).width=width as i32;
@@ -67,6 +70,7 @@ impl Encoder{
             ctx.framerate=AVRational{num:fps as i32,den:1};
             ctx.gop_size=(fps*2) as i32;
             ctx.max_b_frames=0;
+            ctx.bit_rate=0;
             ctx.hw_frames_ctx=av_buffer_ref(this.frames);
             if ctx.hw_frames_ctx.is_null(){return Err("Cannot reference GPU frame pool".into());}
             if (*(*this.format).oformat).flags & AVFMT_GLOBALHEADER as i32 !=0{
@@ -80,6 +84,7 @@ impl Encoder{
             this.stream=avformat_new_stream(this.format,ptr::null());
             if this.stream.is_null(){return Err("Cannot create video stream".into());}
             (*this.stream).time_base=TIME_BASE;
+            (*this.stream).avg_frame_rate=ctx.framerate;
             check(avcodec_parameters_from_context((*this.stream).codecpar,this.codec),"Copy codec parameters")?;
             check(avio_open(&mut (*this.format).pb,name.as_ptr(),AVIO_FLAG_WRITE as i32),"Open output file")?;
             check(avformat_write_header(this.format,ptr::null_mut()),"Write Matroska header")?;

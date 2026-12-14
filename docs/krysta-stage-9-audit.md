@@ -33,3 +33,9 @@ Outstanding: Windows-specific FFmpeg/WASAPI bindings and native GPU APIs must be
 - Defer the save-statistics startup library scan until no game runs; skip it when feature/account writes are unavailable. Existing post-exit jobs remain queued.
 - Lower priority of Windows Krysta Cloud queue worker, not of the application or game. No changes to sync contents, conflict handling or achievement tracking.
 - Tradeoff: background Steam manifest detection can be up to 8 seconds later during gameplay, and initial credentials/notification refresh may arrive after the first frame. No build, benchmarks or release run.
+
+## Follow-up: pre-build recorder checks
+
+- Required the matching licensed vcpkg FFmpeg CLI during packaging, checking for H.264 NVENC, AAC and D3D11 input without actually invoking hardware encoding. Documented `ffmpeg` and `nvcodec` port features in the Windows environment script. Existing LGPL check remains. The package check has not been executed.
+- Checked Windows 0.62.2 WASAPI/PROPVARIANT declarations and the existing ffmpeg-sys-next 9.1.1 D3D11 bindings usage. Explicit GPUI AppContext import, audio tail drain, valid clock anchor, native encoder null checks, and recorder panic status recovery. A panic or native driver stall is not a guaranteed recovery of the file or external encoder process.
+- Still requires an authorized Windows build, verification of all workspace APIs and real GPU/audio tests. No compiler/test/packaging or release action was started. This is not a claim that the full repository compiles.

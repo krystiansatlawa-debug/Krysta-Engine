@@ -1,6 +1,6 @@
 # Build environment for Hydra on Windows. Dot-source it: `. tools/env-windows.ps1`
 #
-# Needs vcpkg with: ffmpeg[core,avcodec,avformat,avfilter,avdevice,swscale,swresample,dav1d,network]:x64-windows,
+# Needs vcpkg with: ffmpeg[core,avcodec,avformat,avfilter,avdevice,swscale,swresample,dav1d,network,ffmpeg,nvcodec]:x64-windows,
 # dav1d:x64-windows, pkgconf:x64-windows; and LLVM (libclang, for FFmpeg's bindgen).
 if (-not $env:VCPKG_ROOT) { $env:VCPKG_ROOT = Join-Path $env:USERPROFILE "vcpkg" }
 $triplet = Join-Path $env:VCPKG_ROOT "installed\x64-windows"

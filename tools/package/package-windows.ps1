@@ -255,10 +255,22 @@ if ($LASTEXITCODE -ne 0) { throw "prepare-rclone failed; refusing to ship a pack
 # Use the CLI from the same licensed vcpkg FFmpeg build as the DLLs.
 # Never fetch an unrelated GPL/nonfree FFmpeg binary.
 $ffmpegCli = Join-Path $env:FFMPEG_DIR "tools\ffmpeg\ffmpeg.exe"
-if (Test-Path $ffmpegCli) {
-  Copy-Item $ffmpegCli (Join-Path $app "ffmpeg.exe")
-} else {
-  Write-Warning "FFmpeg CLI missing from vcpkg tools; Krysta recording will report unavailable. Enable ffmpeg's ffmpeg feature in the build environment."
+if (-not (Test-Path -LiteralPath $ffmpegCli -PathType Leaf)) {
+  throw "FFmpeg CLI missing: install vcpkg ffmpeg[ffmpeg,nvcodec] alongside the existing LGPL features."
+}
+$bundledEncoder = Join-Path $app "ffmpeg.exe"
+Copy-Item $ffmpegCli $bundledEncoder
+# Check the actual shipped executable, not a random ffmpeg on PATH.
+# These list capabilities only and do not require an NVIDIA GPU on CI.
+$encoderList = & $bundledEncoder -hide_banner -encoders 2>&1 | Out-String
+if ($LASTEXITCODE -ne 0) { throw "Bundled FFmpeg failed to list encoders: $encoderList" }
+if ($encoderList -notmatch '(?m)^\s*V\S*\s+h264_nvenc\s' -or
+    $encoderList -notmatch '(?m)^\s*A\S*\s+aac\s') {
+  throw "Bundled FFmpeg lacks required H.264 NVENC or AAC encoder."
+}
+$encoderHelp = & $bundledEncoder -hide_banner -h encoder=h264_nvenc 2>&1 | Out-String
+if ($LASTEXITCODE -ne 0 -or $encoderHelp -notmatch '(?m)Supported pixel formats:[^\r\n]*\bd3d11\b') {
+  throw "Bundled FFmpeg NVENC lacks D3D11 hardware-frame input."
 }
 & $python -I (Join-Path $PSScriptRoot "check-dlls.py") $app
 if ($LASTEXITCODE -ne 0) { throw "a program in the package needs a DLL that the package doesn't have (see above)" }
