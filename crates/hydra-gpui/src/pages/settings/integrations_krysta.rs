@@ -176,16 +176,23 @@ fn import(db: &hydra_db::Db) -> Result<(usize, usize, usize), String> {
         let mut batch = Batch::default();
         let mut added = 0;
         let mut skipped = ambiguous;
+        let norm = |s: &str| std::fs::canonicalize(s).ok().map(|p| p.to_string_lossy().to_lowercase()).unwrap_or_else(|| s.to_lowercase());
+        // Canonicalize each existing executable once, not once per candidate.
+        // Deleted records remain reserved as before.
+        let occupied:std::collections::HashSet<String>=records.iter()
+            .filter_map(|(_,v)|v.get("executablePath").and_then(Value::as_str))
+            .map(norm).collect();
         let mut paths = std::collections::HashSet::new();
+        let mut imported_keys=std::collections::HashSet::new();
         for game in games {
             let id = format!("{}-{}", game.platform, game.id);
             let key = format!("custom:{id}");
             let path = game.exe.to_string_lossy().into_owned();
-            let norm = |s: &str| std::fs::canonicalize(s).ok().map(|p| p.to_string_lossy().to_lowercase()).unwrap_or_else(|| s.to_lowercase());
             let normalized = norm(&path);
+            if imported_keys.contains(&key){skipped+=1;continue;}
             // Never revive deleted entries, overwrite previous metadata or reassign a Steam/Epic copy.
-            let exists = records.iter().any(|(k, v)| {
-                k == &key || v.get("executablePath").and_then(Value::as_str).is_some_and(|p| norm(p) == normalized)
+            let exists = occupied.contains(&normalized) || records.iter().any(|(k, v)| {
+                k == &key
                     || (v.get("krystaPlatform").and_then(Value::as_str) == Some(game.platform)
                         && v.get("krystaPlatformId").and_then(Value::as_str) == Some(game.id.as_str()))
                     || (game.platform == "ubisoft" && v.get("ubisoftLauncherId").and_then(Value::as_str) == Some(game.id.as_str()))
@@ -196,8 +203,13 @@ fn import(db: &hydra_db::Db) -> Result<(usize, usize, usize), String> {
             if let Some((_, previous)) = records.iter().find(|(k, _)| k == &key) {
                 if previous.get("krystaManualLibraryImport").and_then(Value::as_bool) == Some(true)
                     && previous.get("isDeleted").and_then(Value::as_bool) != Some(true)
-                    && previous.get("executablePath").is_none_or(Value::is_null)
-                    && !records.iter().any(|(k, v)| k != &key && v.get("executablePath").and_then(Value::as_str).is_some_and(|p| norm(p) == normalized))
+                    && previous.get("executablePath").is_none_or(|v|v.is_null()||v.as_str()==Some(""))
+                    && !occupied.contains(&normalized)
+                    && !records.iter().any(|(k,v)|k!=&key && (
+                        (v.get("krystaPlatform").and_then(Value::as_str)==Some(game.platform)&&v.get("krystaPlatformId").and_then(Value::as_str)==Some(game.id.as_str()))
+                        ||(game.platform=="ubisoft"&&v.get("ubisoftLauncherId").and_then(Value::as_str)==Some(game.id.as_str()))
+                        ||(game.platform=="rockstar"&&v.get("rockstarAchievementTitle").and_then(Value::as_str)==Some(game.id.as_str()))
+                    ))
                     && paths.insert(normalized.clone()) {
                     let mut updated = previous.clone();
                     updated["executablePath"] = json!(path);
@@ -205,6 +217,7 @@ fn import(db: &hydra_db::Db) -> Result<(usize, usize, usize), String> {
                     if game.platform == "ubisoft" { updated["ubisoftLauncherId"] = json!(game.id); }
                     if game.platform == "rockstar" { updated["rockstarAchievementTitle"] = json!(game.id); }
                     batch.put_in(keys::GAMES, &key, &updated).map_err(|e| e.to_string())?;
+                    imported_keys.insert(key.clone());
                     added += 1;
                     continue;
                 }
@@ -227,6 +240,7 @@ fn import(db: &hydra_db::Db) -> Result<(usize, usize, usize), String> {
                 "coverImageUrl": "", "downloadSources": []});
             batch.put_in(keys::GAME_SHOP_ASSETS, &key, &assets).map_err(|e| e.to_string())?;
             batch.put_in(keys::GAMES, &key, &record).map_err(|e| e.to_string())?;
+            imported_keys.insert(key);
             added += 1;
         }
         db.write(batch).map_err(|e| e.to_string())?;
