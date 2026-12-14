@@ -664,6 +664,18 @@ pub fn export_snapshot(ctx:&Ctx,id:&GameId,manifest_path:&Path,target:&Path,paus
 
 
 const MEDIA:&str="krysta-folder-cloud-media-v1";
+const AUTO_MEDIA:&str="krysta-folder-cloud-auto-media-v1";
+const MEDIA_SEEN:&str="krysta-folder-cloud-media-seen-v1";
+pub fn auto_media(db:&Db,id:&GameId)->bool{db.get_in(AUTO_MEDIA,&id.level_key()).unwrap_or(false)}
+pub fn set_auto_media(db:&Db,id:&GameId,value:bool)->Result<(),String>{
+    db.put_in(AUTO_MEDIA,&id.level_key(),&value).map_err(|e|e.to_string())
+}
+pub fn media_seen(db:&Db,id:&GameId)->bool{db.get_in(MEDIA_SEEN,&id.level_key()).unwrap_or(false)}
+/// Persistent installation-local guard, not a remote deletion tombstone.
+/// Never reset on account/provider switch or disabling automatic recovery.
+pub fn mark_media_seen(db:&Db,id:&GameId)->Result<(),String>{
+    db.put_in(MEDIA_SEEN,&id.level_key(),&true).map_err(|e|e.to_string())
+}
 const PENDING:&str="krysta-folder-cloud-pending-v1";
 pub fn media_enabled(db:&Db)->bool{db.get(MEDIA).unwrap_or(false)}
 pub fn set_media(db:&Db,value:bool)->Result<(),String>{db.put(MEDIA,&value).map_err(|e|e.to_string())}
@@ -927,7 +939,10 @@ fn media_manifest(path:&Path,id:&GameId)->Result<MediaManifest,String>{
         total=total.checked_add(f.size).filter(|n|*n<=MAX_BYTES).ok_or("Media limit exceeded")?;
     }
     let metadata=data.metadata.as_object().ok_or("Invalid media metadata")?;
-    if metadata.keys().any(|k|k!="achievements"){return Err("Unsupported metadata".into());}
+    if metadata.keys().any(|k|!matches!(k.as_str(),"achievements"|"ownerId")){return Err("Unsupported metadata".into());}
+    if metadata.get("ownerId").is_some_and(|v|!v.as_str().is_some_and(|s|!s.is_empty()&&s.len()<=256&&!s.chars().any(char::is_control))){
+        return Err("Invalid media owner".into());
+    }
     let achievements=metadata.get("achievements").and_then(serde_json::Value::as_array).ok_or("Invalid achievements")?;
     if achievements.len()>20000{return Err("Too many achievements".into());}
     for a in achievements{
@@ -1003,6 +1018,25 @@ pub fn recovery_manifests(db:&Db,id:&GameId)->Result<Vec<PathBuf>,String>{
     }
     result.sort();
     Ok(result)
+}
+/// Only one nonempty manifest may be used for automatic recovery, and
+/// its recorded owner must match the current signed-in user. Missing owner
+/// on older copies is intentional: they stay eligible for manual recovery.
+pub fn automatic_media_manifest(ctx:&Ctx,id:&GameId,owner:&str)->Result<Option<PathBuf>,String>{
+    let _guard=LOCK.try_lock().map_err(|_|"Storage busy")?;
+    let manifests=recovery_manifests(&ctx.db,id)?;
+    let mut eligible=None;
+    for path in manifests{
+        let data=media_manifest(&path,id)?;
+        if data.files.is_empty(){continue;}
+        // Do not guess which history belongs to this user.
+        if data.metadata.get("ownerId").and_then(serde_json::Value::as_str)!=Some(owner){
+            return Ok(None);
+        }
+        if eligible.is_some(){return Ok(None);}
+        eligible=Some(path);
+    }
+    Ok(eligible)
 }
 pub fn recovery_items(ctx:&Ctx,id:&GameId,manifest:&Path)->Result<Vec<RecoveryItem>,String>{
     let _guard=LOCK.try_lock().map_err(|_|"Storage busy")?;

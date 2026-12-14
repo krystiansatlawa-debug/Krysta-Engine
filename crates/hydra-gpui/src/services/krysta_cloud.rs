@@ -6,6 +6,7 @@ use crate::{app::{self,tr},components::{button,ButtonTheme},theme::{self,hex},ui
 
 fn backup_assets(ctx:&Ctx,id:&GameId)->Result<(),String>{
     if !cloud::media_enabled(&ctx.db){return Ok(());}
+    let owner=crate::screenshots::service().and_then(|s|s.owner_id());
     let mut assets=Vec::new();
     for path in crate::screenshots::krysta_recording::files_for_game(&ctx.db,&id.shop,&id.object_id){
         assets.push(("recordings".into(),path));
@@ -38,8 +39,13 @@ fn backup_assets(ctx:&Ctx,id:&GameId)->Result<(),String>{
     }
     let mut unlocked:Vec<_>=hydra_core::achievement_store::memory().unlocked(&id.shop,&id.object_id).iter().map(|a|a.to_json()).collect();
     unlocked.sort_by_key(|a|a.to_string());
-    let metadata=serde_json::json!({"achievements":unlocked});
-    cloud::backup_media(ctx,id,&assets,&metadata,&||super::games::any_running())
+    let mut metadata=serde_json::json!({"achievements":unlocked});
+    if let Some(owner)=&owner{metadata["ownerId"]=serde_json::json!(owner);}
+    // This installation already had local media; a later deletion must
+    // not turn a historic backup into an automatic restore candidate.
+    if !assets.is_empty(){cloud::mark_media_seen(&ctx.db,id)?;}
+    cloud::backup_media(ctx,id,&assets,&metadata,&||super::games::any_running()
+        ||crate::screenshots::service().and_then(|s|s.owner_id())!=owner)
 }
 /// Explicit, one-shot recovery into the native library. Account-bound
 /// achievements and souvenirs remain exports, never synthetic unlocks.
@@ -50,6 +56,9 @@ fn recover_into_library(ctx:&Ctx,id:&GameId,manifest:&std::path::Path,owner:Opti
     if game.get("isDeleted").and_then(serde_json::Value::as_bool)==Some(true){return Err("Game removed".into());}
     let title=game.get("title").and_then(serde_json::Value::as_str).unwrap_or("Game").to_owned();
     let items=cloud::recovery_items(ctx,id,manifest)?;
+    // Manual recovery also consumes the one-time automatic opportunity.
+    // Persist before any side effect so a partial recovery never loops.
+    cloud::mark_media_seen(&ctx.db,id)?;
     let existing=service.store.list_including_deleted();
     let mut count=0usize;
     for item in &items{
@@ -103,6 +112,30 @@ fn recover_into_library(ctx:&Ctx,id:&GameId,manifest:&std::path::Path,owner:Opti
     Ok(count)
 }
 
+/// Automatic recovery is per-game, explicitly enabled, and at most
+/// once on this installation. It runs only in the idle queue worker.
+fn auto_media_recover(ctx:&Ctx,id:&GameId)->Result<usize,String>{
+    if !cloud::enabled(&ctx.db,id)||!cloud::media_enabled(&ctx.db)
+        ||!cloud::auto_media(&ctx.db,id)||cloud::media_seen(&ctx.db,id){return Ok(0);}
+    let Some(service)=crate::screenshots::service()else{return Err("Screenshot service unavailable".into());};
+    let Some(owner)=service.owner_id()else{return Ok(0);};
+    let game=ctx.game(id).ok_or("Game missing")?;
+    if game.get("isDeleted").and_then(serde_json::Value::as_bool)==Some(true){return Ok(0);}
+    let has_screenshots=service.store.list_including_deleted().iter().any(|s|s.matches_game(&id.shop,&id.object_id));
+    let has_recordings=!crate::screenshots::krysta_recording::files_for_game(&ctx.db,&id.shop,&id.object_id).is_empty();
+    let has_artwork=["customCoverImageUrl","customHeroImageUrl","customLogoImageUrl","customIconUrl"]
+        .iter().any(|field|game.get(*field).is_some_and(|v|!v.is_null()&&v.as_str()!=Some("")));
+    if has_screenshots||has_recordings||has_artwork{
+        cloud::mark_media_seen(&ctx.db,id)?;
+        return Ok(0);
+    }
+    if super::games::any_running(){return Err("Recovery paused".into());}
+    let Some(manifest)=cloud::automatic_media_manifest(ctx,id,&owner)?else{return Ok(0);};
+    if !cloud::auto_media(&ctx.db,id)||!cloud::enabled(&ctx.db,id)||!cloud::media_enabled(&ctx.db)
+        ||service.owner_id().as_deref()!=Some(owner.as_str())||super::games::any_running(){return Ok(0);}
+    recover_into_library(ctx,id,&manifest,Some(owner))
+}
+
 pub fn enqueue(ctx:&Ctx,id:&GameId){cloud::queue(&ctx.db,id);}
 pub fn start_worker(){
     static START:std::sync::Once=std::sync::Once::new();
@@ -130,6 +163,18 @@ pub fn start_worker(){
                 let paused=||super::games::any_running();
                 let pulled=cloud::transport::pull(&ctx,&id,std::time::Duration::from_secs(90),&paused);
                 if let Err(e)=&pulled{log::warn!("Krysta remote pull pending: {e}");}
+                // Media recovery is independent of whether the game has
+                // detectable saves. Pull before backing up local media, so
+                // an empty local manifest cannot create an artificial choice.
+                let auto=cloud::media_enabled(&ctx.db)&&cloud::auto_media(&ctx.db,&id)&&!cloud::media_seen(&ctx.db,&id);
+                let mut media_failed=false;
+                if auto{
+                    match cloud::transport::sync_media(&ctx,&id,&paused).and_then(|_|auto_media_recover(&ctx,&id)){
+                        Ok(n) if n>0=>ui_thread::invoke(|cx|{crate::shell::reload_library(cx);}),
+                        Ok(_)=>{},
+                        Err(e)=>{log::warn!("Krysta automatic media recovery: {e}");media_failed=true;}
+                    }
+                }
                 let result=cloud::backup(&ctx,&id,&paused);
                 let (status,retry)=match result{
                     Ok("busy")=>("busy",true),
@@ -139,13 +184,18 @@ pub fn start_worker(){
                         match pushed {
                             Ok(true)=>{
                                 let remote_media=cloud::transport::sync_media(&ctx,&id,&paused);
-                                if media.is_err()||remote_media.is_err(){("remote-pending",true)}else{(if status=="conflict"{"conflict"}else{"uploaded"},false)}
+                                if media_failed||media.is_err()||remote_media.is_err(){("remote-pending",true)}else{(if status=="conflict"{"conflict"}else{"uploaded"},false)}
                             },
-                            Ok(false)=>if media.is_err(){("error",true)}else{(status,false)},
+                            Ok(false)=>if media_failed||media.is_err(){("error",true)}else{(status,false)},
                             Err(_)=>("remote-pending",true),
                         }
                     },
-                    Err(e)=>{log::warn!("Krysta queued backup: {e}");let _=backup_assets(&ctx,&id);("error",true)}
+                    Err(e)=>{
+                        log::warn!("Krysta queued backup: {e}");
+                        let _=backup_assets(&ctx,&id);
+                        let _=cloud::transport::sync_media(&ctx,&id,&paused);
+                        ("error",true)
+                    }
                 };
                 if cloud::complete_pending(&ctx.db,&id,&p,status,retry){
                     ui_thread::invoke(|cx|{crate::shell::reload_library(cx);});
@@ -225,7 +275,7 @@ pub fn game_controls(shop:&str,id:&str,cx:&mut Context<crate::game::GamePage>)->
     if cloud::root(&db).is_none(){return div().into_any_element();}
     let settings=cloud::settings(&db,&game);
     let status=cloud::status(&db,&game);
-    let toggle=game.clone();let manual=game.clone();let recover=game.clone();let now=game.clone();let recover_media=game.clone();let recover_library=game.clone();let migrate_legacy=game.clone();let migrate_media=game.clone();let migrate_metadata=game.clone();
+    let toggle=game.clone();let manual=game.clone();let recover=game.clone();let now=game.clone();let recover_media=game.clone();let recover_library=game.clone();let migrate_legacy=game.clone();let migrate_media=game.clone();let migrate_metadata=game.clone();let auto_media_game=game.clone();
     div().flex().items_center().gap(px(4.))
         .child(button("krysta-cloud-toggle",ButtonTheme::Outline).small(true)
             .label(if settings.enabled{tr(status_label(&status))}else{tr("settings.krysta_cloud_auto")})
@@ -379,6 +429,28 @@ pub fn game_controls(shop:&str,id:&str,cx:&mut Context<crate::game::GamePage>)->
                     }
                     let _=entity.update(cx,|_,cx|cx.notify());
                 });
+            })))
+        .child(button("krysta-cloud-auto-media",ButtonTheme::Outline).small(true)
+            .disabled(!settings.enabled||!cloud::media_enabled(&db)||cloud::media_seen(&db,&game))
+            .label(tr(if cloud::media_seen(&db,&game){"settings.krysta_cloud_auto_media_seen"}else if cloud::auto_media(&db,&game){"settings.krysta_cloud_auto_media_off"}else{"settings.krysta_cloud_auto_media_on"}))
+            .on_click(cx.listener(move|_,_,_,cx|{
+                let id=auto_media_game.clone();let entity=cx.entity().downgrade();
+                let Some(ctx)=hydra_cloud_save::ctx::try_ctx()else{return;};
+                if cloud::auto_media(&ctx.db,&id){
+                    let _=cloud::set_auto_media(&ctx.db,&id,false);cx.notify();return;
+                }
+                crate::components::modal::confirm(crate::components::modal::Confirm::new(
+                    tr("settings.krysta_cloud_auto_media_on"),tr("settings.krysta_cloud_auto_media_hint"),
+                    tr("settings.krysta_cloud_auto_media_on"),tr("settings.krysta_cloud_cancel"),false,
+                    move|_,cx|{
+                        ui_thread::spawn_local(cx,move||{
+                            cloud::set_auto_media(&ctx.db,&id,true)?;
+                            enqueue(&ctx,&id);Ok::<(),String>(())
+                        },move|r,cx|{
+                            if r.is_err(){crate::components::toast::error(tr("settings.krysta_cloud_error"),cx);}
+                            let _=entity.update(cx,|_,cx|cx.notify());
+                        });
+                    }),cx);
             })))
         .child(button("krysta-cloud-auto-path",ButtonTheme::Outline).small(true).disabled(settings.manual.is_none()).glyph("x-16",14.).on_click(cx.listener(move|_,_,_,cx|{
             let db=app::db();let id=game.clone();let entity=cx.entity().downgrade();
