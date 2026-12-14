@@ -27,7 +27,7 @@ runs:
       id: image
       shell: pwsh
       env:
-        VCPKG_PORTS: ffmpeg[core,avcodec,avformat,avfilter,avdevice,swscale,swresample,dav1d,network]:x64-windows dav1d:x64-windows pkgconf:x64-windows
+        VCPKG_PORTS: ffmpeg[core,avcodec,avformat,avfilter,avdevice,swscale,swresample,dav1d,network,ffmpeg,nvcodec]:x64-windows dav1d:x64-windows pkgconf:x64-windows
       run: |
         "VCPKG_PORTS=$env:VCPKG_PORTS" >> $env:GITHUB_ENV
         $cacheDir = Join-Path $env:RUNNER_TEMP "neo-vcpkg-archives"
