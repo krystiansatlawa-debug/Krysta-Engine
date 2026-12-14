@@ -7,6 +7,9 @@ use std::{fs,io::{Read,Write},path::{Path,PathBuf},process::{Command,Stdio},time
 pub(super) const KEY:&str="krysta-remote-transport-v1";
 const STORE:&str="Krysta Cloud 1.0.77";
 const MAX_OUTPUT:u64=1024*1024;
+// Large recordings need much more than the save-snapshot deadline.
+// All commands remain cancellable on game start, at 100ms polling.
+const MEDIA_TIMEOUT:Duration=Duration::from_secs(3600);
 #[derive(Clone,Debug,Serialize,Deserialize)]
 pub struct Config {
     pub binary:PathBuf,pub cache:PathBuf,pub provider:String,
@@ -51,14 +54,21 @@ fn command(config:&Config,args:&[String],timeout:Duration,paused:&dyn Fn()->bool
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     #[cfg(windows)] {use std::os::windows::process::CommandExt;cmd.creation_flags(0x08000000);}
     let mut child=cmd.spawn().map_err(|_|"Cannot start rclone")?;
-    let stdout=child.stdout.take().ok_or("Missing rclone output")?;
+    let Some(stdout)=child.stdout.take()else{
+        let _=child.kill();let _=child.wait();
+        return Err("Missing rclone output".into());
+    };
     // Drain stdout without retaining more than a bounded amount.
-    let reader=std::thread::spawn(move||{
+    let reader=std::thread::Builder::new().name("krysta-rclone-output".into()).spawn(move||{
         let mut reader=stdout;let mut result=Vec::new();let mut buf=[0u8;8192];let mut overflow=false;
         loop {let n=reader.read(&mut buf)?;if n==0{break;}
             if result.len()+n>MAX_OUTPUT as usize{overflow=true;}else if !overflow{result.extend_from_slice(&buf[..n]);}}
         if overflow{Err(std::io::Error::other("rclone output limit"))}else{Ok(result)}
     });
+    let reader=match reader{
+        Ok(reader)=>reader,
+        Err(_)=>{let _=child.kill();let _=child.wait();return Err("Cannot start rclone output reader".into());}
+    };
     let started=Instant::now();
     loop{
         match child.try_wait(){
@@ -200,7 +210,9 @@ pub fn pull(ctx:&Ctx,id:&GameId,timeout:Duration,paused:&dyn Fn()->bool)->Result
     command(&c,&["mkdir".into(),remote.clone()],remaining(),paused)?;
     let listing=command(&c,&["lsf".into(),remote.clone(),"--dirs-only".into(),"--max-depth".into(),"1".into()],remaining(),paused)?;
     let list=String::from_utf8(listing).map_err(|_|"Invalid remote listing")?;
-    let versions:Vec<_>=list.lines().map(|s|s.trim_end_matches('/')).filter(|s|valid_digest(s)).collect();
+    let mut versions:Vec<_>=list.lines().map(|s|s.trim_end_matches('/')).filter(|s|valid_digest(s)).collect();
+    versions.sort_unstable();
+    if versions.windows(2).any(|w|w[0]==w[1]){return Err("Duplicate remote snapshot names".into());}
     if versions.len()>10000{return Err("Too many remote snapshots".into());}
     let game=local_game(&c,id)?;
     let stage_root=child_dir(&c.cache,".krysta-incoming")?;
@@ -284,13 +296,19 @@ pub fn sync_media(ctx:&Ctx,id:&GameId,paused:&dyn Fn()->bool)->Result<(),String>
     let game=local_game(&c,id)?;
     let (objects,records)=media_dirs(&game)?;
     let remote=format!("{}/media",c.remote_game(id)?);
-    let deadline=Instant::now()+Duration::from_secs(180);
+    let deadline=Instant::now()+MEDIA_TIMEOUT;
     let remaining=||deadline.saturating_duration_since(Instant::now());
     command(&c,&["mkdir".into(),format!("{remote}/manifests")],remaining(),paused)?;
     let list=command(&c,&["lsf".into(),format!("{remote}/manifests"),"--files-only".into(),"--max-depth".into(),"1".into()],remaining(),paused)?;
     let list=String::from_utf8(list).map_err(|_|"Invalid media listing")?;
-    let remote_names:std::collections::HashSet<_>=list.lines().filter(|s|manifest_name(s)).map(str::to_owned).collect();
+    let mut remote_names=std::collections::BTreeSet::new();
+    for name in list.lines().filter(|s|manifest_name(s)){
+        if !remote_names.insert(name.to_owned()){return Err("Duplicate remote media manifests".into());}
+    }
     if remote_names.len()>10000{return Err("Too many remote media manifests".into());}
+    // Check an immutable blob once per pass even if many histories refer
+    // to it. Never reuse this in-memory verification across sync passes.
+    let mut verified=std::collections::HashMap::<String,u64>::new();
     let incoming=child_dir(&c.cache,".krysta-incoming")?;
     // Download each manifest into a private staging folder. Its hash is the
     // filename, and each object's hash and size are independently checked.
@@ -306,6 +324,11 @@ pub fn sync_media(ctx:&Ctx,id:&GameId,paused:&dyn Fn()->bool)->Result<(),String>
             };
             let data=media_manifest(&source,id)?;
             for f in &data.files{
+                if let Some(size)=verified.get(&f.sha256){
+                    if *size!=f.size{return Err("Inconsistent remote media size".into());}
+                    continue;
+                }
+                if paused(){return Err("Media transfer paused".into());}
                 let dest=objects.join(&f.sha256);
                 if !dest.exists(){
                     let tmp=stage.join(&f.sha256);
@@ -314,6 +337,7 @@ pub fn sync_media(ctx:&Ctx,id:&GameId,paused:&dyn Fn()->bool)->Result<(),String>
                     if dest.exists(){verify_media_file(&dest,f,paused)?;}else{fs::rename(&tmp,&dest).map_err(|e|e.to_string())?;}
                 }
                 verify_media_file(&dest,f,paused)?;
+                verified.insert(f.sha256.clone(),f.size);
             }
             if !local.exists(){fs::rename(&staged,&local).map_err(|e|e.to_string())?;}
             Ok(())
@@ -324,8 +348,11 @@ pub fn sync_media(ctx:&Ctx,id:&GameId,paused:&dyn Fn()->bool)->Result<(),String>
     // Upload locally generated media, blobs first. No upload of a file whose
     // manifest was not validated and no deletion of remote versions.
     let mut uploaded=0;
-    for item in fs::read_dir(&records).map_err(|e|e.to_string())?{
-        let item=item.map_err(|e|e.to_string())?;
+    let mut sent=std::collections::HashMap::<String,u64>::new();
+    let mut entries=fs::read_dir(&records).map_err(|e|e.to_string())?
+        .collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
+    entries.sort_by_key(|e|e.file_name());
+    for item in entries{
         let name=item.file_name().to_string_lossy().into_owned();
         if !manifest_name(&name)||remote_names.contains(&name){continue;}
         if paused()||remaining().is_zero()||uploaded>=128{return Err("Media batch limit or pause".into());}
@@ -333,9 +360,16 @@ pub fn sync_media(ctx:&Ctx,id:&GameId,paused:&dyn Fn()->bool)->Result<(),String>
         let mut seen=std::collections::HashSet::new();
         for f in &data.files{
             if !seen.insert(&f.sha256){continue;}
+            if let Some(size)=sent.get(&f.sha256){
+                if *size!=f.size{return Err("Inconsistent local media size".into());}
+                continue;
+            }
             let src=objects.join(&f.sha256);
+            // Reverify immediately before uploading, independent of the
+            // download pass, in case the cache changed externally.
             verify_media_file(&src,f,paused)?;
             copy_file(&c,&path_string(&src)?,&format!("{remote}/objects/{}",f.sha256),remaining(),paused)?;
+            sent.insert(f.sha256.clone(),f.size);
         }
         copy_file(&c,&path_string(&item.path())?,&format!("{remote}/manifests/{name}"),remaining(),paused)?;
         uploaded+=1;

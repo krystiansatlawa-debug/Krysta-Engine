@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import pathlib
 import shutil
+import struct
 import tempfile
 import urllib.request
 import zipfile
@@ -58,6 +59,14 @@ def prepare(cache, destination):
         with exe.open("rb") as f:
             if f.read(2) != b"MZ":
                 raise ValueError("Invalid Windows executable")
+            # Verify PE signature and architecture, not just DOS magic.
+            f.seek(0x3C)
+            pe_offset = struct.unpack("<I", f.read(4))[0]
+            if not 64 <= pe_offset <= info.file_size - 6:
+                raise ValueError("Invalid PE header offset")
+            f.seek(pe_offset)
+            if f.read(4) != b"PE\0\0" or struct.unpack("<H", f.read(2))[0] != 0x8664:
+                raise ValueError("Rclone is not a Windows AMD64 executable")
         for name in ("README.txt", "README.html", "git-log.txt", "COPYING", "LICENSE"):
             if PREFIX + name in z.namelist():
                 entry = z.getinfo(PREFIX + name)
