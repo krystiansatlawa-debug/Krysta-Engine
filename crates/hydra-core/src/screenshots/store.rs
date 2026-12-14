@@ -111,6 +111,22 @@ impl LocalScreenshotStore {
         Ok(screenshot)
     }
 
+    /// A recovered screenshot may not replace an existing record or a
+    /// tombstone, even if a concurrent operation changed the store.
+    pub fn put_if_absent(&self,screenshot:LocalScreenshot)->Result<bool,String>{
+        let inserted=self.with_records(|map,deleted|{
+            if map.contains_key(&screenshot.client_id)||deleted.contains(&screenshot.client_id){
+                return Ok(false);
+            }
+            self.db.put_in(keys::SCREENSHOTS,&screenshot.client_id,&screenshot)
+                .map_err(|e|e.to_string())?;
+            map.insert(screenshot.client_id.clone(),screenshot);
+            Ok::<_,String>(true)
+        })?;
+        if inserted{self.notify();}
+        Ok(inserted)
+    }
+
     /// `change` edits the record and says whether it changed anything. None
     /// when the record is gone.
     pub fn update(

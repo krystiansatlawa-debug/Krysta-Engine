@@ -2294,6 +2294,8 @@
     "krysta_cloud_remote_pending": "Local backup – cloud pending",
     "krysta_cloud_remote_error": "Cloud connection failed. Check authorization, connectivity and that the Krysta package includes its cloud component.",
     "krysta_cloud_recover_media": "Recover media",
+    "krysta_cloud_restore_library": "Restore media to library",
+    "krysta_recording_recovered": "Recovered recording",
     "krysta_cloud_google_confirm": "Your browser will open to sign in to Google and grant access to app-created files. Krysta will create its backup cache automatically.",
     "krysta_cloud_synology_confirm": "A one-time setup wizard opens. Create a remote called krysta-synology, choose WebDAV (Synology), enter the HTTPS address, username and password, and finish the wizard.",
     "krysta_cloud_connect": "Connect account",

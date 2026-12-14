@@ -41,6 +41,68 @@ fn backup_assets(ctx:&Ctx,id:&GameId)->Result<(),String>{
     let metadata=serde_json::json!({"achievements":unlocked});
     cloud::backup_media(ctx,id,&assets,&metadata,&||super::games::any_running())
 }
+/// Explicit, one-shot recovery into the native library. Account-bound
+/// achievements and souvenirs remain exports, never synthetic unlocks.
+fn recover_into_library(ctx:&Ctx,id:&GameId,manifest:&std::path::Path,owner:Option<String>)->Result<usize,String>{
+    let service=crate::screenshots::service().ok_or("Screenshot service unavailable")?;
+    let paused=||super::games::any_running()||service.owner_id()!=owner;
+    let game=ctx.game(id).ok_or("Game missing")?;
+    if game.get("isDeleted").and_then(serde_json::Value::as_bool)==Some(true){return Err("Game removed".into());}
+    let title=game.get("title").and_then(serde_json::Value::as_str).unwrap_or("Game").to_owned();
+    let items=cloud::recovery_items(ctx,id,manifest)?;
+    let existing=service.store.list_including_deleted();
+    let mut count=0usize;
+    for item in &items{
+        if paused(){return Err("Recovery paused".into());}
+        let ext=std::path::Path::new(item.name()).extension().and_then(|s|s.to_str()).unwrap_or("").to_ascii_lowercase();
+        match item.category(){
+            "recordings"=>{
+                if crate::screenshots::krysta_recording::recover_clip(ctx,id,&title,item,&paused)?{count+=1;}
+            }
+            "screenshots"=>{
+                if !matches!(ext.as_str(),"jpeg"|"jpg"|"png"|"webp")||item.size()>32*1024*1024{continue;}
+                let key=format!("krysta-{}",item.id);
+                if existing.iter().any(|x|x.client_id==key||(x.matches_game(&id.shop,&id.object_id)&&
+                    std::path::Path::new(&x.path).file_name().and_then(|n|n.to_str())==Some(item.name()))){continue;}
+                let path=item.install(ctx,"RecoveredScreenshots",&ext,&paused)?;
+                let (width,height)=image::image_dimensions(&path).map_err(|e|e.to_string())?;
+                if width==0||height==0||width>16384||height>16384||paused(){return Err("Invalid screenshot or recovery paused".into());}
+                let screenshot=hydra_core::screenshots::LocalScreenshot{
+                    client_id:key,owner_id:owner.clone(),shop:id.shop.clone(),object_id:Some(id.object_id.clone()),
+                    game_title:title.clone(),path:path.to_string_lossy().into_owned(),width,height,
+                    captured_at:chrono::Utc::now().timestamp_millis(),state:"local".into(),
+                    visibility:"PRIVATE".into(),..Default::default()
+                };
+                if service.store.put_if_absent(screenshot)?{count+=1;}
+            }
+            "cover"|"hero"|"logo"|"icon"=>{
+                // Multiple distinct images of this type are ambiguous.
+                if items.iter().filter(|i|i.category()==item.category()).count()!=1
+                    ||!matches!(ext.as_str(),"jpeg"|"jpg"|"png"|"webp"|"gif"|"ico")||item.size()>20*1024*1024{continue;}
+                let kind=if item.category()=="cover"{"grid"}else{item.category()};
+                let (field,original)=hydra_core::artwork::manual_fields(kind);
+                let present=|v:Option<&serde_json::Value>|v.is_some_and(|v|!v.is_null()&&v.as_str()!=Some(""));
+                if present(game.get(field))||present(game.get(original))||
+                    hydra_core::artwork::selected_id(&ctx.db,&id.shop,&id.object_id,kind).is_some(){continue;}
+                let path=item.install(ctx,"RecoveredArtwork",&ext,&paused)?;
+                let (w,h)=image::image_dimensions(&path).map_err(|e|e.to_string())?;
+                if w==0||h==0||w>16384||h>16384||paused(){return Err("Invalid artwork or recovery paused".into());}
+                let mut changed=false;
+                hydra_core::library_actions::update_game_record(&ctx.db,&id.level_key(),|record|{
+                    if !paused()&&!present(record.get(field))&&!present(record.get(original))&&
+                        hydra_core::artwork::selected_id(&ctx.db,&id.shop,&id.object_id,kind).is_none(){
+                        record.insert(field.into(),serde_json::json!(format!("local:{}",path.to_string_lossy())));
+                        changed=true;
+                    }
+                }).map_err(|e|e.to_string())?;
+                if changed{count+=1;}
+            }
+            _=>{}
+        }
+    }
+    Ok(count)
+}
+
 pub fn enqueue(ctx:&Ctx,id:&GameId){cloud::queue(&ctx.db,id);}
 pub fn start_worker(){
     static START:std::sync::Once=std::sync::Once::new();
@@ -163,7 +225,7 @@ pub fn game_controls(shop:&str,id:&str,cx:&mut Context<crate::game::GamePage>)->
     if cloud::root(&db).is_none(){return div().into_any_element();}
     let settings=cloud::settings(&db,&game);
     let status=cloud::status(&db,&game);
-    let toggle=game.clone();let manual=game.clone();let recover=game.clone();let now=game.clone();let recover_media=game.clone();
+    let toggle=game.clone();let manual=game.clone();let recover=game.clone();let now=game.clone();let recover_media=game.clone();let recover_library=game.clone();
     div().flex().items_center().gap(px(4.))
         .child(button("krysta-cloud-toggle",ButtonTheme::Outline).small(true)
             .label(if settings.enabled{tr(status_label(&status))}else{tr("settings.krysta_cloud_auto")})
@@ -214,6 +276,37 @@ pub fn game_controls(shop:&str,id:&str,cx:&mut Context<crate::game::GamePage>)->
                     cloud::export_media(&ctx,&id,&manifest,&target,&||super::games::any_running()).map(|_|true)
                 },move|r,cx|{
                     match r{Ok(true)=>crate::components::toast::success(tr("settings.krysta_cloud_recovery_done"),cx),Ok(false)=>{},Err(_)=>crate::components::toast::error(tr("settings.krysta_cloud_error"),cx)}
+                    let _=entity.update(cx,|_,cx|cx.notify());
+                });
+            })))
+        .child(button("krysta-cloud-restore-library",ButtonTheme::Outline).small(true)
+            .disabled(!settings.enabled||!cloud::media_enabled(&db))
+            .label(tr("settings.krysta_cloud_restore_library")).on_click(cx.listener(move|_,_,_,cx|{
+                let id=recover_library.clone();let entity=cx.entity().downgrade();
+                let Some(ctx)=hydra_cloud_save::ctx::try_ctx()else{return;};
+                let Some(service)=crate::screenshots::service()else{return;};
+                let owner=service.owner_id();
+                ui_thread::spawn_local(cx,move||{
+                    if hydra_core::test_mode::block("Krysta restore media to library"){return Ok(None);}
+                    let paused=||super::games::any_running()||service.owner_id()!=owner;
+                    cloud::transport::sync_media(&ctx,&id,&paused)?;
+                    let manifests=cloud::recovery_manifests(&ctx.db,&id)?;
+                    let manifest=match manifests.as_slice(){
+                        []=>return Err("No media backup".into()),
+                        [only]=>only.clone(),
+                        _=>{
+                            let dir=cloud::media_directory(&ctx.db,&id).ok_or("No media backup")?;
+                            let Some(path)=super::file_dialog::FileDialog::new().set_directory(dir.join("manifests")).add_filter("JSON",&["json"]).pick_file()else{return Ok(None);};
+                            path
+                        }
+                    };
+                    recover_into_library(&ctx,&id,&manifest,owner).map(Some)
+                },move|r:Result<Option<usize>,String>,cx|{
+                    match r{
+                        Ok(Some(n))=>{log::info!("Krysta restored {n} media records");crate::shell::reload_library(cx);crate::components::toast::success(tr("settings.krysta_cloud_recovery_done"),cx);}
+                        Ok(None)=>{},
+                        Err(e)=>{log::warn!("Krysta library media recovery: {e}");crate::components::toast::error(tr("settings.krysta_cloud_error"),cx);}
+                    }
                     let _=entity.update(cx,|_,cx|cx.notify());
                 });
             })))

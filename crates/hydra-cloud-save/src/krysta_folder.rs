@@ -624,6 +624,80 @@ pub fn media_directory(db:&Db,id:&GameId)->Option<PathBuf>{
     let media=directory(&game.join("media")).ok()?;
     (media.parent()==Some(game.as_path())).then_some(media)
 }
+/// One item from an explicitly selected, checksum-addressed media manifest.
+pub struct RecoveryItem {
+    file:MediaFile,
+    source:PathBuf,
+    pub id:String,
+}
+impl RecoveryItem {
+    pub fn category(&self)->&str{&self.file.category}
+    pub fn name(&self)->&str{&self.file.name}
+    pub fn size(&self)->u64{self.file.size}
+    /// Install only in a dedicated local user-data subdirectory. Publish via
+    /// a same-directory hard link so even a concurrent file is not replaced.
+    /// Unsupported filesystems fail safely; no overwrite fallback.
+    pub fn install(&self,ctx:&Ctx,folder:&str,ext:&str,paused:&dyn Fn()->bool)->Result<PathBuf,String>{
+        if !matches!(folder,"Recordings"|"RecoveredScreenshots"|"RecoveredArtwork")
+            ||!matches!(ext,"mkv"|"jpg"|"jpeg"|"png"|"webp"|"gif"|"ico"){
+            return Err("Unsupported recovery destination".into());
+        }
+        let base=directory(&ctx.user_data)?;
+        let dir=child_dir(&base,folder)?;
+        let dest=dir.join(format!("krysta-{}.{}",self.id,ext));
+        if dest.exists(){verify_media_file(&dest,&self.file,paused)?;return Ok(dest);}
+        let stage=dir.join(format!(".restore-{}",uuid::Uuid::new_v4()));
+        let result=(||{
+            let (n,d)=copy_hash(&self.source,Some(&stage),self.file.size,paused)?;
+            if n!=self.file.size||d!=self.file.sha256{return Err("Media integrity failure".into());}
+            if paused(){return Err("Recovery paused".into());}
+            match fs::hard_link(&stage,&dest){
+                Ok(())=>Ok(()),
+                Err(_) if dest.exists()=>verify_media_file(&dest,&self.file,paused),
+                Err(e)=>Err(e.to_string()),
+            }
+        })();
+        if stage.exists(){let _=fs::remove_file(stage);}
+        result?;
+        Ok(dest)
+    }
+}
+/// List manifests without choosing a winner by unreliable file timestamps.
+pub fn recovery_manifests(db:&Db,id:&GameId)->Result<Vec<PathBuf>,String>{
+    let Some(media)=media_directory(db,id)else{return Ok(Vec::new());};
+    let records=directory(&media.join("manifests"))?;
+    if records.parent()!=Some(media.as_path()){return Err("Unsafe media manifests".into());}
+    let mut result=Vec::new();
+    for entry in fs::read_dir(records).map_err(|e|e.to_string())?{
+        let entry=entry.map_err(|e|e.to_string())?;
+        let path=entry.path();
+        if path.extension().and_then(|s|s.to_str())==Some("json")&&
+            path.file_stem().and_then(|s|s.to_str()).is_some_and(valid_digest){
+            result.push(path);
+            if result.len()>10000{return Err("Too many media manifests".into());}
+        }
+    }
+    result.sort();
+    Ok(result)
+}
+pub fn recovery_items(ctx:&Ctx,id:&GameId,manifest:&Path)->Result<Vec<RecoveryItem>,String>{
+    let _guard=LOCK.try_lock().map_err(|_|"Storage busy")?;
+    let media=media_directory(&ctx.db,id).ok_or("No media backup")?;
+    let records=directory(&media.join("manifests"))?;
+    let objects=directory(&media.join("objects"))?;
+    if records.parent()!=Some(media.as_path())||objects.parent()!=Some(media.as_path())
+        ||directory(manifest.parent().ok_or("Invalid manifest")?)?!=records{
+        return Err("Choose a media manifest from this game".into());
+    }
+    let data=media_manifest(&records.join(manifest.file_name().ok_or("Invalid filename")?),id)?;
+    let mut seen=HashSet::new();
+    Ok(data.files.into_iter().filter_map(|file|{
+        let key=hash(&format!("{}:{}:{}",id.level_key(),file.category,file.sha256));
+        if !seen.insert(key.clone()){return None;}
+        Some(RecoveryItem{source:objects.join(&file.sha256),file,id:key})
+    }).collect())
+}
+
 /// Recover media to a new folder. Achievement JSON remains a recovery file:
 /// never upload imported unlocks to official platform accounts automatically.
 pub fn export_media(ctx:&Ctx,id:&GameId,manifest:&Path,target:&Path,paused:&dyn Fn()->bool)->Result<(),String>{

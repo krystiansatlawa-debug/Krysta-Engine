@@ -44,6 +44,24 @@ fn on_enabled_changed(value:bool){
 static STATUS:Mutex<&'static str>=Mutex::new("krysta_recording_idle");
 #[derive(Clone,Debug,Serialize,Deserialize)]
 struct Clip {id:String,shop:String,object_id:String,title:String,path:PathBuf,created:i64,frames:u64,elapsed_ms:u64,target_fps:u32}
+/// Restore a verified recording without inventing capture statistics.
+pub(crate) fn recover_clip(ctx:&hydra_cloud_save::ctx::Ctx,id:&hydra_cloud_save::model::GameId,title:&str,
+    item:&hydra_cloud_save::krysta_folder::RecoveryItem,paused:&dyn Fn()->bool)->Result<bool,String>{
+    if item.category()!="recordings"||!item.name().ends_with(".mkv")||item.name().ends_with(".partial.mkv")||item.size()==0{
+        return Ok(false);
+    }
+    let key=format!("krysta-{}",item.id);
+    let known:Vec<Clip>=ctx.db.values(RECORDS).map_err(|e|e.to_string())?;
+    if known.iter().any(|c|c.id==key||(c.shop==id.shop&&c.object_id==id.object_id&&
+        c.path.file_name().and_then(|n|n.to_str())==Some(item.name()))){return Ok(false);}
+    let path=item.install(ctx,"Recordings","mkv",paused)?;
+    let root=folder().ok_or("Recordings folder missing")?.canonicalize().map_err(|e|e.to_string())?;
+    if !valid_clip(&path,&root)||paused(){return Err("Recovery paused or invalid recording".into());}
+    let clip=Clip{id:key.clone(),shop:id.shop.clone(),object_id:id.object_id.clone(),
+        title:title.to_owned(),path,created:chrono::Utc::now().timestamp_millis(),frames:0,elapsed_ms:0,target_fps:0};
+    ctx.db.put_in(RECORDS,&key,&clip).map_err(|e|e.to_string())?;
+    Ok(true)
+}
 fn enabled(db:&Db)->bool{db.get(ENABLE).unwrap_or(false)}
 fn gpu_enabled(db:&Db)->bool{db.get(GPU).unwrap_or(false)}
 fn audio_enabled(db:&Db)->bool{db.get(AUDIO).unwrap_or(false)}
@@ -500,7 +518,9 @@ impl gpui::Render for RecordingGallery {
             let actual=clip.frames as f64/(clip.elapsed_ms.max(1) as f64/1000.0);
             let seconds=clip.elapsed_ms/1000;
             let date=chrono::DateTime::from_timestamp_millis(clip.created).map(|t|t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default();
-            let text=format!("{} • {} • {:02}:{:02} • {:.1} FPS",clip.title,date,seconds/60,seconds%60,actual);
+            let text=if clip.target_fps==0{
+                format!("{} • {}",clip.title,tr("settings.krysta_recording_recovered"))
+            }else{format!("{} • {} • {:02}:{:02} • {:.1} FPS",clip.title,date,seconds/60,seconds%60,actual)};
             list=list.child(button(format!("recording-gallery-{index}"),ButtonTheme::Outline).label(text).on_click(cx.listener(move|this,_,window,cx|{this.select(index,window);cx.notify();})));
         }
         let mut screen=div().relative().flex_1().min_h(px(0.)).bg(hex(0x000000)).flex().items_center().justify_center();
