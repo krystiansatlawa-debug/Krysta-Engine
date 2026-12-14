@@ -2260,7 +2260,10 @@
     "krysta_ubisoft_open": "Open official Ubisoft Connect",
     "krysta_ubisoft_cache_import": "Import local Ubisoft catalogue",
     "krysta_ubisoft_cache_hint": "Sign in and refresh the library in the official Ubisoft Connect client first. This reads its older unencrypted catalogue, which can include games you do not own. It does not confirm sign-in or ownership.",
-    "krysta_ubisoft_cache_error": "No supported Ubisoft catalogue could be read. Newer encrypted catalogues are not supported."
+    "krysta_ubisoft_cache_error": "No supported Ubisoft catalogue could be read. Newer encrypted catalogues are not supported.",
+    "krysta_galaxy_cache_import": "Import library from GOG Galaxy",
+    "krysta_galaxy_cache_hint": "Reads the local GOG library and connected Ubisoft/Rockstar entries. Refresh the library in Galaxy first. Cached data may be stale and does not verify sign-in or ownership.",
+    "krysta_galaxy_cache_error": "Could not read the local GOG Galaxy library."
   },
   "notifications": {
     "download_complete": "Download complete",

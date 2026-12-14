@@ -574,6 +574,7 @@ fn persist_run_id(db: &Db, id: Option<&str>) {
 /// Start a sync: returns the state after starting (or the running one).
 pub fn start(origin: Origin) -> SteamSync {
     let current = state();
+    if !hydra_core::config::account_services_configured() { return current; }
     if current.is_syncing() {
         log::info!(target: "steam-sync", "Start ignored, sync already running");
         return current;
@@ -684,6 +685,7 @@ pub fn cancel() {
 
 /// The startup sync: once per session, when signed in and linked.
 pub fn start_on_startup() {
+    if !hydra_core::config::account_services_configured() { return; }
     if STARTUP_ATTEMPTED.with(|a| a.replace(true)) {
         return;
     }
@@ -762,6 +764,7 @@ pub fn on_game_page(
 /// A Steam-imported game's playtime and achievements, refreshed when its
 /// page opens (after a full sync).
 pub fn sync_game_on_game_page(steam_app_id: &str) {
+    if !hydra_core::config::account_services_configured() { return; }
     if !steam_app_id
         .bytes()
         .next()
@@ -940,6 +943,7 @@ fn exit_payload_changed(previous: &Value, current: &Value) -> bool {
 /// achievements go up (the second only when they changed since the first,
 /// or the first failed).
 pub fn schedule_exit_sync(key: &str, steam_app_id: &str, db: Arc<Db>, api: Arc<HydraApi>) {
+    if !hydra_core::config::account_services_configured() { return; }
     if hydra_core::test_mode::skip("Steam game exit sync") {
         return;
     }

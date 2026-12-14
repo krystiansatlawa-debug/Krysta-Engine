@@ -120,6 +120,7 @@ fn jwt_user_id(token: &str) -> Option<String> {
 }
 
 fn compute_auth(db: &Db, generation: u64) -> Option<AuthContext> {
+    if !hydra_core::config::account_services_configured() { return None; }
     let auth: Value = db.get(keys::AUTH)?;
     let user_id = jwt_user_id(auth.get("accessToken")?.as_str()?)?;
     Some(AuthContext {
@@ -940,6 +941,7 @@ fn operation_active(id: &str) -> bool {
 
 /// The login window opens once the link and Legendary check out.
 pub fn start_auth(done: impl FnOnce(OperationResult) + 'static) {
+    if !hydra_core::config::account_services_configured() { return done(Err("hydra-auth-required".into())); }
     invalidate_sync();
     // the managed installs stop first (the sign-in replaces the session)
     super::epic_managed::stop_in_background();

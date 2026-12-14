@@ -656,6 +656,21 @@ pub fn launch_game(
     let launch_options = launch_options.filter(|o| !o.trim().is_empty());
     let game: Option<Value> = db.get_in(keys::GAMES, &key);
     let game = game.as_ref().and_then(Value::as_object);
+    // Verified local Ubisoft installations use the official client's launch
+    // protocol, keeping its normal authentication and ownership checks intact.
+    if cfg!(windows) && shop == "custom" && launch_options.is_none()
+        && let Some(game) = game
+        && let Some(id) = game.get("ubisoftLauncherId").and_then(Value::as_str)
+        && !id.is_empty() && id.len() <= 12 && id.bytes().all(|b| b.is_ascii_digit())
+        && (game.get("krystaPlatform").and_then(Value::as_str) == Some("ubisoft")
+            || object_id.starts_with("ubisoft-") || object_id.starts_with("ubi-owned-"))
+    {
+        if open_path(&format!("uplay://launch/{id}/0")) {
+            return Ok(Launch::Started(None));
+        }
+        // Do not bypass the official launch flow when the handler fails.
+        return Err("Ubisoft Connect launch handler unavailable".into());
+    }
     let prefs: Option<Value> = db.get(keys::USER_PREFERENCES);
     let prefs = prefs.as_ref().and_then(Value::as_object);
 

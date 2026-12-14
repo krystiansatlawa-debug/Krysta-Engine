@@ -1631,7 +1631,10 @@
     "krysta_ubisoft_open": "Otwórz oficjalny Ubisoft Connect",
     "krysta_ubisoft_cache_import": "Importuj lokalny katalog Ubisoft",
     "krysta_ubisoft_cache_hint": "Uruchom i zaloguj się w oficjalnym kliencie Ubisoft Connect, następnie odśwież jego bibliotekę. Import odczytuje starszy, niezaszyfrowany katalog klienta; może zawierać gry, których nie posiadasz. Nie potwierdza logowania ani własności.",
-    "krysta_ubisoft_cache_error": "Nie znaleziono obsługiwanego katalogu Ubisoft lub nie udało się go odczytać. Nowsze zaszyfrowane katalogi nie są obsługiwane."
+    "krysta_ubisoft_cache_error": "Nie znaleziono obsługiwanego katalogu Ubisoft lub nie udało się go odczytać. Nowsze zaszyfrowane katalogi nie są obsługiwane.",
+    "krysta_galaxy_cache_import": "Importuj bibliotekę z GOG Galaxy",
+    "krysta_galaxy_cache_hint": "Odczyt lokalnej listy gier GOG oraz połączonych Ubisoft i Rockstar. Najpierw odśwież bibliotekę w Galaxy. Dane mogą być nieaktualne; nie potwierdzają logowania ani własności.",
+    "krysta_galaxy_cache_error": "Nie udało się odczytać lokalnej biblioteki GOG Galaxy."
   },
   "notifications": {
     "download_complete": "Pobieranie ukończone",
