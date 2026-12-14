@@ -1,0 +1,192 @@
+//! Opt-in Windows recorder prototype. Capture only the explicitly selected
+//! tracked foreground game, never the entire desktop as a fallback.
+//! A bounded writer and child watchdog prevent an encoder stall from
+//! blocking the UI. No automatic software fallback or microphone capture.
+use gpui::{AnyElement,Context,IntoElement,ParentElement,Styled,div,px,prelude::*};
+use serde::{Deserialize,Serialize};
+use std::{path::{Path,PathBuf},sync::atomic::{AtomicBool,AtomicU32,Ordering},sync::{Mutex,Once},time::{Duration,Instant}};
+use crate::{app::{self,tr},components::{button,ButtonTheme},theme::{self,hex}};
+use hydra_db::Db;
+const ENABLE:&str="krysta-recorder-enabled-v1";
+const FPS:&str="krysta-recorder-fps-v1";
+const RECORDS:&str="krysta-recordings-v1";
+static ACTIVE:AtomicBool=AtomicBool::new(false);
+static STOP:AtomicBool=AtomicBool::new(false);
+static QUIT:AtomicBool=AtomicBool::new(false);
+static START:Once=Once::new();
+static STATUS:Mutex<&'static str>=Mutex::new("krysta_recording_idle");
+#[derive(Clone,Debug,Serialize,Deserialize)]
+struct Clip {id:String,shop:String,object_id:String,title:String,path:PathBuf,created:i64,frames:u64,elapsed_ms:u64,target_fps:u32}
+fn enabled(db:&Db)->bool{db.get(ENABLE).unwrap_or(false)}
+fn fps(db:&Db)->u32{if db.get::<u32>(FPS)==Some(60){60}else{30}}
+fn state(s:&'static str){if let Ok(mut status)=STATUS.lock(){*status=s;}}
+fn folder()->Option<PathBuf>{hydra_db::paths::native_user_data().ok().map(|p|p.join("Recordings"))}
+fn executable()->Option<PathBuf>{
+    if !cfg!(windows){return None;}
+    let exe=std::env::current_exe().ok()?.parent()?.join("ffmpeg.exe");
+    std::fs::symlink_metadata(&exe).ok().filter(|m|m.is_file()&&!m.file_type().is_symlink()).map(|_|exe)
+}
+fn clips(db:&Db)->Vec<Clip>{
+    let Some(root)=folder().and_then(|p|p.canonicalize().ok())else{return Vec::new();};
+    let mut clips:Vec<Clip>=db.values(RECORDS).unwrap_or_default();
+    clips.retain(|c|c.path.extension().and_then(|e|e.to_str())==Some("mkv")&&
+        std::fs::symlink_metadata(&c.path).is_ok_and(|m|m.is_file()&&!m.file_type().is_symlink())&&
+        c.path.canonicalize().is_ok_and(|p|p.parent()==Some(root.as_path())));
+    clips.sort_by_key(|c|std::cmp::Reverse(c.created));clips
+}
+pub fn files_for_game(db:&Db,shop:&str,id:&str)->Vec<PathBuf>{
+    clips(db).into_iter().filter(|c|c.shop==shop&&c.object_id==id).map(|c|c.path).collect()
+}
+pub fn init(){
+    #[cfg(windows)]
+    START.call_once(||{
+        std::thread::Builder::new().name("krysta-recording-hotkey".into()).spawn(||{
+            use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState,VK_F9};
+            let mut held=false;
+            while !QUIT.load(Ordering::Acquire){
+                let Some(service)=super::service()else{std::thread::sleep(Duration::from_millis(250));continue;};
+                if !enabled(&service.db)||service.running_games().is_empty(){
+                    STOP.store(true,Ordering::Release);
+                    held=unsafe{GetAsyncKeyState(VK_F9 as i32)}<0;
+                    std::thread::sleep(Duration::from_millis(250));continue;
+                }
+                let down=unsafe{GetAsyncKeyState(VK_F9 as i32)}<0;
+                if down&&!held{
+                    // Avoid double binding F9 to screenshot and video.
+                    let hotkey=service.resolved().hotkey;
+                    if hotkey.key.eq_ignore_ascii_case("F9")&&!hotkey.ctrl&&!hotkey.alt&&!hotkey.shift{
+                        state("krysta_recording_error");
+                    }else{toggle();}
+                }
+                held=down;
+                std::thread::sleep(Duration::from_millis(35));
+            }
+        }).ok();
+    });
+}
+pub fn shutdown(){
+    QUIT.store(true,Ordering::Release);STOP.store(true,Ordering::Release);
+    let deadline=Instant::now()+Duration::from_secs(3);
+    while ACTIVE.load(Ordering::Acquire)&&Instant::now()<deadline{std::thread::sleep(Duration::from_millis(50));}
+}
+#[cfg(windows)]
+fn toggle(){
+    if hydra_core::test_mode::block("Krysta recorder"){return;}
+    if ACTIVE.swap(true,Ordering::AcqRel){STOP.store(true,Ordering::Release);return;}
+    STOP.store(false,Ordering::Release);
+    state("krysta_recording_active");
+    if std::thread::Builder::new().name("krysta-recording".into()).spawn(||{
+        let result=record();
+        if let Err(e)=&result{log::warn!("Krysta recorder: {e}");}
+        state(if result.is_ok(){"krysta_recording_idle"}else{"krysta_recording_error"});
+        ACTIVE.store(false,Ordering::Release);
+    }).is_err(){ACTIVE.store(false,Ordering::Release);state("krysta_recording_error");}
+}
+#[cfg(windows)]
+fn record()->Result<(),String>{
+    use std::{io::Write,process::{Command,Stdio},sync::{Arc,mpsc}};
+    use std::os::windows::process::CommandExt;
+    use super::{foreground::Lookup,capture::TriggerSource};
+    let service=super::service().ok_or("Capture service unavailable")?;
+    let Lookup::Resolved{target,foreground:Some(window),..}=super::foreground::resolve(&service,TriggerSource::Keyboard)else{return Err("No active tracked game".into());};
+    let handle=window.window_handle.ok_or("No game window")?;
+    let pid=window.process_id.ok_or("No game process")?;
+    let still_game=||!STOP.load(Ordering::Acquire)&&!QUIT.load(Ordering::Acquire)&&service.is_running(&target.game_key)
+        &&hydra_capture::foreground::foreground_window().is_some_and(|w|w.window_handle.as_deref()==Some(handle.as_str())&&w.process_id==Some(pid));
+    if !still_game(){return Err("Game not active".into());}
+    let first=hydra_capture::window_capture::capture_window(&handle,true).map_err(|e|e.to_string())?;
+    let (width,height)=(first.width,first.height);
+    let bytes=(width as usize).checked_mul(height as usize).and_then(|n|n.checked_mul(4)).ok_or("Invalid frame size")?;
+    if width<2||height<2||width>3840||height>2160||first.pixels.len()!=bytes{return Err("Unsupported frame geometry".into());}
+    let exe=executable().ok_or("Bundled FFmpeg unavailable")?;
+    let dir=folder().ok_or("Recordings folder unavailable")?;
+    std::fs::create_dir_all(&dir).map_err(|e|e.to_string())?;
+    let dir=dir.canonicalize().map_err(|e|e.to_string())?;
+    let id=uuid::Uuid::new_v4().to_string();
+    let partial=dir.join(format!("{id}.partial.mkv"));
+    let final_path=dir.join(format!("{id}.mkv"));
+    let target_fps=fps(&service.db);
+    let mut cmd=Command::new(exe);
+    cmd.args(["-hide_banner","-loglevel","error","-nostats","-n","-f","rawvideo","-pixel_format","bgra","-video_size",&format!("{width}x{height}"),"-framerate",&target_fps.to_string(),"-i","pipe:0","-an","-vf","scale=trunc(iw/2)*2:trunc(ih/2)*2","-c:v","h264_nvenc","-preset","p4","-rc","vbr","-cq","23","-b:v","0","-f","matroska"])
+        .arg(&partial).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(0x08000000);
+    let mut child=cmd.spawn().map_err(|_|"Cannot start bundled encoder")?;
+    let Some(mut pipe)=child.stdin.take()else{let _=child.kill();let _=child.wait();return Err("Encoder pipe unavailable".into());};
+    let (tx,rx)=mpsc::sync_channel::<Vec<u8>>(2);
+    let written=Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let count=written.clone();
+    let writer=std::thread::spawn(move||->std::io::Result<()>{
+        for pixels in rx{pipe.write_all(&pixels)?;count.fetch_add(1,Ordering::Relaxed);}
+        pipe.flush()
+    });
+    let started=Instant::now();let interval=Duration::from_secs_f64(1.0/target_fps as f64);
+    let mut next=started;let mut pending=Some(first);let mut consecutive=0u32;
+    while still_game()&&started.elapsed()<Duration::from_secs(3600){
+        if child.try_wait().map_or(true,|s|s.is_some()){break;}
+        if writer.is_finished(){break;}
+        let now=Instant::now();
+        if now<next{std::thread::sleep((next-now).min(Duration::from_millis(10)));continue;}
+        next=now+interval;
+        let frame=match pending.take(){Some(f)=>Some(f),None=>hydra_capture::window_capture::capture_window(&handle,true).ok()};
+        if !still_game(){break;}
+        let Some(frame)=frame else{consecutive+=1;if consecutive>=10{break;}continue;};
+        if frame.width!=width||frame.height!=height||frame.pixels.len()!=bytes{break;}
+        match tx.try_send(frame.pixels){
+            Ok(())=>consecutive=0,
+            Err(mpsc::TrySendError::Full(_))=>{consecutive+=1;if consecutive>=120{break;}},
+            Err(mpsc::TrySendError::Disconnected(_))=>break,
+        }
+    }
+    drop(tx);
+    let deadline=Instant::now()+Duration::from_secs(8);
+    let success=loop{
+        match child.try_wait(){
+            Ok(Some(s))=>break s.success(),
+            Ok(None) if Instant::now()<deadline=>std::thread::sleep(Duration::from_millis(50)),
+            _=>{let _=child.kill();let _=child.wait();break false;}
+        }
+    };
+    let writer_ok=writer.join().is_ok_and(|r|r.is_ok());
+    let frames=written.load(Ordering::Relaxed);
+    if !success||!writer_ok||frames==0||!std::fs::metadata(&partial).is_ok_and(|m|m.len()>0){return Err("Encoder failed; partial recording retained".into());}
+    std::fs::rename(&partial,&final_path).map_err(|e|e.to_string())?;
+    let clip=Clip{id:id.clone(),shop:target.shop.clone(),object_id:target.object_id.clone(),title:target.title,path:final_path,created:chrono::Utc::now().timestamp_millis(),frames,elapsed_ms:started.elapsed().as_millis() as u64,target_fps};
+    service.db.put_in(RECORDS,&id,&clip).map_err(|e|e.to_string())?;
+    if let Some(ctx)=hydra_cloud_save::ctx::try_ctx(){
+        crate::services::krysta_cloud::enqueue(&ctx,&hydra_cloud_save::model::GameId::new(&clip.shop,&clip.object_id));
+    }
+    Ok(())
+}
+fn open(path:&Path){
+    if hydra_core::test_mode::block("Open recording folder"){return;}
+    #[cfg(windows)] {let _=hydra_core::process::command("explorer").arg(path).spawn();}
+}
+pub fn panel(cx:&mut Context<crate::pages::settings::SettingsPage>)->AnyElement{
+    let db=app::db();let ready=executable().is_some();
+    let current=enabled(&db);let rate=fps(&db);
+    let status=if !ready{"krysta_recording_unavailable"}else{*STATUS.lock().unwrap_or_else(|e|e.into_inner())};
+    let mut d=div().flex().flex_col().gap(px(10.)).p(px(12.))
+        .child(tr("settings.krysta_recording"))
+        .child(div().text_size(px(theme::SMALL_SIZE)).text_color(hex(theme::MUTED)).child(tr("settings.krysta_recording_hint")))
+        .child(tr(&format!("settings.{status}")))
+        .child(button("krysta-record-enable",ButtonTheme::Outline).disabled(!ready).label(tr(if current{"settings.krysta_recording_disable"}else{"settings.krysta_recording_enable"})).on_click(cx.listener(|_,_,_,cx|{
+            let db=app::db();let value=!enabled(&db);let _=db.put(ENABLE,&value);
+            if !value{STOP.store(true,Ordering::Release);}cx.notify();
+        })))
+        .child(tr("settings.krysta_recording_fps"))
+        .child(button("krysta-record-fps",ButtonTheme::Outline).label(format!("{rate} FPS").into()).disabled(ACTIVE.load(Ordering::Acquire)).on_click(cx.listener(|_,_,_,cx|{
+            let db=app::db();let value=if fps(&db)==60{30u32}else{60u32};let _=db.put(FPS,&value);cx.notify();
+        })))
+        .child(button("krysta-record-folder",ButtonTheme::Outline).label(tr("settings.krysta_recording_folder")).on_click(cx.listener(|_,_,_,_|{if let Some(dir)=folder(){if std::fs::create_dir_all(&dir).is_ok(){open(&dir);}}})))
+        .child(button("krysta-record-shots",ButtonTheme::Outline).label(tr("settings.krysta_recording_shots")).on_click(cx.listener(|_,_,_,_|super::open_screenshots_folder())))
+        .child(button("krysta-record-refresh",ButtonTheme::Outline).label(tr("settings.krysta_recording_refresh")).on_click(cx.listener(|_,_,_,cx|cx.notify())))
+        .child(tr("settings.krysta_recording_recent"));
+    let list=clips(&db);
+    if list.is_empty(){d=d.child(tr("settings.krysta_recording_none"));}
+    for clip in list.into_iter().take(30){
+        let key=format!("krysta-clip-{}",clip.id);
+        let path=clip.path.clone();
+        let actual=clip.frames as f64/(clip.elapsed_ms.max(1) as f64/1000.0);
+        d=d.child(button(key,ButtonTheme::Outline).label(format!("{} • {:.1} FPS",clip.title,actual).into()).on_click(cx.listener(move|_,_,_,_|open(&path))));
+    }
+    d.into_any_element()
+}

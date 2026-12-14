@@ -383,7 +383,7 @@ pub fn backup_media(ctx:&Ctx,id:&GameId,assets:&[(String,PathBuf)],metadata:&ser
     let mut files=Vec::new();let mut total=0u64;let mut seen=HashSet::new();
     if assets.len()>MAX_FILES{return Err("Too many media files".into());}
     for (kind,path) in assets{
-        if !matches!(kind.as_str(),"screenshots"|"souvenirs"|"cover"|"hero"|"logo"|"icon"){continue;}
+        if !matches!(kind.as_str(),"screenshots"|"souvenirs"|"cover"|"hero"|"logo"|"icon"|"recordings"){continue;}
         let meta=fs::symlink_metadata(path).map_err(|e|e.to_string())?;
         if !meta.is_file()||meta.file_type().is_symlink(){continue;}
         let real=path.canonicalize().map_err(|e|e.to_string())?;

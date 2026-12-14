@@ -252,6 +252,14 @@ if ($hasLegendary) {
 & $python -I (Join-Path $PSScriptRoot "prepare-rclone.py") --destination (Join-Path $app "rclone") --cache (Join-Path $TargetDir "rclone-downloads")
 if ($LASTEXITCODE -ne 0) { throw "prepare-rclone failed; refusing to ship a package without Krysta Cloud transport" }
 
+# Use the CLI from the same licensed vcpkg FFmpeg build as the DLLs.
+# Never fetch an unrelated GPL/nonfree FFmpeg binary.
+$ffmpegCli = Join-Path $env:FFMPEG_DIR "tools\ffmpeg\ffmpeg.exe"
+if (Test-Path $ffmpegCli) {
+  Copy-Item $ffmpegCli (Join-Path $app "ffmpeg.exe")
+} else {
+  Write-Warning "FFmpeg CLI missing from vcpkg tools; Krysta recording will report unavailable. Enable ffmpeg's ffmpeg feature in the build environment."
+}
 & $python -I (Join-Path $PSScriptRoot "check-dlls.py") $app
 if ($LASTEXITCODE -ne 0) { throw "a program in the package needs a DLL that the package doesn't have (see above)" }
 & $python -I (Join-Path $PSScriptRoot "scrub-paths.py") $app $homeDir

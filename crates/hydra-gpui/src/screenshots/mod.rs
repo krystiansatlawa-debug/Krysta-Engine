@@ -23,6 +23,7 @@
 #![allow(dead_code, unused_imports)]
 
 mod capture;
+pub(crate) mod krysta_recording;
 mod feature;
 pub(crate) mod feedback;
 mod foreground;
@@ -369,6 +370,7 @@ pub fn init() {
         running: Mutex::new(HashSet::new()),
     });
     service.store.set_on_change(schedule_change_broadcast);
+    krysta_recording::init();
     if SERVICE.set(service.clone()).is_err() {
         return;
     }
@@ -675,6 +677,7 @@ pub fn on_auth_changed() {
 
 /// will-quit: stop the hotkey, then give telemetry 2s to flush.
 pub fn shutdown() {
+    krysta_recording::shutdown();
     input::shutdown();
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {

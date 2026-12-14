@@ -2295,7 +2295,21 @@
     "krysta_cloud_recover_media": "Recover media",
     "krysta_cloud_google_confirm": "Your browser will open to sign in to Google and grant access to app-created files. Krysta will create its backup cache automatically.",
     "krysta_cloud_synology_confirm": "A one-time setup wizard opens. Create a remote called krysta-synology, choose WebDAV (Synology), enter the HTTPS address, username and password, and finish the wizard.",
-    "krysta_cloud_connect": "Connect account"
+    "krysta_cloud_connect": "Connect account",
+    "krysta_recording": "Recordings and screenshots",
+    "krysta_recording_enable": "Enable F9 recorder",
+    "krysta_recording_disable": "Disable F9 recorder",
+    "krysta_recording_hint": "F9 starts and stops recording the active game. Experimental NVENC recording without audio. Changing foreground window ends the session.",
+    "krysta_recording_idle": "Ready",
+    "krysta_recording_active": "Recording / saving",
+    "krysta_recording_error": "Recording failed – check encoder and package",
+    "krysta_recording_unavailable": "Bundled FFmpeg missing or unsupported system",
+    "krysta_recording_folder": "Open recordings folder",
+    "krysta_recording_shots": "Open screenshots folder",
+    "krysta_recording_recent": "Recent recordings",
+    "krysta_recording_refresh": "Refresh",
+    "krysta_recording_none": "No recordings",
+    "krysta_recording_fps": "Target FPS (not guaranteed)"
   },
   "notifications": {
     "download_complete": "Download complete",

@@ -7,6 +7,9 @@ use crate::{app::{self,tr},components::{button,ButtonTheme},theme::{self,hex},ui
 fn backup_assets(ctx:&Ctx,id:&GameId)->Result<(),String>{
     if !cloud::media_enabled(&ctx.db){return Ok(());}
     let mut assets=Vec::new();
+    for path in crate::screenshots::krysta_recording::files_for_game(&ctx.db,&id.shop,&id.object_id){
+        assets.push(("recordings".into(),path));
+    }
     for s in crate::screenshots::local_screenshots_for_game(&id.shop,&id.object_id){
         assets.push(("screenshots".into(),std::path::PathBuf::from(s.path)));
     }

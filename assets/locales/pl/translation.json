@@ -1666,7 +1666,21 @@
     "krysta_cloud_recover_media": "Odzyskaj multimedia",
     "krysta_cloud_google_confirm": "Otworzy się przeglądarka, w której zalogujesz się na konto Google i udzielisz dostępu do plików utworzonych przez aplikację. Krysta automatycznie przygotuje magazyn kopii.",
     "krysta_cloud_synology_confirm": "Otworzy się jednorazowy kreator konfiguracji. Utwórz połączenie o nazwie krysta-synology, wybierz WebDAV (Synology), wpisz adres HTTPS, użytkownika i hasło, a następnie zakończ kreator.",
-    "krysta_cloud_connect": "Połącz konto"
+    "krysta_cloud_connect": "Połącz konto",
+    "krysta_recording": "Nagrania i zrzuty",
+    "krysta_recording_enable": "Włącz rejestrator F9",
+    "krysta_recording_disable": "Wyłącz rejestrator F9",
+    "krysta_recording_hint": "F9 rozpoczyna i kończy nagranie aktywnej gry. Nagrywanie testowe NVENC, bez dźwięku. Zmiana aktywnego okna kończy sesję.",
+    "krysta_recording_idle": "Gotowy",
+    "krysta_recording_active": "Nagrywanie / zapisywanie",
+    "krysta_recording_error": "Nagrywanie nieudane – sprawdź enkoder i pakiet",
+    "krysta_recording_unavailable": "Brak wbudowanego FFmpeg lub nieobsługiwany system",
+    "krysta_recording_folder": "Otwórz folder nagrań",
+    "krysta_recording_shots": "Otwórz folder zrzutów",
+    "krysta_recording_recent": "Ostatnie nagrania",
+    "krysta_recording_refresh": "Odśwież",
+    "krysta_recording_none": "Brak nagrań",
+    "krysta_recording_fps": "Docelowa liczba FPS (nie gwarantowana)"
   },
   "notifications": {
     "download_complete": "Pobieranie ukończone",
