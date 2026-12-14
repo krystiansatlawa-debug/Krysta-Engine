@@ -317,7 +317,9 @@
     "no_genres": "Brak kategorii",
     "mode_modern_games": "Współczesne gry",
     "mode_classics": "Klasyki",
-    "platforms": "Platformy"
+    "platforms": "Platformy",
+    "krysta_steam_catalogue": "Katalog Steam",
+    "krysta_steam_hint": "Dane bezpośrednio ze sklepu Steam. Wyszukuj gry i zmieniaj sortowanie, bez cen."
   },
   "game_details": {
     "bios_not_configured_toast": "Nie znaleziono BIOS-u. Dodaj folder BIOS-u w ustawieniach emulacji.",

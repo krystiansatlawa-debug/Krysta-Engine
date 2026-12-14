@@ -592,8 +592,7 @@ fn main() {
                 game_overlay::start(cx);
                 // the newest release's notes, once per release
                 whats_new::schedule(cx);
-                // the Electron app, uninstalled once this one runs (Windows)
-                services::electron_cleanup::start();
+                // Krysta keeps the previous installation intact for rollback.
             };
             match &window {
                 // a next-frame callback runs as a frame starts: the second one

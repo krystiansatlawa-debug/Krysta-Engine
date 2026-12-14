@@ -1459,8 +1459,18 @@ pub fn rail(
     _window: &mut Window,
     cx: &mut Context<CataloguePage>,
 ) -> AnyElement {
-    let mut children: Vec<AnyElement> = vec![mode_toggle(page, cx)];
-    if page.mode == Mode::Classics && crate::services::features::enabled("RECOMPILATIONS") {
+    let steam_selected = page.mode == Mode::Steam;
+    let steam_button = div().id("krysta-steam-catalogue")
+        .map(focus::keyboard_button).w_full().px(px(12.)).py(px(10.))
+        .rounded(px(8.)).bg(if steam_selected { white(0.12) } else { white(0.04) })
+        .cursor_pointer().hover(|s| s.bg(white(0.15)))
+        .child(tr("catalogue.krysta_steam_catalogue"))
+        .on_click(cx.listener(|page: &mut CataloguePage, _, _, cx| page.set_mode(Mode::Steam, cx)))
+        .into_any_element();
+    let mut children: Vec<AnyElement> = vec![mode_toggle(page, cx), steam_button];
+    if steam_selected {
+        children.push(div().text_size(px(theme::SMALL_SIZE)).text_color(hex(theme::MUTED)).child(tr("catalogue.krysta_steam_hint")).into_any_element());
+    } else if page.mode == Mode::Classics && crate::services::features::enabled("RECOMPILATIONS") {
         let checked = page.filters.recompilation.as_deref() == Some("has");
         let t = page.recomp_switch.value(now);
         // the recompilation filter toggle: a card like a section header with a

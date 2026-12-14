@@ -350,7 +350,9 @@
     "platforms": "Platforms",
     "recompilations_filter": "Recomps",
     "recompilation_badge": "Recomp",
-    "pagination": "Pagination"
+    "pagination": "Pagination",
+    "krysta_steam_catalogue": "Steam catalogue",
+    "krysta_steam_hint": "Results directly from the Steam store. Search and sort games without prices."
   },
   "game_details": {
     "bios_not_configured_toast": "BIOS not found. Please add BIOS folder in Emulation settings.",

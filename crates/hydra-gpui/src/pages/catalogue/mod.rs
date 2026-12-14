@@ -10,6 +10,7 @@ pub(crate) mod data;
 mod items;
 mod onboarding;
 mod rail;
+mod steam_catalogue;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -37,6 +38,7 @@ use data::{Genres, LaunchboxFilters, Tags};
 pub enum Mode {
     Modern,
     Classics,
+    Steam,
 }
 
 /// One search result, ready to draw.
@@ -430,8 +432,10 @@ impl CataloguePage {
         );
         self.filters = Filters::initial();
         self.filters.title = title;
-        self.filters.sort_by = sort_by;
-        self.filters.sort_order = sort_order;
+        if mode != Mode::Steam || steam_catalogue::supports_sort(&sort_by, &sort_order) {
+            self.filters.sort_by = sort_by;
+            self.filters.sort_order = sort_order;
+        }
         self.mode = mode;
         self.page = 1;
         self.load_launchbox(cx);
@@ -475,13 +479,21 @@ impl CataloguePage {
         );
         let mode = self.mode;
         let api = app::api();
+        let steam_filters = self.filters.clone();
+        let polish = app::i18n().language().starts_with("pl");
         self.search_task = Some(cx.spawn(async move |this, cx| {
             if !debounce.is_zero() {
                 cx.background_executor().timer(debounce).await;
             }
             let response = cx
                 .background_executor()
-                .spawn(async move { data::search(&api, &body) })
+                .spawn(async move {
+                    if mode == Mode::Steam {
+                        steam_catalogue::search(&steam_filters, requested_page, polish)
+                    } else {
+                        data::search(&api, &body)
+                    }
+                })
                 .await;
             let _ = this.update(cx, |page: &mut CataloguePage, cx| {
                 if page.request != request {
@@ -632,7 +644,7 @@ impl CataloguePage {
         cx.notify();
     }
 
-    fn sort_options() -> Vec<SelectOption> {
+    fn sort_options(mode: Mode) -> Vec<SelectOption> {
         [
             ("popularity:desc", "catalogue.sort_popularity"),
             ("releaseDate:desc", "catalogue.sort_newest"),
@@ -643,6 +655,7 @@ impl CataloguePage {
             ("hydraScore:asc", "catalogue.sort_lowest_rating"),
         ]
         .into_iter()
+        .filter(|(value, _)| mode != Mode::Steam || value.split_once(':').is_some_and(|(by, order)| steam_catalogue::supports_sort(by, order)))
         .map(|(value, key)| SelectOption::new(value, tr(key)))
         .collect()
     }
@@ -825,7 +838,7 @@ impl CataloguePage {
             )],
         );
         let sort_value = format!("{}:{}", self.filters.sort_by, self.filters.sort_order);
-        let options = Self::sort_options();
+        let options = Self::sort_options(self.mode);
         let sort_value = if options.iter().any(|o| o.value.as_ref() == sort_value) {
             sort_value
         } else {

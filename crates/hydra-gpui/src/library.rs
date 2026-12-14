@@ -44,6 +44,7 @@ mod menu_keys;
 mod order_saves;
 
 const GAP: f32 = 16.0;
+const KRYSTA_LIBRARY_HEADER_HEIGHT: f32 = 80.0;
 /// Rows of elements beyond the viewport (each side).
 const ELEMENT_OVERSCAN: i64 = 1;
 /// Rows of decoded covers beyond the viewport (each side).
@@ -715,7 +716,7 @@ impl LibraryPage {
         let (pw, ph) = (f32::from(page.width), f32::from(page.height));
         let section = pw - 9.0;
         let pad_top = self.pad_top.value(now);
-        let header_h = 40.0 * self.header.value(now);
+        let header_h = KRYSTA_LIBRARY_HEADER_HEIGHT * self.header.value(now);
         let margin = -24.0 * (1.0 - self.header.value(now));
         let scroll_x = 20.0;
         let scroll_y = pad_top + header_h + 24.0 + margin - 4.0;
@@ -1064,6 +1065,33 @@ impl LibraryPage {
         self.auto = Some(auto);
         window.request_animation_frame();
         shell::animating();
+    }
+
+    /// Quick library categories; independent of PC/Classics and collections.
+    fn krysta_status_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let f = &self.filters;
+        let active = if f.uncategorized_only { 3 } else if f.installed_only { 1 } else if f.uninstalled_only { 2 } else { 0 };
+        let mut row = div().h(px(36.)).flex().items_center().gap(px(4.));
+        for (i, key) in ["library.all_games", "library.show_installed_only", "library.krysta_uninstalled", "library.krysta_uncategorized"].into_iter().enumerate() {
+            row = row.child(div()
+                .id(("krysta-status-tab", i))
+                .map(crate::components::focus::keyboard_button)
+                .px(px(9.)).h(px(32.)).rounded(px(6.))
+                .flex().items_center().whitespace_nowrap()
+                .text_size(px(theme::SMALL_SIZE))
+                .bg(if active == i { white(0.12) } else { white(0.0) })
+                .text_color(if active == i { hex(theme::MUTED) } else { hex(theme::SUBTLE) })
+                .hover(|s| s.bg(white(0.1))).cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.filters.installed_only = i == 1;
+                    this.filters.uninstalled_only = i == 2;
+                    this.filters.uncategorized_only = i == 3;
+                    this.filters_changed(true, true);
+                    cx.notify();
+                }))
+                .child(self.shared.tr(key)));
+        }
+        row
     }
 
     fn toolbar(&mut self, now: Instant, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1823,6 +1851,7 @@ impl Render for LibraryPage {
         let header_t = self.header.value(now);
         let opacity = self.header_opacity.value(now);
         let toolbar = self.toolbar(now, cx);
+        let status_tabs = self.krysta_status_tabs(cx);
         let header = (opacity > 0.001).then(|| {
             // div.library__page-header
             let d = div()
@@ -1830,7 +1859,7 @@ impl Render for LibraryPage {
                 .left(px(24.))
                 .top(px(self.pad_top.value(now)))
                 .w(px(grid.inner_w + 24.0 - 48.0))
-                .h(px(40.0 * header_t))
+                .h(px(KRYSTA_LIBRARY_HEADER_HEIGHT * header_t))
                 .overflow_hidden()
                 .map(|d| {
                     crate::custom_theme::apply::surface(
@@ -1839,7 +1868,7 @@ impl Render for LibraryPage {
                         0.,
                     )
                 })
-                .child(toolbar);
+                .child(div().flex().flex_col().gap(px(4.)).child(toolbar).child(status_tabs));
             // Element opacity costs an offscreen pass in GPUI CE: only while it fades.
             if opacity < 0.999 {
                 d.opacity(opacity).into_any_element()

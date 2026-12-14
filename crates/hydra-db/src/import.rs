@@ -45,8 +45,7 @@ pub fn open_or_import(
     let staging = native_dir.join(format!("{db_name}.importing"));
     let _ = std::fs::remove_dir_all(&staging);
     copy_dir_without_lock(&source, &staging)?;
-    std::fs::rename(&staging, &target).map_err(|e| Error(format!("{}: {e}", target.display())))?;
-    let db = Db::open(&target)?;
+    let db = Db::open(&staging)?;
 
     let mut local_storage_entries = 0;
     if let Some(electron_dir) = electron_dir {
@@ -70,6 +69,10 @@ pub fn open_or_import(
         }
     }
 
+    // Publish only after the database and supported UI preferences are copied.
+    drop(db);
+    std::fs::rename(&staging, &target).map_err(|e| Error(format!("{}: {e}", target.display())))?;
+    let db = Db::open(&target)?;
     Ok((
         db,
         Origin::Imported {
