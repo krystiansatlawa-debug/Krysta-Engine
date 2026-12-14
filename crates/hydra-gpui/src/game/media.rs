@@ -142,16 +142,18 @@ pub struct Loaded {
     pub key: String,
     pub img: Option<Img>,
     pub millis: u128,
+    request_id: u64,
 }
 
 enum Slot {
-    Loading,
+    Loading(u64),
     Ready(Img),
     Failed,
 }
 
 pub struct PageImages {
     slots: HashMap<String, Slot>,
+    next_request: u64,
     loader: Loader,
     tx: UnboundedSender<Loaded>,
     to_drop: Vec<Arc<RenderImage>>,
@@ -163,6 +165,7 @@ impl PageImages {
     pub fn new(loader: Loader, tx: UnboundedSender<Loaded>) -> Self {
         Self {
             slots: HashMap::new(),
+            next_request: 0,
             loader,
             tx,
             to_drop: Vec::new(),
@@ -202,7 +205,9 @@ impl PageImages {
             self.slots.insert(key.to_string(), Slot::Ready(img));
             return;
         }
-        self.slots.insert(key.to_string(), Slot::Loading);
+        self.next_request=self.next_request.wrapping_add(1);
+        let request_id=self.next_request;
+        self.slots.insert(key.to_string(), Slot::Loading(request_id));
         let (key, url, tx) = (key.to_string(), url.to_string(), self.tx.clone());
         let job = move |http: &reqwest::blocking::Client| {
             let started = Instant::now();
@@ -211,6 +216,7 @@ impl PageImages {
                 key,
                 img,
                 millis: started.elapsed().as_millis(),
+                request_id,
             });
         };
         if first {
@@ -221,6 +227,9 @@ impl PageImages {
     }
 
     pub fn finish(&mut self, loaded: Loaded) {
+        if !matches!(self.slots.get(&loaded.key),Some(Slot::Loading(id)) if *id==loaded.request_id) {
+            return;
+        }
         match loaded.img {
             Some(img) => {
                 self.atlas_bytes += img_bytes(&img.image);
@@ -737,6 +746,10 @@ impl Player {
     }
 
     pub fn release(&mut self, window: &mut Window) {
+        // Release decoder, audio and packet queues immediately, even when
+        // the surrounding page/entity survives for a transition.
+        self.session = None;
+        self.playing = false;
         self.drop_retired(window);
         if let Some(frame) = self.frame.take() {
             frame.drop_from(window);

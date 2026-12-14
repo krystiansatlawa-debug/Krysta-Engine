@@ -17,6 +17,8 @@ use image::{DynamicImage, RgbaImage};
 
 /// Pictures kept although no frame used them lately.
 const KEEP: usize = 200;
+/// Idle decoded BGRA pixels, not a limit on visible pictures or total RAM.
+const KEEP_IDLE_BYTES: u64 = 128 * 1024 * 1024;
 
 /// What a job made: the picture, and its dominant color when asked for.
 pub struct Made {
@@ -78,6 +80,7 @@ struct Entry {
 struct Store {
     entries: HashMap<String, Entry>,
     frame: u64,
+    epoch: u64,
     to_drop: Vec<Arc<RenderImage>>,
 }
 
@@ -105,7 +108,15 @@ pub fn end_frame(window: &mut Window) {
     let to_drop = STORE.with(|store| {
         let mut store = store.borrow_mut();
         let frame = store.frame;
-        if store.entries.len() > KEEP {
+        let idle_bytes = |entry: &Entry| -> u64 {
+            match &entry.art {
+                Art::Ready { size: (w,h), .. } => u64::from(*w) * u64::from(*h) * 4,
+                _ => 0,
+            }
+        };
+        let mut bytes = store.entries.values().filter(|e| e.used < frame)
+            .map(idle_bytes).fold(0u64,u64::saturating_add);
+        if store.entries.len() > KEEP || bytes > KEEP_IDLE_BYTES {
             let mut idle: Vec<(u64, String)> = store
                 .entries
                 .iter()
@@ -113,8 +124,9 @@ pub fn end_frame(window: &mut Window) {
                 .map(|(key, entry)| (entry.used, key.clone()))
                 .collect();
             idle.sort();
-            let excess = store.entries.len() - KEEP;
-            for (_, key) in idle.into_iter().take(excess) {
+            for (_, key) in idle {
+                if store.entries.len() <= KEEP && bytes <= KEEP_IDLE_BYTES { break; }
+                bytes = bytes.saturating_sub(store.entries.get(&key).map_or(0,idle_bytes));
                 if let Some(Entry {
                     art: Art::Ready { image, .. },
                     ..
@@ -129,6 +141,18 @@ pub fn end_frame(window: &mut Window) {
     for image in to_drop {
         let _ = window.drop_image(image);
     }
+}
+
+/// The window is gone: its atlas is destroyed with it. Drop CPU caches,
+/// animation handles and pending-result ownership; late jobs cannot refill
+/// a closed (or subsequently reopened) Big Picture session.
+pub fn clear_on_close() {
+    STORE.with(|s| {
+        let mut s=s.borrow_mut();
+        let epoch=s.epoch.wrapping_add(1);
+        *s=Store{epoch,..Store::default()};
+    });
+    ANIMATED.with(|a|a.borrow_mut().clear());
 }
 
 /// The picture `key` if it was asked for and is still kept (marked used),
@@ -173,11 +197,13 @@ pub fn art(
         return art;
     }
     let key = key.to_string();
+    let epoch=STORE.with(|s|s.borrow().epoch);
     IN_FLIGHT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     crate::app::loader().run(move |http| {
         let made = job(http);
         crate::ui_thread::invoke(move |cx| {
             IN_FLIGHT.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+            if !STORE.with(|s|s.borrow().epoch==epoch){return;}
             let art = match made {
                 Some(made) => Art::Ready {
                     size: made.image.dimensions(),
@@ -188,7 +214,7 @@ pub fn art(
             };
             STORE.with(|store| {
                 let mut store = store.borrow_mut();
-                let used = store.frame;
+                let Some(used)=store.entries.get(&key).map(|e|e.used) else{return;};
                 if let Some(Entry {
                     art: Art::Ready { image, .. },
                     ..
@@ -279,6 +305,7 @@ pub fn animated(
         return anim;
     }
     let (key, url) = (key.to_string(), url.to_string());
+    let epoch=STORE.with(|s|s.borrow().epoch);
     IN_FLIGHT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     crate::app::loader().run(move |http| {
         let source: Source = if url.starts_with("http") {
@@ -290,6 +317,7 @@ pub fn animated(
             .and_then(|bytes| crate::anim_image::AnimatedImage::open(&bytes, fit));
         crate::ui_thread::invoke(move |cx| {
             IN_FLIGHT.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+            if !STORE.with(|s|s.borrow().epoch==epoch){return;}
             let result = match anim {
                 Some(anim) => {
                     let size = anim.size();

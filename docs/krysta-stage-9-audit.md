@@ -18,3 +18,9 @@ Outstanding: Windows-specific FFmpeg/WASAPI bindings and native GPU APIs must be
 - Reuse Windows sysinfo scanner per thread, refresh executable metadata every scan and reset its cache each minute. Linux retains existing fresh scan behavior; process detection cadence unchanged.
 - Remove a redundant running-ID set and duplicate database read for the sidebar's current game. Concealment predicate preserved.
 - These are targeted allocation and contention reductions, not measured speedups. No startup or FPS benchmark, build or release run. Check reload behavior under bursts, favorite toggles and Windows process identity on first authorized tests.
+
+## Follow-up: decoded media lifetime
+
+- Big Picture keeps at most 128 MiB of idle decoded still-image pixels (and its existing count target); currently used pictures and in-flight work are exempt. Clear still/animated caches on closing the Big Picture window and reject results from older window epochs. The window owns its GPU atlas.
+- Game-page image requests have individual tickets so late loads cannot resurrect evicted art or overwrite a newer request. Explicit player release drops its decoder/audio session immediately; delayed description downloads check the loading slot before starting a clip.
+- This is a targeted static review; no measurements, compilation, test execution or release. The idle pixel limit is not a process RAM limit. Check close/reopen, rapid gallery scrolling and artwork replacement on Windows.

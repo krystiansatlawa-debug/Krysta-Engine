@@ -341,6 +341,7 @@ fn closed(cx: &mut App) {
         return;
     };
     nav::gamepad::stop();
+    pages::library::art::clear_on_close();
     if open.restore_main {
         crate::services::deeplink::show_main_window(cx);
     }

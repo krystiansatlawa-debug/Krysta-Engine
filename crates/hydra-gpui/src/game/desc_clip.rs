@@ -215,6 +215,8 @@ impl DescClips {
             let still = sequence_only && bytes.as_deref().is_some_and(|b| !is_avif_sequence(b));
             crate::ui_thread::invoke(move |cx| {
                 let _ = page.update(cx, |page, cx| {
+                    // A late download after release must not restart a clip.
+                    if !matches!(access(page).slots.get(&key),Some(Slot::Loading)){return;}
                     let slot = match bytes {
                         Some(_) if still => Slot::Failed,
                         Some(bytes) => {
