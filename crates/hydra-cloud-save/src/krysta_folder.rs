@@ -250,30 +250,67 @@ fn existing_game_dir(db:&Db,id:&GameId)->Result<PathBuf,String>{
 pub fn snapshot_directory(db:&Db,id:&GameId)->Option<PathBuf>{existing_game_dir(db,id).ok()}
 /// Reconstruct only into a verified empty, explicitly configured directory.
 /// No overwrites; if a copy fails, the original directory stays untouched.
-fn restore_empty(base:&Path,source:&Path,manifest:&Manifest,prefix:&str,paused:&dyn Fn()->bool)->Result<(),String>{
-    let base=directory(base)?;
-    if broad(&base)||overlap(&base,source)||fs::read_dir(&base).map_err(|e|e.to_string())?.next().is_some(){return Err("Restore requires an empty save directory".into());}
-    let parent=base.parent().ok_or("Missing parent")?;
-    let stage=parent.join(format!(".krysta-restore-{}",uuid::Uuid::new_v4()));
-    fs::create_dir(&stage).map_err(|e|e.to_string())?;
+/// Return true only for absent destinations with existing safe parents,
+/// or real, empty directories. Treat all other I/O errors as failures.
+fn empty_restore_target(base:&Path)->Result<bool,String>{
+    let parent=base.parent().ok_or("Missing restore parent")?;
+    if directory(parent)?!=parent{return Ok(false);}
+    match fs::symlink_metadata(base){
+        Ok(_)=>Ok(directory(base)?==base&&fs::read_dir(base).map_err(|e|e.to_string())?.next().is_none()),
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(true),
+        Err(e)=>Err(e.to_string()),
+    }
+}
+/// Stage every directory before publishing any file. The final publication
+/// uses create-new hard links, never replacement of a local file or folder.
+/// Multiple directory commits cannot be made atomic across volumes. On
+/// interruption preserve already published files; never delete live saves.
+fn restore_grouped(bindings:&[(PathBuf,String)],source:&Path,manifest:&Manifest,paused:&dyn Fn()->bool)->Result<(),String>{
+    let mut stages=Vec::<(PathBuf,PathBuf,String)>::new();
     let result:Result<(),String>=(||{
-        for f in &manifest.files{
-            let rel=f.key.strip_prefix(prefix).ok_or("Snapshot does not match the approved directory")?;
-            if !valid_relative(rel){return Err("Unsafe relative path".into());}
-            let dst=stage.join(rel);
-            fs::create_dir_all(dst.parent().ok_or("Invalid destination")?).map_err(|e|e.to_string())?;
-            let (size,digest)=copy_hash(&source.join(hash(&f.key)),Some(&dst),f.size,paused)?;
-            if size!=f.size||digest!=f.sha256{return Err("Snapshot integrity failure".into());}
+        for (base,prefix) in bindings{
+            if paused()||!empty_restore_target(base)?{return Err("Restore target is no longer empty".into());}
+            let parent=base.parent().ok_or("Missing restore parent")?;
+            let stage=parent.join(format!(".krysta-restore-{}",uuid::Uuid::new_v4()));
+            fs::create_dir(&stage).map_err(|e|e.to_string())?;
+            stages.push((base.clone(),stage.clone(),prefix.clone()));
+            for file in manifest.files.iter().filter(|f|f.key.starts_with(prefix)){
+                let rel=file.key.strip_prefix(prefix).ok_or("Invalid restore prefix")?;
+                if !valid_relative(rel){return Err("Unsafe relative path".into());}
+                let dst=stage.join(rel);
+                fs::create_dir_all(dst.parent().ok_or("Invalid destination")?).map_err(|e|e.to_string())?;
+                let (size,digest)=copy_hash(&source.join(hash(&file.key)),Some(&dst),file.size,paused)?;
+                if size!=file.size||digest!=file.sha256{return Err("Snapshot integrity failure".into());}
+            }
         }
-        if paused()||directory(&base)?!=base||fs::read_dir(&base).map_err(|e|e.to_string())?.next().is_some(){return Err("Restore cancelled: local state changed".into());}
-        let recovery=parent.join(format!(".krysta-empty-{}",uuid::Uuid::new_v4()));
-        fs::rename(&base,&recovery).map_err(|e|e.to_string())?;
-        match fs::rename(&stage,&base){
-            Ok(())=>{let _=fs::remove_dir(&recovery);Ok(())}
-            Err(e)=>{if !base.exists(){let _=fs::rename(&recovery,&base);}Err(format!("Restore failed: {e}"))}
+        // Recheck every target after all checksums have been verified.
+        for (base,_,_) in &stages{
+            if paused()||!empty_restore_target(base)?{return Err("Restore cancelled: local state changed".into());}
         }
+        for (base,stage,prefix) in &stages{
+            if paused()||!empty_restore_target(base)?{return Err("Restore cancelled: local state changed".into());}
+            if !base.exists(){fs::create_dir(base).map_err(|e|e.to_string())?;}
+            if directory(base)?!=*base{return Err("Unsafe restore directory".into());}
+            for file in manifest.files.iter().filter(|f|f.key.starts_with(prefix)){
+                if paused(){return Err("Restore interrupted; already restored files preserved".into());}
+                let rel=file.key.strip_prefix(prefix).ok_or("Invalid restore prefix")?;
+                let mut components=rel.split('/').peekable();
+                let mut parent=base.clone();
+                while let Some(part)=components.next(){
+                    if components.peek().is_none(){
+                        let dest=parent.join(part);
+                        // hard_link fails if the destination already exists,
+                        // even if another program created it after validation.
+                        fs::hard_link(stage.join(rel),dest).map_err(|e|format!("Non-overwriting restore failed: {e}"))?;
+                    }else{
+                        parent=child_dir(&parent,part)?;
+                    }
+                }
+            }
+        }
+        Ok(())
     })();
-    if stage.exists(){let _=fs::remove_dir_all(&stage);}
+    for (_,stage,_) in stages{let _=fs::remove_dir_all(stage);}
     result
 }
 /// Only a single available snapshot is unambiguous. Never choose by a
@@ -298,45 +335,44 @@ pub fn restore_before_launch(ctx:&Ctx,id:&GameId,paused:&dyn Fn()->bool)->Result
     let path=directory(&snapshots[0].path())?;
     if path.parent()!=Some(game.as_path()){return Err("Unsafe snapshot".into());}
     let manifest=read_manifest(&path,id)?;
-    let (base,prefix)=if let Some(base)=config.manual{
-        if manifest.files.iter().any(|f|!f.key.starts_with("manual/")){return Ok(false);}
-        (directory(&base)?,"manual/".to_owned())
+    let bindings=if let Some(base)=config.manual{
+        if manifest.files.iter().any(|f|!f.key.strip_prefix("manual/").is_some_and(valid_relative)){return Ok(false);}
+        vec![(directory(&base)?,"manual/".to_owned())]
     }else{
-        let Some(binding)=automatic_restore_binding(ctx,id,&manifest,paused)?else{return Ok(false);};
-        binding
+        let Some(bindings)=automatic_restore_bindings(ctx,id,&manifest,paused)?else{return Ok(false);};
+        bindings
     };
-    if broad(&base)||overlap(&base,&root)||ctx.user_data.canonicalize().is_ok_and(|p|overlap(&base,&p)){
-        return Ok(false);
+    for (index,(base,_)) in bindings.iter().enumerate(){
+        if broad(base)||overlap(base,&root)||ctx.user_data.canonicalize().is_ok_and(|p|overlap(base,&p))
+            ||bindings[..index].iter().any(|(other,_)|overlap(base,other))
+            ||!empty_restore_target(base)?{return Ok(false);}
     }
     if paused()||ctx.game_running(id){return Ok(false);}
-    // Support a directory absent on a fresh install if its immediate parent
-    // exists. Do not construct arbitrary trees or traverse junctions.
-    if !base.exists(){
-        let parent=base.parent().ok_or("Missing restore parent")?;
-        if directory(parent)?!=parent{return Ok(false);}
-        fs::create_dir(&base).map_err(|e|e.to_string())?;
-    }
-    if directory(&base)?!=base||fs::read_dir(&base).map_err(|e|e.to_string())?.next().is_some(){return Ok(false);}
-    restore_empty(&base,&path,&manifest,&prefix,paused)?;
+    let interrupted=||paused()||ctx.game_running(id);
+    restore_grouped(&bindings,&path,&manifest,&interrupted)?;
     Ok(true)
 }
 
-/// Limit automatic recovery to one portable directory rule and no
-/// store-account binding. Unknown/multiple roots, globs and old absolute
-/// paths require explicit recovery. A local file anywhere in the current
-/// supported save discovery suppresses auto recovery.
-fn automatic_restore_binding(ctx:&Ctx,id:&GameId,manifest:&Manifest,paused:&dyn Fn()->bool)
-    ->Result<Option<(PathBuf,String)>,String>{
-    let Some(first)=manifest.files.first()else{return Ok(None);};
-    let Some((variant,_))=first.key.strip_prefix("auto/").and_then(|s|s.split_once('/'))else{return Ok(None);};
-    if !valid_digest(variant){return Ok(None);}
-    let prefix=format!("auto/{variant}/");
-    if manifest.files.iter().any(|f|!f.key.strip_prefix(&prefix).is_some_and(valid_relative)){return Ok(None);}
+fn restore_variants(files:&[File])->Option<HashSet<String>>{
+    let mut variants=HashSet::new();
+    for file in files{
+        let (variant,relative)=file.key.strip_prefix("auto/")?.split_once('/')?;
+        if !valid_digest(variant)||!valid_relative(relative){return None;}
+        variants.insert(variant.to_owned());
+        if variants.len()>64{return None;}
+    }
+    (!variants.is_empty()).then_some(variants)
+}
+/// Each portable directory rule must resolve uniquely, with no store-user
+/// binding. A local file anywhere in current discovery suppresses recovery.
+fn automatic_restore_bindings(ctx:&Ctx,id:&GameId,manifest:&Manifest,paused:&dyn Fn()->bool)
+    ->Result<Option<Vec<(PathBuf,String)>>,String>{
+    let Some(variants)=restore_variants(&manifest.files)else{return Ok(None);};
     let sources=[
         (None,ctx.user_data.clone()),
         (Some("https://raw.githubusercontent.com/mtkennerly/ludusavi-manifest/refs/heads/data/data/manifest.yaml".to_owned()),ctx.user_data.join("krysta-ludusavi-official")),
     ];
-    let mut roots=HashSet::new();
+    let mut roots:BTreeMap<String,HashSet<PathBuf>>=BTreeMap::new();
     for (url,cache) in sources{
         if paused()||ctx.game_running(id){return Ok(None);}
         // An incomplete discovery cannot establish that the local saves are absent.
@@ -350,7 +386,8 @@ fn automatic_restore_binding(ctx:&Ctx,id:&GameId,manifest:&Manifest,paused:&dyn 
         for rule in rules{
             // The old format hashes raw_path + ":" + store user. Only
             // empty-account hashes are eligible for this first restore path.
-            if hash(&format!("{}:",rule.raw_path))!=variant{continue;}
+            let variant=hash(&format!("{}:",rule.raw_path));
+            if !variants.contains(&variant){continue;}
             if !rule.unresolved_tokens.is_empty()||rule.resolved_paths.len()!=1{return Ok(None);}
             let candidate=&rule.resolved_paths[0];
             if candidate.dynamic||candidate.path.contains(['*','?','[',']','{','}','<','>']){return Ok(None);}
@@ -361,7 +398,7 @@ fn automatic_restore_binding(ctx:&Ctx,id:&GameId,manifest:&Manifest,paused:&dyn 
             let Ok(parent)=directory(parent)else{return Ok(None);};
             let root=parent.join(name);
             if root.exists()&&directory(&root).ok().as_ref()!=Some(&root){return Ok(None);}
-            roots.insert(root);
+            roots.entry(variant).or_default().insert(root);
         }
     }
     // A secondary catalogue is never authoritative for restore targets;
@@ -373,8 +410,14 @@ fn automatic_restore_binding(ctx:&Ctx,id:&GameId,manifest:&Manifest,paused:&dyn 
             &ctx.user_data.join("krysta-ludusavi-secondary"));
         if !matches!(secondary,Ok(ref files) if files.is_empty()){return Ok(None);}
     }
-    if roots.len()!=1||paused(){return Ok(None);}
-    Ok(roots.into_iter().next().map(|root|(root,prefix)))
+    if roots.len()!=variants.len()||paused(){return Ok(None);}
+    let mut bindings=Vec::new();
+    for (variant,candidates) in roots{
+        if candidates.len()!=1{return Ok(None);}
+        let Some(root)=candidates.into_iter().next()else{return Ok(None);};
+        bindings.push((root,format!("auto/{variant}/")));
+    }
+    Ok(Some(bindings))
 }
 #[derive(Deserialize)]
 struct LegacyFile {name:String,original:String,size:u64,sha256:String}
@@ -808,6 +851,13 @@ pub fn import_legacy_metadata(ctx:&Ctx,id:&GameId,path:&Path,paused:&dyn Fn()->b
 mod tests{
     use super::*;
     #[test]fn safe_relative_names(){assert!(valid_relative("slot/save.dat"));for s in ["../save","/save","C:/save","slot//save","slot\\save"]{assert!(!valid_relative(s));}}
+    #[test]fn grouped_restore_keys(){
+        let a=File{key:format!("auto/{}/slot.sav",hash("a")),size:0,sha256:hash("")};
+        let b=File{key:format!("auto/{}/other.sav",hash("b")),size:0,sha256:hash("")};
+        assert_eq!(restore_variants(&[a.clone(),b]).unwrap().len(),2);
+        let mut bad=a;bad.key="auto/not-a-hash/../save".into();
+        assert!(restore_variants(&[bad]).is_none());
+    }
     #[test]fn hash_stable(){assert_eq!(hash("a").len(),64);assert_ne!(hash("a"),hash("b"));}
     #[test]fn reserved_names_rejected(){for name in ["CON","slot/NUL.txt","file.","slot /a","a:b","a?b"]{assert!(!valid_relative(name));}}
     #[test]fn snapshot_id_validation(){assert!(valid_digest(&hash("save")));assert!(!valid_digest(&"A".repeat(64)));assert!(!valid_digest("../snapshot"));}
