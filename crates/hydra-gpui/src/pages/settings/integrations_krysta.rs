@@ -15,6 +15,8 @@ pub(super) fn panel(cx: &mut Context<SettingsPage>) -> AnyElement {
         .border_1().border_color(theme::border())
         .child(tr("settings.krysta_local_platforms"))
         .child(div().text_size(px(theme::SMALL_SIZE)).text_color(hex(theme::MUTED))
+            .child(tr("settings.krysta_platform_achievements_status")))
+        .child(div().text_size(px(theme::SMALL_SIZE)).text_color(hex(theme::MUTED))
             .child(tr(if cfg!(windows) { "settings.krysta_local_platforms_hint" } else { "settings.krysta_local_scan_windows" })))
         .child(button("krysta-platform-scan", ButtonTheme::Outline)
             .disabled(busy || !cfg!(windows))

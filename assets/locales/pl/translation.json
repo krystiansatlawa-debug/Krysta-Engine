@@ -1619,6 +1619,7 @@
     "epic_dry_run_sign_in": "Tryb testowy: brakuje Legendary. Okno logowania zostanie otwarte, ale konto nie zostanie połączone.",
     "epic_sync_achievements": "Pobieranie osiągnięć Epic…",
     "krysta_local_platforms": "Ubisoft Connect, Rockstar Games i GOG",
+    "krysta_platform_achievements_status": "Ubisoft, Rockstar i GOG: import lokalny nie synchronizuje osiągnięć ani nie łączy konta. Brak danych nie oznacza braku osiągnięć w grze.",
     "krysta_local_platforms_hint": "Import lokalnych instalacji z rejestru Windows. Nie wymaga logowania. Nie importuje gier niezainstalowanych ani osiągnięć.",
     "krysta_local_scan": "Wykryj i dodaj gry",
     "krysta_local_scan_busy": "Wykrywanie gier…",

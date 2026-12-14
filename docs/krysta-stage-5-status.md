@@ -9,3 +9,9 @@ Remaining blocking requirements: compatible authorized Hydra API and auth endpoi
 - Checked configuration gates in Steam/Epic service code and Legendary packaging. These are source checks, not successful login or synchronization tests. Epic/Steam still require authorized compatible endpoints and working account sessions.
 - Local metadata imports now share validation, index existing IDs/legacy Ubisoft titles once, and reserve IDs during batch import. Windows registry scan canonicalizes existing executable paths once and refuses duplicate bindings, including empty-string metadata placeholders and legacy provider IDs. Preserves deleted and existing records.
 - Added source-level test cases (not run). No account credentials or platform servers accessed, and no new private API/authentication flows introduced. Native Ubisoft/Rockstar/GOG account and achievement synchronization remains unimplemented; local catalogue imports cannot substitute for it. No build or release.
+
+## Achievement watcher follow-up
+
+- Refresh live watched folders immediately on wake signal rather than continuing to use a stale list; ignore stopped games in the live notification path.
+- If a parsed file's merge fails, retry with existing exponential backoff; FLT marker detection also honors the retry timer. Pre-search uses checked parsing and schedules retries on failed reads/merges. No achievement unlocks are fabricated.
+- Added explicit Polish/English status in local platform settings: lack of imported achievements is not proof a title has none. Native Ubisoft, Rockstar and GOG achievement/catalogue account services still absent; no safe verified provider contract or live account test available. No build/tests run.

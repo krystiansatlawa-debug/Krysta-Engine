@@ -2248,6 +2248,7 @@
     "krysta_integrations_not_configured": "Valid HTTPS Hydra API and sign-in URLs are missing. Steam and Epic linking requires compatible service configuration.",
     "krysta_integrations_service_notice": "Steam and Epic account integrations use the Hydra account service. Epic also requires Legendary.",
     "krysta_local_platforms": "Ubisoft Connect, Rockstar Games and GOG",
+    "krysta_platform_achievements_status": "Ubisoft, Rockstar and GOG: local import does not sync achievements or connect accounts. Missing data does not mean a game has no achievements.",
     "krysta_local_platforms_hint": "Import local Windows registry installations. No sign-in required. Does not import uninstalled games or achievements.",
     "krysta_local_scan": "Detect and add games",
     "krysta_local_scan_busy": "Detecting games…",

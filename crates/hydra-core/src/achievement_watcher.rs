@@ -618,6 +618,7 @@ impl FileState {
                 let current: HashSet<String> = entries.into_iter().map(|e| e.name).collect();
                 let previous = self.flt.insert(path.to_path_buf(), current.clone());
                 previous.map_or(!current.is_empty(), |p| current.difference(&p).next().is_some())
+                    || self.retry_due(path)
             }
             Err(_) => {
                 self.flt.insert(path.to_path_buf(), HashSet::new());
@@ -723,7 +724,9 @@ impl Watcher {
                         match waiter.wait(left) {
                             crate::achievement_wake::Wake::Timeout => break,
                             crate::achievement_wake::Wake::Signaled => {
-                                watcher.watch_pass();
+                                // Refresh the running-game snapshot and its
+                                // watched directories immediately.
+                                break;
                             }
                             crate::achievement_wake::Wake::FolderChanged => {
                                 watcher.watch_live(&live)
@@ -927,6 +930,7 @@ impl Watcher {
 
     fn watch_live(&self, live: &[(Game, Vec<AchievementFile>)]) {
         for (game, files) in live {
+            if !crate::achievement_wake::is_running(&game.key()) { continue; }
             if let Err(error) = self.process_changed(game, files) {
                 log::error!(target: "achievements", "{} {}: {error}", game.shop, game.object_id);
             }
@@ -996,12 +1000,11 @@ impl Watcher {
                 log::info!(target: "achievements", "change in {}", file.path.display());
             }
             let mut parsed = Vec::new();
+            let mut parsed_paths = Vec::new();
             for file in &changed {
                 match achievement_files::parse_checked(&file.path, file.cracker) {
                     Some(list) => {
-                        if let Ok(mut state) = self.state.lock() {
-                            state.files.retried.remove(&file.path);
-                        }
+                        parsed_paths.push(file.path.clone());
                         parsed.extend(
                             list.into_iter()
                                 .map(|u| StoredUnlock::new(u.name, u.unlock_time)),
@@ -1015,11 +1018,20 @@ impl Watcher {
                 }
             }
             let unique = dedupe_detected(parsed);
-            if unique.is_empty() {
+            let merged=if unique.is_empty() {
                 Ok(0)
             } else {
                 self.merge(game, unique, true, generation)
+            };
+            // A successful parse is not a successful merge. Preserve retry
+            // backoff until the merge itself succeeds.
+            if let Ok(mut state)=self.state.lock(){
+                for path in parsed_paths{
+                    if merged.is_err(){state.files.failed_read(&path);}
+                    else{state.files.retried.remove(&path);}
+                }
             }
+            merged
         };
         if let Ok(mut state) = self.state.lock() {
             state.processing.remove(&key);
@@ -1378,11 +1390,15 @@ impl Watcher {
     fn pre_process(&self, game: &Game, files: &[AchievementFile]) -> (usize, bool) {
         let generation = self.memory.reset_generation(&game.shop, &game.object_id);
         let mut unlocks = Vec::new();
+        let mut parsed_paths=Vec::new();
         for file in files {
-            let parsed = achievement_files::parse(&file.path, file.cracker);
-            if let Ok(mut state) = self.state.lock() {
+            let parsed=achievement_files::parse_checked(&file.path,file.cracker);
+            if let Ok(mut state)=self.state.lock(){
                 state.files.record(&file.path);
+                if parsed.is_none(){state.files.failed_read(&file.path);}
             }
+            let Some(parsed)=parsed else{continue;};
+            parsed_paths.push(file.path.clone());
             if !parsed.is_empty() {
                 log::info!(
                     target: "achievements",
@@ -1406,7 +1422,11 @@ impl Watcher {
             Ok(0) => {}
             Ok(_) => self.send_update(&game.shop, &game.object_id),
             Err(error) => {
+                if let Ok(mut state)=self.state.lock(){
+                    for path in parsed_paths{state.files.failed_read(&path);}
+                }
                 log::error!(target: "achievements", "pre-search {}: {error}", game.object_id);
+                return (0,false);
             }
         }
         let merged = self.memory.unlocked(&game.shop, &game.object_id).len() as i64;
