@@ -123,6 +123,24 @@ fn import(db: &hydra_db::Db) -> Result<(usize, usize, usize), String> {
                     || (game.platform == "ubisoft" && v.get("ubisoftLauncherId").and_then(Value::as_str) == Some(game.id.as_str()))
                     || (game.platform == "rockstar" && v.get("rockstarAchievementTitle").and_then(Value::as_str) == Some(game.id.as_str()))
             });
+            // A manual metadata-only entry can be linked to a verified local
+            // executable. Never replace existing executable paths or revive deleted games.
+            if let Some((_, previous)) = records.iter().find(|(k, _)| k == &key) {
+                if previous.get("krystaManualLibraryImport").and_then(Value::as_bool) == Some(true)
+                    && previous.get("isDeleted").and_then(Value::as_bool) != Some(true)
+                    && previous.get("executablePath").is_none_or(Value::is_null)
+                    && !records.iter().any(|(k, v)| k != &key && v.get("executablePath").and_then(Value::as_str).is_some_and(|p| norm(p) == normalized))
+                    && paths.insert(normalized.clone()) {
+                    let mut updated = previous.clone();
+                    updated["executablePath"] = json!(path);
+                    updated["executablePathUpdatedAt"] = json!(hydra_core::library_actions::now_iso());
+                    if game.platform == "ubisoft" { updated["ubisoftLauncherId"] = json!(game.id); }
+                    if game.platform == "rockstar" { updated["rockstarAchievementTitle"] = json!(game.id); }
+                    batch.put_in(keys::GAMES, &key, &updated).map_err(|e| e.to_string())?;
+                    added += 1;
+                    continue;
+                }
+            }
             if exists || !paths.insert(normalized) { skipped += 1; continue; }
             let now = hydra_core::library_actions::now_iso();
             let mut record = json!({
