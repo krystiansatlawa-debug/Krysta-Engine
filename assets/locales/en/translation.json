@@ -2245,7 +2245,7 @@
     "start_page": "Start page",
     "open_on_library_page": "Open Hydra on the Library page",
     "open_friends_panel_on_open": "Open the friends panel when Hydra opens",
-    "krysta_integrations_not_configured": "Hydra API or sign-in URL is not configured. Steam and Epic account linking requires a compatible service.",
+    "krysta_integrations_not_configured": "Valid HTTPS Hydra API and sign-in URLs are missing. Steam and Epic linking requires compatible service configuration.",
     "krysta_integrations_service_notice": "Steam and Epic account integrations use the Hydra account service. Epic also requires Legendary.",
     "krysta_local_platforms": "Ubisoft Connect, Rockstar Games and GOG",
     "krysta_local_platforms_hint": "Import local Windows registry installations. No sign-in required. Does not import uninstalled games or achievements.",
@@ -2253,7 +2253,10 @@
     "krysta_local_scan_busy": "Detecting games…",
     "krysta_local_scan_done": "Found: {{found}}. Added: {{added}}. Skipped existing or ambiguous records: {{skipped}}.",
     "krysta_local_scan_error": "Could not import local games.",
-    "krysta_local_scan_windows": "Detection is available on Windows."
+    "krysta_local_scan_windows": "Detection is available on Windows.",
+    "krysta_owned_import": "Import owned games list (JSON)",
+    "krysta_owned_import_hint": "Manual Ubisoft, Rockstar and GOG import, including uninstalled games. The file contains platform, ID and title only; ownership is not verified by a server.",
+    "krysta_owned_import_error": "Could not read the games list. Check the JSON format."
   },
   "notifications": {
     "download_complete": "Download complete",

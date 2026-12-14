@@ -44,3 +44,28 @@ pub fn app_version() -> &'static str {
 pub fn is_staging() -> bool {
     api_url().contains("staging")
 }
+
+/// Account linking must never send credentials to an invalid or insecure URL.
+fn secure_service_url(value: &str) -> bool {
+    reqwest::Url::parse(value.trim()).is_ok_and(|url| {
+        url.scheme() == "https" && url.host_str().is_some()
+            && url.username().is_empty() && url.password().is_none()
+            && url.query().is_none() && url.fragment().is_none()
+    })
+}
+
+pub fn account_services_configured() -> bool {
+    secure_service_url(&api_url()) && secure_service_url(&auth_url())
+}
+
+#[cfg(test)]
+mod krysta_config_tests {
+    use super::*;
+    #[test]
+    fn only_https_without_credentials() {
+        assert!(secure_service_url("https://example.com/api"));
+        for url in ["", "http://example.com", "https://user:pass@example.com", "https://example.com/?token=x", "file:///tmp/api"] {
+            assert!(!secure_service_url(url), "{url}");
+        }
+    }
+}

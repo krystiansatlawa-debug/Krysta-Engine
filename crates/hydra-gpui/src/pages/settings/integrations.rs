@@ -1051,7 +1051,7 @@ impl SettingsPage {
             .flex_col()
             .gap(px(16.))
             .child(div().text_size(px(theme::SMALL_SIZE)).text_color(hex(theme::MUTED))
-                .child(if hydra_core::config::api_url().trim().is_empty() || hydra_core::config::auth_url().trim().is_empty() {
+                .child(if !hydra_core::config::account_services_configured() {
                     t("krysta_integrations_not_configured")
                 } else {
                     t("krysta_integrations_service_notice")

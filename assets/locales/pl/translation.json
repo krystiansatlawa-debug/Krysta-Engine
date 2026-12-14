@@ -1574,7 +1574,7 @@
     "screenshots_gamepad_combo": "Skrót pada do zrzutu ekranu",
     "screenshots_gamepad_combo_hint": "Użyj tego skrótu w grze, aby zrobić zrzut ekranu.",
     "screenshots_gamepad_reset": "Przywróć domyślny",
-    "krysta_integrations_not_configured": "Brak konfiguracji adresów API lub logowania Hydry. Steam i Epic nie połączą się z kontem do czasu skonfigurowania zgodnej usługi.",
+    "krysta_integrations_not_configured": "Brak prawidłowych adresów HTTPS API i logowania Hydry. Połączenie kont Steam i Epic wymaga konfiguracji zgodnej usługi.",
     "krysta_integrations_service_notice": "Integracje kont Steam i Epic korzystają z serwera kont Hydry. Epic wymaga również komponentu Legendary.",
     "steam_integration_description": "Połącz konto Steam, aby zaimportować bibliotekę, czas gry i osiągnięcia do profilu Hydry. Nie zmienia to sposobu logowania do Hydry.",
     "steam_connect": "Połącz",
@@ -1624,7 +1624,10 @@
     "krysta_local_scan_busy": "Wykrywanie gier…",
     "krysta_local_scan_done": "Znaleziono: {{found}}. Dodano: {{added}}. Pominięto istniejące lub niejednoznaczne wpisy: {{skipped}}.",
     "krysta_local_scan_error": "Nie udało się zaimportować gier lokalnych.",
-    "krysta_local_scan_windows": "Wykrywanie dostępne na Windows."
+    "krysta_local_scan_windows": "Wykrywanie dostępne na Windows.",
+    "krysta_owned_import": "Importuj listę posiadanych gier (JSON)",
+    "krysta_owned_import_hint": "Import ręczny Ubisoft, Rockstar i GOG, również gier niezainstalowanych. Plik zawiera tylko platformę, identyfikator i tytuł; nie potwierdza własności na serwerze.",
+    "krysta_owned_import_error": "Nie udało się odczytać listy gier. Sprawdź format JSON."
   },
   "notifications": {
     "download_complete": "Pobieranie ukończone",

@@ -336,6 +336,11 @@ pub fn on_steam_openid_return(result: OpenIdReturn, cx: &mut App) {
 }
 
 pub(super) fn on_action(action: &str, cx: &mut App) {
+    if matches!(action, "sign-in" | "connect" | "sync")
+        && !hydra_core::config::account_services_configured() {
+        crate::components::toast::error(crate::app::tr("settings.krysta_integrations_not_configured"), cx);
+        return;
+    }
     match action {
         "sign-in" => {
             crate::services::auth_window::open(crate::services::auth_window::Page::SignIn, cx)

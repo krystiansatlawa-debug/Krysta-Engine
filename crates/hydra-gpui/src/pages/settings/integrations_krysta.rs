@@ -23,7 +23,50 @@ pub(super) fn panel(cx: &mut Context<SettingsPage>) -> AnyElement {
                 start(cx);
                 cx.notify();
             })))
+        .child(button("krysta-owned-import", ButtonTheme::Outline)
+            .disabled(busy)
+            .label(tr("settings.krysta_owned_import"))
+            .on_click(cx.listener(|_, _, _, cx| {
+                start_owned_import(cx);
+                cx.notify();
+            })))
+        .child(div().text_size(px(theme::SMALL_SIZE)).text_color(hex(theme::MUTED))
+            .child(tr("settings.krysta_owned_import_hint")))
         .into_any_element()
+}
+
+fn start_owned_import(cx: &mut App) {
+    if BUSY.swap(true, Ordering::AcqRel) { return; }
+    let db = app::db();
+    crate::ui_thread::spawn_local(cx, move || {
+        let result = (|| {
+            let Some(path) = crate::services::file_dialog::FileDialog::new()
+                .add_filter("JSON", &["json"]).pick_file() else { return Ok(None); };
+            use std::io::Read;
+            let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+            let mut text = String::new();
+            file.take(2_000_001).read_to_string(&mut text).map_err(|e| e.to_string())?;
+            if text.len() > 2_000_000 { return Err("File too large".to_owned()); }
+            let entries = owned::parse(&text)?;
+            owned::import(&db, entries).map(Some)
+        })();
+        BUSY.store(false, Ordering::Release);
+        result
+    }, |result: Result<Option<(usize, usize, usize)>, String>, cx| {
+        crate::shell::reload_library(cx);
+        if let Some(entity) = super::entity(cx) { entity.update(cx, |_, cx| cx.notify()); }
+        match result {
+            Ok(Some((found, added, skipped))) => toast::success(tr_with("settings.krysta_local_scan_done", &[
+                ("found", found.to_string().into()), ("added", added.to_string().into()),
+                ("skipped", skipped.to_string().into())
+            ]), cx),
+            Ok(None) => {}
+            Err(error) => {
+                log::warn!("Krysta owned library import failed: {error}");
+                toast::error(tr("settings.krysta_owned_import_error"), cx);
+            }
+        }
+    });
 }
 
 fn start(cx: &mut App) {
@@ -211,3 +254,6 @@ mod windows {
         (games,ambiguous)
     }
 }
+
+#[path = "integrations_krysta_owned.rs"]
+mod owned;
