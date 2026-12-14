@@ -15,6 +15,7 @@ const ENABLE:&str="krysta-recorder-enabled-v1";
 const FPS:&str="krysta-recorder-fps-v1";
 const DXGI:&str="krysta-recorder-dxgi-v1";
 const AUDIO:&str="krysta-recorder-audio-v1";
+const GPU:&str="krysta-recorder-gpu-v1";
 const RECORDS:&str="krysta-recordings-v1";
 static ACTIVE:AtomicBool=AtomicBool::new(false);
 static STOP:AtomicBool=AtomicBool::new(false);
@@ -24,6 +25,7 @@ static STATUS:Mutex<&'static str>=Mutex::new("krysta_recording_idle");
 #[derive(Clone,Debug,Serialize,Deserialize)]
 struct Clip {id:String,shop:String,object_id:String,title:String,path:PathBuf,created:i64,frames:u64,elapsed_ms:u64,target_fps:u32}
 fn enabled(db:&Db)->bool{db.get(ENABLE).unwrap_or(false)}
+fn gpu_enabled(db:&Db)->bool{db.get(GPU).unwrap_or(false)}
 fn audio_enabled(db:&Db)->bool{db.get(AUDIO).unwrap_or(false)}
 fn dxgi_enabled(db:&Db)->bool{db.get(DXGI).unwrap_or(false)}
 fn fps(db:&Db)->u32{if db.get::<u32>(FPS)==Some(60){60}else{30}}
@@ -133,6 +135,19 @@ fn record()->Result<(),String>{
     let still_game=||!STOP.load(Ordering::Acquire)&&!QUIT.load(Ordering::Acquire)&&service.is_running(&target.game_key)
         &&hydra_capture::foreground::foreground_window().is_some_and(|w|w.window_handle.as_deref()==Some(handle.as_str())&&w.process_id==Some(pid));
     if !still_game(){return Err("Game not active".into());}
+    let exe=executable().ok_or("Bundled FFmpeg unavailable")?;
+    let dir=folder().ok_or("Recordings folder unavailable")?;
+    std::fs::create_dir_all(&dir).map_err(|e|e.to_string())?;
+    let dir=dir.canonicalize().map_err(|e|e.to_string())?;
+    let id=uuid::Uuid::new_v4().to_string();
+    let partial=dir.join(format!("{id}.partial.mkv"));
+    let final_path=dir.join(format!("{id}.mkv"));
+    let target_fps=fps(&service.db);
+    let audio_path=dir.join(format!("{id}.partial.pcm"));
+    let muxed=dir.join(format!("{id}.audio.partial.mkv"));
+    let (frames,capture_elapsed,audio_frames,capture_error)=if gpu_enabled(&service.db)&&!dxgi_enabled(&service.db){
+        record_gpu(&handle,pid,&partial,&audio_path,target_fps,audio_enabled(&service.db),&still_game)?
+    }else{
     let mut stream=RecordingStream::start(&handle,dxgi_enabled(&service.db))?;
     let startup_deadline=Instant::now()+Duration::from_secs(3);
     let first=loop{
@@ -144,16 +159,6 @@ fn record()->Result<(),String>{
     let (width,height)=(first.width,first.height);
     let bytes=(width as usize).checked_mul(height as usize).and_then(|n|n.checked_mul(4)).ok_or("Invalid frame size")?;
     if width<2||height<2||width>3840||height>2160||first.pixels.len()!=bytes{return Err("Unsupported frame geometry".into());}
-    let exe=executable().ok_or("Bundled FFmpeg unavailable")?;
-    let dir=folder().ok_or("Recordings folder unavailable")?;
-    std::fs::create_dir_all(&dir).map_err(|e|e.to_string())?;
-    let dir=dir.canonicalize().map_err(|e|e.to_string())?;
-    let id=uuid::Uuid::new_v4().to_string();
-    let partial=dir.join(format!("{id}.partial.mkv"));
-    let final_path=dir.join(format!("{id}.mkv"));
-    let target_fps=fps(&service.db);
-    let audio_path=dir.join(format!("{id}.partial.pcm"));
-    let muxed=dir.join(format!("{id}.audio.partial.mkv"));
     let mut audio=if audio_enabled(&service.db){
         match game_audio::GameAudio::prepare(pid,&audio_path){
             Ok(audio)=>Some(audio),
@@ -244,6 +249,8 @@ fn record()->Result<(),String>{
         return Err(if diagnostic.is_empty(){"Encoder failed; partial recording retained".into()}else{format!("Encoder failed; partial recording retained: {diagnostic}")});
     }
     if !diagnostic.is_empty(){log::warn!("Krysta encoder: {diagnostic}");}
+        (frames,capture_elapsed,audio_frames,capture_error)
+    };
     log::info!("Krysta recorder wrote {frames} frames in {:.2}s (target {target_fps} FPS)",capture_elapsed.as_secs_f64());
     // Mux AAC after capture, copying the NVENC video without re-encoding.
     // On any mux error keep the playable original video and the raw sidecar.
@@ -267,6 +274,58 @@ fn record()->Result<(),String>{
         crate::services::krysta_cloud::enqueue(&ctx,&hydra_cloud_save::model::GameId::new(&clip.shop,&clip.object_id));
     }
     Ok(())
+}
+/// The direct GPU backend is explicitly selected. A failed initialization
+/// is reported instead of silently falling back to a different capture mode.
+#[cfg(windows)]
+fn record_gpu(handle:&str,pid:u32,path:&Path,audio_path:&Path,fps:u32,want_audio:bool,still_game:&impl Fn()->bool)
+    ->Result<(u64,Duration,u64,Option<String>),String>{
+    let mut stream=hydra_capture::window_capture::WindowStream::start(handle).map_err(|e|e.to_string())?;
+    let mut audio=if want_audio{
+        match game_audio::GameAudio::prepare(pid,audio_path){
+            Ok(a)=>Some(a),Err(e)=>{log::warn!("Krysta GPU recording audio unavailable: {e}");None}
+        }
+    }else{None};
+    let mut encoder:Option<hydra_media::nvenc_recording::Encoder>=None;
+    let mut started=None::<Instant>;
+    let mut issue=None;
+    let interval=Duration::from_secs_f64(1.0/fps as f64);
+    let deadline=Instant::now()+Duration::from_secs(3);
+    let mut next=Instant::now();
+    while still_game(){
+        if started.is_none()&&Instant::now()>=deadline{return Err("GPU capture timed out".into());}
+        if started.is_some_and(|s|s.elapsed()>=Duration::from_secs(3600)){break;}
+        if let Some(a)=audio.as_mut(){
+            if started.is_some(){if let Err(e)=a.drain(){log::warn!("GPU game audio interrupted: {e}");audio=None;}}
+        }
+        let now=Instant::now();
+        if now<next{std::thread::sleep((next-now).min(Duration::from_millis(5)));continue;}
+        next=now+interval;
+        let result=stream.with_texture(interval,|device,texture,crop|{
+            if !still_game(){return Err("Game lost focus during GPU capture".into());}
+            if encoder.is_none(){
+                encoder=Some(hydra_media::nvenc_recording::Encoder::open(device,crop.width,crop.height,fps,path)?);
+                if !still_game(){return Err("Game lost focus during GPU encoder initialization".into());}
+                if let Some(a)=audio.as_mut(){if let Err(e)=a.start(){log::warn!("GPU game audio start failed: {e}");audio=None;}}
+                started=Some(Instant::now());
+                log::info!("Krysta recording backend: WGC D3D11 NVENC (no CPU readback)");
+            }
+            let elapsed=started.ok_or("GPU recording clock unavailable")?.elapsed();
+            encoder.as_mut().ok_or("GPU encoder unavailable")?.push(texture,crop.x,crop.y,crop.width,crop.height,elapsed.as_millis() as i64)
+        });
+        if let Err(e)=result{
+            if started.is_none(){return Err(e);}
+            issue=Some(e);
+            break;
+        }
+    }
+    let elapsed=started.ok_or("GPU recording cancelled before start")?.elapsed();
+    let audio_frames=audio.take().and_then(|a|match a.finish(){Ok(n)=>Some(n),Err(e)=>{log::warn!("GPU game audio finalization: {e}");None}}).unwrap_or(0);
+    // Keep the WGC apartment alive while flushing the D3D11 encoder.
+    let frames=encoder.ok_or("GPU encoder unavailable")?.finish()?;
+    drop(stream);
+    if frames==0||!std::fs::metadata(path).is_ok_and(|m|m.len()>0){return Err("GPU encoder produced no video".into());}
+    Ok((frames,elapsed,audio_frames,issue))
 }
 #[cfg(windows)]
 fn mux_audio(exe:&Path,video:&Path,audio:&Path,out:&Path,elapsed:Duration)->Result<(),String>{
@@ -316,7 +375,7 @@ fn open(path:&Path){
 }
 pub fn panel(cx:&mut Context<crate::pages::settings::SettingsPage>)->AnyElement{
     let db=app::db();let ready=executable().is_some();
-    let current=enabled(&db);let rate=fps(&db);let dxgi=dxgi_enabled(&db);let audio=audio_enabled(&db);
+    let current=enabled(&db);let rate=fps(&db);let dxgi=dxgi_enabled(&db);let audio=audio_enabled(&db);let gpu=gpu_enabled(&db);
     let status=if !ready{"krysta_recording_unavailable"}else{*STATUS.lock().unwrap_or_else(|e|e.into_inner())};
     let mut d=div().flex().flex_col().gap(px(10.)).p(px(12.))
         .child(tr("settings.krysta_recording"))
@@ -337,6 +396,10 @@ pub fn panel(cx:&mut Context<crate::pages::settings::SettingsPage>)->AnyElement{
         .child(div().text_size(px(theme::SMALL_SIZE)).text_color(hex(theme::MUTED)).child(tr("settings.krysta_recording_audio_hint")))
         .child(button("krysta-record-audio",ButtonTheme::Outline).disabled(!ready||ACTIVE.load(Ordering::Acquire)).label(tr(if audio{"settings.krysta_recording_audio_disable"}else{"settings.krysta_recording_audio_enable"})).on_click(cx.listener(|_,_,_,cx|{
             if !ACTIVE.load(Ordering::Acquire){let db=app::db();let _=db.put(AUDIO,&!audio_enabled(&db));cx.notify();}
+        })))
+        .child(div().text_size(px(theme::SMALL_SIZE)).text_color(hex(theme::MUTED)).child(tr("settings.krysta_recording_gpu_hint")))
+        .child(button("krysta-record-gpu",ButtonTheme::Outline).disabled(!ready||dxgi||ACTIVE.load(Ordering::Acquire)).label(tr(if gpu{"settings.krysta_recording_gpu_disable"}else{"settings.krysta_recording_gpu_enable"})).on_click(cx.listener(|_,_,_,cx|{
+            if !ACTIVE.load(Ordering::Acquire){let db=app::db();if !dxgi_enabled(&db){let _=db.put(GPU,&!gpu_enabled(&db));cx.notify();}}
         })))
         .child(button("krysta-record-folder",ButtonTheme::Outline).label(tr("settings.krysta_recording_folder")).on_click(cx.listener(|_,_,_,_|{if let Some(dir)=folder(){if std::fs::create_dir_all(&dir).is_ok(){open(&dir);}}})))
         .child(button("krysta-record-shots",ButtonTheme::Outline).label(tr("settings.krysta_recording_shots")).on_click(cx.listener(|_,_,_,_|super::open_screenshots_folder())))

@@ -1691,7 +1691,10 @@
     "krysta_recording_play": "Odtwórz",
     "krysta_recording_audio_hint": "Eksperymentalne przechwytywanie dźwięku procesu gry i jego procesów potomnych, bez mikrofonu. W razie błędu zapisze sam obraz. Domyślnie wyłączone.",
     "krysta_recording_audio_enable": "Włącz dźwięk gry",
-    "krysta_recording_audio_disable": "Wyłącz dźwięk gry"
+    "krysta_recording_audio_disable": "Wyłącz dźwięk gry",
+    "krysta_recording_gpu_hint": "Eksperymentalne WGC → D3D11 → NVENC bez kopiowania obrazu do RAM. Wymaga zgodnego GPU i FFmpeg; wyłącz DXGI, aby użyć tego trybu. W razie błędu wyłącz tryb GPU.",
+    "krysta_recording_gpu_enable": "Włącz bezpośrednie kodowanie GPU",
+    "krysta_recording_gpu_disable": "Wyłącz bezpośrednie kodowanie GPU"
   },
   "notifications": {
     "download_complete": "Pobieranie ukończone",

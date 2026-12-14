@@ -15,6 +15,8 @@ pub mod clip;
 // Windows: D3D11VA frames shared with the renderer as NV12 textures
 #[cfg(windows)]
 pub mod gpu_frames;
+#[cfg(windows)]
+pub mod nvenc_recording;
 pub mod images;
 pub mod sound;
 // PCM WAV clips (the achievement sound); `sound` decodes anything through FFmpeg.

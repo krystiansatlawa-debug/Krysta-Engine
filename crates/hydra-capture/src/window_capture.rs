@@ -393,6 +393,35 @@ mod wgc {
             Ok(stream)
         }
 
+        /// Borrow a GPU texture only for the lifetime of the captured frame.
+        /// The callback must copy it into its own GPU resource before returning.
+        pub fn with_texture<T>(
+            &mut self,
+            timeout: Duration,
+            consume: impl FnOnce(&ID3D11Device, &ID3D11Texture2D, crate::frame::Crop) -> Result<T, String>,
+        ) -> Result<Option<T>, String> {
+            let Some(capture) = next_frame(&self.pool, timeout) else { return Ok(None); };
+            let result = (|| {
+                let content = capture.ContentSize().map_err(|e| e.to_string())?;
+                let access: IDirect3DDxgiInterfaceAccess = capture.Surface()
+                    .and_then(|surface| surface.cast()).map_err(|e| e.to_string())?;
+                let texture: ID3D11Texture2D = unsafe { access.GetInterface() }.map_err(|e| e.to_string())?;
+                let mut desc = D3D11_TEXTURE2D_DESC::default();
+                unsafe { texture.GetDesc(&mut desc) };
+                if content.Width <= 0 || content.Height <= 0 ||
+                    content.Width as u32 > desc.Width || content.Height as u32 > desc.Height {
+                    return Err("Invalid or resized GPU capture frame".into());
+                }
+                let (width, height) = (content.Width as u32, content.Height as u32);
+                let crop = super::window_rects(&self.window)
+                    .and_then(|(outer, client)| frame::client_area_crop(outer, client, (width, height)))
+                    .unwrap_or(crate::frame::Crop { x: 0, y: 0, width, height });
+                consume(&self.device.device, &texture, crop).map(Some)
+            })();
+            let _ = capture.Close();
+            result
+        }
+
         /// Timeout is normal for unchanged content. Black video frames are valid.
         pub fn next(&mut self, timeout: Duration) -> Result<Option<Frame>, CaptureError> {
             let Some(capture) = next_frame(&self.pool, timeout) else { return Ok(None); };

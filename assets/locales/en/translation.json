@@ -2320,7 +2320,10 @@
     "krysta_recording_play": "Play",
     "krysta_recording_audio_hint": "Experimental audio capture from the game process tree only, no microphone. Video-only recording on failure. Disabled by default.",
     "krysta_recording_audio_enable": "Enable game audio",
-    "krysta_recording_audio_disable": "Disable game audio"
+    "krysta_recording_audio_disable": "Disable game audio",
+    "krysta_recording_gpu_hint": "Experimental WGC → D3D11 → NVENC without CPU pixel readback. Requires compatible GPU and FFmpeg; disable DXGI to use this mode. If it fails, turn GPU mode off.",
+    "krysta_recording_gpu_enable": "Enable direct GPU encoding",
+    "krysta_recording_gpu_disable": "Disable direct GPU encoding"
   },
   "notifications": {
     "download_complete": "Download complete",
