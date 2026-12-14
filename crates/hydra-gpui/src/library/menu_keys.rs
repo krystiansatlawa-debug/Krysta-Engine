@@ -248,7 +248,7 @@ impl LibraryPage {
                     sources.push(source);
                 }
                 // keep the menu order
-                let order = ["hydra", "steam", "epic"];
+                let order = ["hydra", "steam", "epic", "ubisoft", "rockstar"];
                 sources.sort_by_key(|s| order.iter().position(|o| o == s).unwrap_or(9));
                 self.filters_changed(true, true);
             }

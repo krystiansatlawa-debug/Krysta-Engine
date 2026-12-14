@@ -116,12 +116,12 @@ impl PageFilters {
             (Category::Pc, vec!["steam".to_string()])
         } else {
             let sources = parse_list(local_storage(db, "library-sources"));
-            let known: Vec<String> = ["hydra", "steam", "epic"]
+            let known: Vec<String> = ["hydra", "steam", "epic", "ubisoft", "rockstar"]
                 .iter()
                 .filter(|s| sources.iter().any(|v| v == *s))
                 .map(|s| s.to_string())
                 .collect();
-            let sources = if !known.is_empty() && known.len() < 3 {
+            let sources = if !known.is_empty() && known.len() < 5 {
                 known
             } else {
                 Vec::new()
@@ -186,21 +186,34 @@ pub fn available_sources(groups: &[Rc<Presentation>]) -> (Vec<&'static str>, boo
     available_sources_rc(groups)
 }
 
+// Preserve explicit provenance from Krysta 1.0.76, not guessed from a title.
+fn krysta_source(game: &library::LibraryGame) -> &'static str {
+    let source = library::game_source(game);
+    if source != "hydra" { return source; }
+    let id = game.str("objectId").unwrap_or_default();
+    if (game.shop() == "custom" && (id.starts_with("ubisoft-") || id.starts_with("ubi-owned-")))
+        || game.str("ubisoftLauncherId").is_some_and(|s| !s.is_empty())
+    {
+        "ubisoft"
+    } else if (game.shop() == "custom" && id.starts_with("rockstar-"))
+        || game.str("rockstarAchievementTitle").is_some_and(|s| !s.is_empty())
+    {
+        "rockstar"
+    } else { source }
+}
+
 fn available_sources_rc(groups: &[Rc<Presentation>]) -> (Vec<&'static str>, bool) {
     let mut set = HashSet::from(["hydra"]);
     let mut imported = false;
     for group in groups {
         for member in &group.members {
-            set.insert(library::game_source(member));
-            if member.0.get("hasActiveSteamImport") == Some(&Value::Bool(true))
-                || (member.shop() == "epic" && member.flag("hasActiveEpicImport"))
-            {
-                imported = true;
-            }
+            let source = krysta_source(member);
+            set.insert(source);
+            imported |= source != "hydra";
         }
     }
     (
-        ["hydra", "steam", "epic"]
+        ["hydra", "steam", "epic", "ubisoft", "rockstar"]
             .into_iter()
             .filter(|s| set.contains(s))
             .collect(),
@@ -245,7 +258,7 @@ fn filter_rc(
             sources.is_empty()
                 || p.members
                     .iter()
-                    .any(|m| sources.contains(library::game_source(m)))
+                    .any(|m| sources.contains(krysta_source(m)))
         })
         .cloned()
         .collect()

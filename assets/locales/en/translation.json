@@ -2244,7 +2244,9 @@
     "browser_notifications_blocked": "This browser blocks notifications for Hydra. Allow them in the site settings of your browser.",
     "start_page": "Start page",
     "open_on_library_page": "Open Hydra on the Library page",
-    "open_friends_panel_on_open": "Open the friends panel when Hydra opens"
+    "open_friends_panel_on_open": "Open the friends panel when Hydra opens",
+    "krysta_integrations_not_configured": "Hydra API or sign-in URL is not configured. Steam and Epic account linking requires a compatible service.",
+    "krysta_integrations_service_notice": "Steam and Epic account integrations use the Hydra account service. Epic also requires Legendary."
   },
   "notifications": {
     "download_complete": "Download complete",
@@ -2808,7 +2810,9 @@
     "view_grid": "Grid",
     "view_large": "Large",
     "krysta_uninstalled": "Not installed",
-    "krysta_uncategorized": "Uncategorized"
+    "krysta_uncategorized": "Uncategorized",
+    "library_ubisoft": "Ubisoft Connect",
+    "library_rockstar": "Rockstar Games"
   },
   "achievement": {
     "achievement_unlocked": "Achievement unlocked",

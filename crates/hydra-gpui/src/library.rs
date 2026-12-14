@@ -2769,6 +2769,7 @@ impl LibraryPage {
                     let glyph = match *s {
                         "steam" => ("bi-steam", 14.),
                         "epic" => ("epic-integration-logo", 14.),
+                        "ubisoft" | "rockstar" => ("gamepad-2", 16.),
                         _ => ("hydra-source", 16.),
                     };
                     let i = entries.len();

@@ -1048,6 +1048,12 @@ impl SettingsPage {
             .flex()
             .flex_col()
             .gap(px(16.))
+            .child(div().text_size(px(theme::SMALL_SIZE)).text_color(hex(theme::MUTED))
+                .child(if hydra_core::config::api_url().trim().is_empty() || hydra_core::config::auth_url().trim().is_empty() {
+                    t("krysta_integrations_not_configured")
+                } else {
+                    t("krysta_integrations_service_notice")
+                }))
             .child(column)
             // settings-context-panel__divider
             .child(div().h(px(1.)).flex_none().bg(theme::border()))
