@@ -1,5 +1,6 @@
 //! Opt-in Windows recorder prototype. Capture only the explicitly selected
-//! tracked foreground game, never the entire desktop as a fallback.
+//! tracked foreground game by default. Explicit fullscreen DXGI opt-in may
+//! capture overlays on the game monitor; never switch monitors automatically.
 //! A bounded writer and child watchdog prevent an encoder stall from
 //! blocking the UI. No automatic software fallback or microphone capture.
 use gpui::{AnyElement,Context,IntoElement,ParentElement,Styled,div,px,prelude::*};
@@ -9,6 +10,7 @@ use crate::{app::{self,tr},components::{button,ButtonTheme},theme::{self,hex}};
 use hydra_db::Db;
 const ENABLE:&str="krysta-recorder-enabled-v1";
 const FPS:&str="krysta-recorder-fps-v1";
+const DXGI:&str="krysta-recorder-dxgi-v1";
 const RECORDS:&str="krysta-recordings-v1";
 static ACTIVE:AtomicBool=AtomicBool::new(false);
 static STOP:AtomicBool=AtomicBool::new(false);
@@ -18,6 +20,7 @@ static STATUS:Mutex<&'static str>=Mutex::new("krysta_recording_idle");
 #[derive(Clone,Debug,Serialize,Deserialize)]
 struct Clip {id:String,shop:String,object_id:String,title:String,path:PathBuf,created:i64,frames:u64,elapsed_ms:u64,target_fps:u32}
 fn enabled(db:&Db)->bool{db.get(ENABLE).unwrap_or(false)}
+fn dxgi_enabled(db:&Db)->bool{db.get(DXGI).unwrap_or(false)}
 fn fps(db:&Db)->u32{if db.get::<u32>(FPS)==Some(60){60}else{30}}
 fn state(s:&'static str){if let Ok(mut status)=STATUS.lock(){*status=s;}}
 fn folder()->Option<PathBuf>{hydra_db::paths::native_user_data().map(|p|p.join("Recordings"))}
@@ -54,7 +57,7 @@ pub fn init(){
                 if down&&!held{
                     // Avoid double binding F9 to screenshot and video.
                     let hotkey=service.resolved().hotkey;
-                    if hotkey.key.eq_ignore_ascii_case("F9")&&!hotkey.ctrl&&!hotkey.alt&&!hotkey.shift{
+                    if !ACTIVE.load(Ordering::Acquire)&&hotkey.key.eq_ignore_ascii_case("F9")&&!hotkey.ctrl&&!hotkey.alt&&!hotkey.shift{
                         state("krysta_recording_error");
                     }else{toggle();}
                 }
@@ -83,6 +86,32 @@ fn toggle(){
     }).is_err(){ACTIVE.store(false,Ordering::Release);state("krysta_recording_error");}
 }
 #[cfg(windows)]
+enum RecordingStream {
+    Window(hydra_capture::window_capture::WindowStream),
+    Fullscreen(hydra_capture::desktop_duplication::FullscreenStream),
+}
+#[cfg(windows)]
+impl RecordingStream {
+    fn start(handle:&str, allow_dxgi:bool)->Result<Self,String>{
+        if allow_dxgi {
+            match hydra_capture::desktop_duplication::FullscreenStream::start(handle){
+                Ok(Some(stream))=>{log::info!("Krysta recording backend: fullscreen DXGI");return Ok(Self::Fullscreen(stream));}
+                Ok(None)=>{},
+                Err(error)=>log::warn!("Krysta DXGI unavailable, trying WGC: {error}"),
+            }
+        }
+        let stream=hydra_capture::window_capture::WindowStream::start(handle).map_err(|e|e.to_string())?;
+        log::info!("Krysta recording backend: window WGC");
+        Ok(Self::Window(stream))
+    }
+    fn next(&mut self, timeout:Duration)->Result<Option<hydra_capture::Frame>,String>{
+        match self{
+            Self::Window(stream)=>stream.next(timeout).map_err(|e|e.to_string()),
+            Self::Fullscreen(stream)=>stream.next(timeout),
+        }
+    }
+}
+#[cfg(windows)]
 fn record()->Result<(),String>{
     use std::{io::{Read,Write},process::{Command,Stdio},sync::{Arc,mpsc}};
     use std::os::windows::process::CommandExt;
@@ -94,8 +123,13 @@ fn record()->Result<(),String>{
     let still_game=||!STOP.load(Ordering::Acquire)&&!QUIT.load(Ordering::Acquire)&&service.is_running(&target.game_key)
         &&hydra_capture::foreground::foreground_window().is_some_and(|w|w.window_handle.as_deref()==Some(handle.as_str())&&w.process_id==Some(pid));
     if !still_game(){return Err("Game not active".into());}
-    let mut stream=hydra_capture::window_capture::WindowStream::start(&handle).map_err(|e|e.to_string())?;
-    let first=stream.next(Duration::from_secs(3)).map_err(|e|e.to_string())?.ok_or("Recording stream timed out")?;
+    let mut stream=RecordingStream::start(&handle,dxgi_enabled(&service.db))?;
+    let startup_deadline=Instant::now()+Duration::from_secs(3);
+    let first=loop{
+        if !still_game(){return Err("Game lost focus during capture startup".into());}
+        if Instant::now()>=startup_deadline{return Err("Recording stream timed out".into());}
+        if let Some(frame)=stream.next(Duration::from_millis(100))?{break frame;}
+    };
     if !still_game(){return Err("Game lost focus during capture startup".into());}
     let (width,height)=(first.width,first.height);
     let bytes=(width as usize).checked_mul(height as usize).and_then(|n|n.checked_mul(4)).ok_or("Invalid frame size")?;
@@ -227,7 +261,7 @@ fn open(path:&Path){
 }
 pub fn panel(cx:&mut Context<crate::pages::settings::SettingsPage>)->AnyElement{
     let db=app::db();let ready=executable().is_some();
-    let current=enabled(&db);let rate=fps(&db);
+    let current=enabled(&db);let rate=fps(&db);let dxgi=dxgi_enabled(&db);
     let status=if !ready{"krysta_recording_unavailable"}else{*STATUS.lock().unwrap_or_else(|e|e.into_inner())};
     let mut d=div().flex().flex_col().gap(px(10.)).p(px(12.))
         .child(tr("settings.krysta_recording"))
@@ -240,6 +274,10 @@ pub fn panel(cx:&mut Context<crate::pages::settings::SettingsPage>)->AnyElement{
         .child(tr("settings.krysta_recording_fps"))
         .child(button("krysta-record-fps",ButtonTheme::Outline).label(format!("{rate} FPS")).disabled(ACTIVE.load(Ordering::Acquire)).on_click(cx.listener(|_,_,_,cx|{
             let db=app::db();let value=if fps(&db)==60{30u32}else{60u32};let _=db.put(FPS,&value);cx.notify();
+        })))
+        .child(div().text_size(px(theme::SMALL_SIZE)).text_color(hex(theme::MUTED)).child(tr("settings.krysta_recording_dxgi_hint")))
+        .child(button("krysta-record-dxgi",ButtonTheme::Outline).disabled(!ready||ACTIVE.load(Ordering::Acquire)).label(tr(if dxgi{"settings.krysta_recording_dxgi_disable"}else{"settings.krysta_recording_dxgi_enable"})).on_click(cx.listener(|_,_,_,cx|{
+            if !ACTIVE.load(Ordering::Acquire){let db=app::db();let _=db.put(DXGI,&!dxgi_enabled(&db));cx.notify();}
         })))
         .child(button("krysta-record-folder",ButtonTheme::Outline).label(tr("settings.krysta_recording_folder")).on_click(cx.listener(|_,_,_,_|{if let Some(dir)=folder(){if std::fs::create_dir_all(&dir).is_ok(){open(&dir);}}})))
         .child(button("krysta-record-shots",ButtonTheme::Outline).label(tr("settings.krysta_recording_shots")).on_click(cx.listener(|_,_,_,_|super::open_screenshots_folder())))

@@ -1680,7 +1680,10 @@
     "krysta_recording_recent": "Ostatnie nagrania",
     "krysta_recording_refresh": "Odśwież",
     "krysta_recording_none": "Brak nagrań",
-    "krysta_recording_fps": "Docelowa liczba FPS (nie gwarantowana)"
+    "krysta_recording_fps": "Docelowa liczba FPS (nie gwarantowana)",
+    "krysta_recording_dxgi_hint": "Opcjonalne DXGI dla gier pełnoekranowych (SDR). Nagrywa monitor gry, więc powiadomienia i nakładki mogą być widoczne. Domyślnie wyłączone.",
+    "krysta_recording_dxgi_enable": "Włącz pełnoekranowe DXGI",
+    "krysta_recording_dxgi_disable": "Wyłącz pełnoekranowe DXGI"
   },
   "notifications": {
     "download_complete": "Pobieranie ukończone",

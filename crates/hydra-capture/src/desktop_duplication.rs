@@ -261,6 +261,10 @@ mod platform {
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
         unsafe {
             context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+            if mapped.pData.is_null() || (mapped.RowPitch as usize) < row_length {
+                context.Unmap(staging, 0);
+                return Err(Error::from(E_POINTER));
+            }
             for row in 0..height as usize {
                 let start = (mapped.pData as *const u8).add(row * mapped.RowPitch as usize);
                 pixels.extend_from_slice(std::slice::from_raw_parts(start, row_length));
@@ -316,6 +320,72 @@ mod platform {
         }))
     }
 
+    /// Persistent desktop duplication for explicitly enabled fullscreen video.
+    /// A frame is accepted only while the same window covers the same monitor.
+    /// OS notifications and other overlays on that monitor can appear in video.
+    pub struct FullscreenStream {
+        duplication: IDXGIOutputDuplication,
+        staging: ID3D11Texture2D,
+        capture: CaptureDevice,
+        monitor: HMONITOR,
+        window: String,
+        width: u32,
+        height: u32,
+        _thread_bound: std::marker::PhantomData<std::rc::Rc<()>>,
+    }
+
+    impl FullscreenStream {
+        pub fn start(window: &str) -> std::result::Result<Option<Self>, String> {
+            Self::open(window).map_err(|e| e.to_string())
+        }
+
+        fn open(window: &str) -> Result<Option<Self>> {
+            let Some(monitor) = find_covered_monitor(window) else { return Ok(None); };
+            let Some((adapter, output)) = find_output(monitor)? else { return Ok(None); };
+            if is_hdr_output(&output) { return Ok(None); }
+            let adapter_id = unsafe { adapter.GetDesc1()? }.AdapterLuid;
+            let capture = create_capture_device(&adapter, adapter_id)?;
+            let duplication = unsafe {
+                output.cast::<IDXGIOutput1>()?.DuplicateOutput(&capture.device)?
+            };
+            let desc = unsafe { duplication.GetDesc() };
+            if desc.ModeDesc.Format != DXGI_FORMAT_B8G8R8A8_UNORM ||
+                !(desc.Rotation == DXGI_MODE_ROTATION_IDENTITY ||
+                    desc.Rotation == DXGI_MODE_ROTATION_UNSPECIFIED) {
+                return Ok(None);
+            }
+            let (width, height) = (desc.ModeDesc.Width, desc.ModeDesc.Height);
+            if !(2..=3840).contains(&width) || !(2..=2160).contains(&height) {
+                return Ok(None);
+            }
+            let staging = create_staging_texture(&capture.device, width, height)?;
+            if find_covered_monitor(window) != Some(monitor) { return Ok(None); }
+            Ok(Some(Self {
+                duplication, staging, capture, monitor, window: window.to_owned(),
+                width, height, _thread_bound: std::marker::PhantomData,
+            }))
+        }
+
+        pub fn next(&mut self, timeout: std::time::Duration) -> std::result::Result<Option<DesktopFrame>, String> {
+            if find_covered_monitor(&self.window) != Some(self.monitor) {
+                return Err("Fullscreen game no longer covers the selected monitor".into());
+            }
+            let timeout_ms = timeout.as_millis().clamp(1, 150) as u32;
+            match copy_next_frame(&self.duplication, &self.capture.context, &self.staging, timeout_ms) {
+                Ok(0) => return Ok(None), // cursor-only update
+                Ok(_) => {}
+                Err(error) if error.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(None),
+                Err(error) => return Err(format!("DXGI recording: {error}")),
+            }
+            let pixels = read_staging_pixels(&self.capture.context, &self.staging, self.width, self.height)
+                .map_err(|e| e.to_string())?;
+            if find_covered_monitor(&self.window) != Some(self.monitor) {
+                return Err("Fullscreen game lost monitor coverage during capture".into());
+            }
+            Ok(Some(DesktopFrame { width: self.width, height: self.height, pixels }))
+        }
+    }
+
     pub fn capture_window_monitor(window_handle: &str) -> Result<Option<DesktopFrame>> {
         let Some(monitor) = find_covered_monitor(window_handle) else {
             return Ok(None);
@@ -348,6 +418,9 @@ mod platform {
             .take();
     }
 }
+
+#[cfg(windows)]
+pub use platform::FullscreenStream;
 
 #[cfg(windows)]
 pub fn capture_window_monitor(window_handle: &str) -> Result<Option<DesktopFrame>, String> {

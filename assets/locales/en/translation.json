@@ -2309,7 +2309,10 @@
     "krysta_recording_recent": "Recent recordings",
     "krysta_recording_refresh": "Refresh",
     "krysta_recording_none": "No recordings",
-    "krysta_recording_fps": "Target FPS (not guaranteed)"
+    "krysta_recording_fps": "Target FPS (not guaranteed)",
+    "krysta_recording_dxgi_hint": "Optional DXGI for fullscreen SDR games. Captures the game monitor, so notifications and overlays may appear. Disabled by default.",
+    "krysta_recording_dxgi_enable": "Enable fullscreen DXGI",
+    "krysta_recording_dxgi_disable": "Disable fullscreen DXGI"
   },
   "notifications": {
     "download_complete": "Download complete",
