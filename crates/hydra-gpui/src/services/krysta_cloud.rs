@@ -61,12 +61,13 @@ pub fn start_worker(){
                 let now=chrono::Utc::now().timestamp_millis();
                 let Some((key,p))=cloud::pending(&ctx.db).into_iter()
                     .filter(|(_,p)|p.due<=now).min_by_key(|(_,p)|p.due)else{continue;};
-                let Some((shop,object))=key.split_once(':')else{cloud::finish_pending(&ctx.db,&key);continue;};
+                let Some((shop,object))=key.split_once(':')else{cloud::finish_pending(&ctx.db,&key,&p);continue;};
                 let id=GameId::new(shop,object);
-                if !cloud::enabled(&ctx.db,&id){cloud::finish_pending(&ctx.db,&key);continue;}
+                if !cloud::enabled(&ctx.db,&id){cloud::finish_pending(&ctx.db,&key,&p);continue;}
                 if hydra_core::test_mode::block("Krysta queued backup"){continue;}
                 let paused=||super::games::any_running();
                 let pulled=cloud::transport::pull(&ctx,&id,std::time::Duration::from_secs(90),&paused);
+                if let Err(e)=&pulled{log::warn!("Krysta remote pull pending: {e}");}
                 let result=cloud::backup(&ctx,&id,&paused);
                 let (status,retry)=match result{
                     Ok("busy")=>("busy",true),
@@ -78,15 +79,15 @@ pub fn start_worker(){
                                 let remote_media=cloud::transport::sync_media(&ctx,&id,&paused);
                                 if media.is_err()||remote_media.is_err(){("remote-pending",true)}else{(if status=="conflict"{"conflict"}else{"uploaded"},false)}
                             },
-                            Ok(false)=>(status,media.is_err()),
+                            Ok(false)=>if media.is_err(){("error",true)}else{(status,false)},
                             Err(_)=>("remote-pending",true),
                         }
                     },
                     Err(e)=>{log::warn!("Krysta queued backup: {e}");let _=backup_assets(&ctx,&id);("error",true)}
                 };
-                cloud::set_status(&ctx.db,&id,status);
-                if retry{cloud::defer_pending(&ctx.db,&key,p);}else{cloud::finish_pending(&ctx.db,&key);}
-                ui_thread::invoke(|cx|{crate::shell::reload_library(cx);});
+                if cloud::complete_pending(&ctx.db,&id,&p,status,retry){
+                    ui_thread::invoke(|cx|{crate::shell::reload_library(cx);});
+                }
             }
         }).ok();
     });
@@ -115,7 +116,7 @@ pub fn sync(ctx:&Ctx,id:&GameId){
     let result=cloud::backup(ctx,id,&paused);
     let status=match result{Ok(s)=>s,Err(e)=>{log::warn!("Krysta backup: {e}");"error"}};
     cloud::set_status(&ctx.db,id,status);
-    if status=="busy"||status=="error"||cloud::transport::config(&ctx.db).is_some(){enqueue(ctx,id);}
+    if status=="busy"||status=="error"||cloud::media_enabled(&ctx.db)||cloud::transport::config(&ctx.db).is_some(){enqueue(ctx,id);}
     ui_thread::invoke(|cx|{crate::shell::reload_library(cx);});
 }
 pub fn settings_panel(cx:&mut Context<crate::pages::settings::SettingsPage>)->AnyElement{

@@ -1,3 +1,10 @@
 # Stage 7 follow-up: queue, media and old paths
 
 Preserves per-game custom save directories from imported legacy database without enabling backup automatically. Native rules plus official Ludusavi and previous Krysta secondary manifest are queried with separate caches, deduplicating files. Private provider queues post-exit and environment-change backups in persistent DB, processes sequentially when idle with bounded retry/backoff, and exposes manual sync. Optional media backup stores achievement unlock metadata, visible local screenshots, account-matched souvenir files and local custom artwork by content hash, without auth data. Does not yet import/reconcile media, cloud-only artwork, or recordings (stage 8 recorder). Existing local snapshots remain immutable; status means verified in the selected folder, not uploaded by a cloud client. Direct Google OAuth and Synology API are still not ported. All code uncompiled and untested; no workflow/release started.
+
+## Queue reliability review
+
+- Persist a fresh revision per enqueue; a stale worker cannot delete, defer or mark a newer revision completed. Older serialized queue entries remain readable. Queue changes use a dedicated short lock, separate from file/network operations.
+- Retain failed jobs after prolonged outages; retry delay is capped at one hour, with new requests resetting the delay. No silent discard after eight failures. Disabled games and malformed keys can still be removed, only if the observed job is current.
+- Queue media backup for local-folder providers as well as remote providers, including manual sync. Local media failure is no longer reported as a successful completed save backup. Added pure queue tests (not run).
+- Queue result/status are separate DB writes; not a crash-atomic transaction. Historical immutable snapshots remain; automatic save restoration is still limited to one valid manual-folder snapshot into an empty directory. Media recovery is an export, not automatic platform achievement restoration. Rclone/network and Windows runtime validation remain outstanding. No build, test execution or release.

@@ -352,20 +352,84 @@ const MEDIA:&str="krysta-folder-cloud-media-v1";
 const PENDING:&str="krysta-folder-cloud-pending-v1";
 pub fn media_enabled(db:&Db)->bool{db.get(MEDIA).unwrap_or(false)}
 pub fn set_media(db:&Db,value:bool)->Result<(),String>{db.put(MEDIA,&value).map_err(|e|e.to_string())}
-#[derive(Clone,Debug,Serialize,Deserialize)]
-pub struct Pending {pub attempts:u32,pub due:i64}
+// Separate from the file operation lock: callers can enqueue while the
+// worker is transferring data, without blocking on disk/network I/O.
+static QUEUE_LOCK:Mutex<()>=Mutex::new(());
+#[derive(Clone,Debug,PartialEq,Eq,Serialize,Deserialize)]
+pub struct Pending {
+    pub attempts:u32,
+    pub due:i64,
+    // Existing persisted jobs deserialize with an empty revision.
+    #[serde(default)]
+    revision:String,
+}
 pub fn queue(db:&Db,id:&GameId){
-    if enabled(db,id)&&db.get_in::<Pending>(PENDING,&id.level_key()).is_none(){
-        let _=db.put_in(PENDING,&id.level_key(),&Pending{attempts:0,due:0});
+    let _guard=QUEUE_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    if !enabled(db,id){return;}
+    let job=Pending{attempts:0,due:0,revision:uuid::Uuid::new_v4().to_string()};
+    match db.put_in(PENDING,&id.level_key(),&job){
+        Ok(_)=>set_status(db,id,"pending"),
+        Err(e)=>log::error!("Krysta Cloud could not persist queue entry: {e}"),
     }
 }
 pub fn pending(db:&Db)->Vec<(String,Pending)>{db.entries(PENDING).unwrap_or_default()}
-pub fn finish_pending(db:&Db,key:&str){let _=db.delete_in(PENDING,key);}
-pub fn defer_pending(db:&Db,key:&str,mut pending:Pending){
-    pending.attempts=pending.attempts.saturating_add(1);
-    if pending.attempts>=8{finish_pending(db,key);return;}
-    pending.due=chrono::Utc::now().timestamp_millis()+15000i64*(1i64<<pending.attempts.min(8));
-    let _=db.put_in(PENDING,key,&pending);
+/// Remove only the exact revision the worker observed, never newer work.
+pub fn finish_pending(db:&Db,key:&str,expected:&Pending){
+    let _guard=QUEUE_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    if db.get_in::<Pending>(PENDING,key).as_ref()==Some(expected){
+        if let Err(e)=db.delete_in(PENDING,key){log::error!("Krysta Cloud queue removal: {e}");}
+    }
+}
+fn retry_delay_ms(attempts:u32)->i64{
+    (15000i64*(1i64<<attempts.min(8))).min(3600000)
+}
+/// Atomically with respect to other queue calls, complete the observed job.
+/// Keep failures persisted indefinitely with a capped delay, rather than
+/// dropping them after a long outage. A new request resets backoff.
+pub fn complete_pending(db:&Db,id:&GameId,expected:&Pending,status:&str,retry:bool)->bool{
+    let _guard=QUEUE_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let key=id.level_key();
+    if db.get_in::<Pending>(PENDING,&key).as_ref()!=Some(expected){return false;}
+    if !enabled(db,id){
+        if let Err(e)=db.delete_in(PENDING,&key){log::error!("Krysta Cloud queue removal: {e}");}
+        return false;
+    }
+    let result=if retry{
+        let mut next=expected.clone();
+        next.attempts=next.attempts.saturating_add(1);
+        next.due=chrono::Utc::now().timestamp_millis().saturating_add(retry_delay_ms(next.attempts));
+        db.put_in(PENDING,&key,&next).map(|_|()).map_err(|e|e.to_string())
+    }else{
+        db.delete_in(PENDING,&key).map(|_|()).map_err(|e|e.to_string())
+    };
+    match result{
+        Ok(_)=>{set_status(db,id,status);true},
+        Err(e)=>{log::error!("Krysta Cloud could not persist queue result: {e}");false}
+    }
+}
+
+#[cfg(test)]
+mod queue_tests{
+    use super::*;
+    #[test]
+    fn old_queue_entries_remain_readable(){
+        let old:Pending=serde_json::from_str(r#"{"attempts":7,"due":42}"#).unwrap();
+        assert_eq!(old.attempts,7);
+        assert!(old.revision.is_empty());
+    }
+    #[test]
+    fn retry_is_capped_and_never_expires(){
+        assert_eq!(retry_delay_ms(1),30000);
+        assert_eq!(retry_delay_ms(8),3600000);
+        assert_eq!(retry_delay_ms(u32::MAX),3600000);
+    }
+    #[test]
+    fn newer_revision_differs(){
+        let old=Pending{attempts:0,due:0,revision:"old".into()};
+        let mut new=old.clone();
+        new.revision="new".into();
+        assert_ne!(old,new);
+    }
 }
 /// Only explicitly selected media, never account credentials or the full DB.
 /// Each blob is addressed by its content and kept separately from save data.
