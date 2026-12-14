@@ -1,0 +1,69 @@
+name: Publish Krysta Engine 1.0.77
+on:
+  push:
+    branches:
+      - migration/v1.0.77-clean
+    paths:
+      - '.github/workflows/krysta-publish-1.0.77.yml'
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: krysta-release-v1.0.77
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      BUILD_SHA: e193e9c3471bc3329bda1e421acd05f16e3c930e
+      RUN_ID: '49371388575'
+      ARTIFACT_ID: '16806445837'
+      ARTIFACT_SHA: 54b2fc648c72f994e5e7d21662d7dd16d30e01c65a460e0296e11bb372aa7364
+    steps:
+      - name: Verify completed Windows build and immutable artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/actions/runs/$RUN_ID" | jq -e --arg sha "$BUILD_SHA" '.status == "completed" and .conclusion == "success" and .head_sha == $sha and .head_branch == "migration/v1.0.77-clean"'
+          gh api "repos/$GH_REPO/actions/artifacts/$ARTIFACT_ID" | jq -e --arg sha "$BUILD_SHA" --arg digest "sha256:$ARTIFACT_SHA" --argjson run "$RUN_ID" '.expired == false and .name == "Krysta-Engine-1.0.77-windows-x64-test" and .digest == $digest and .workflow_run.id == $run and .workflow_run.head_sha == $sha'
+          gh api "repos/$GH_REPO/actions/artifacts/$ARTIFACT_ID/zip" > build-artifact.zip
+          echo "$ARTIFACT_SHA  build-artifact.zip" | sha256sum --check
+          python3 - <<'PY'
+          import zipfile, shutil
+          expected = 'Hydra-Neo-1.0.77-e193e9c-windows-x64.zip'
+          with zipfile.ZipFile('build-artifact.zip') as archive:
+              files = [x for x in archive.infolist() if not x.is_dir()]
+              assert len(files) == 1, 'Unexpected artifact contents'
+              entry = files[0]
+              assert entry.filename == expected and 0 < entry.file_size < 500_000_000
+              with archive.open(entry) as source, open('Krysta-Engine-1.0.77-windows-x64.zip', 'xb') as dest:
+                  shutil.copyfileobj(source, dest)
+          with zipfile.ZipFile('Krysta-Engine-1.0.77-windows-x64.zip') as package:
+              assert any(x.filename.endswith('/rclone/rclone.exe') for x in package.infolist()), 'Missing Rclone'
+              assert any(x.filename.endswith('/Hydra Neo.exe') for x in package.infolist()), 'Missing launcher'
+          PY
+          sha256sum Krysta-Engine-1.0.77-windows-x64.zip > SHA256SUMS.txt
+      - name: Publish release without modifying stable update channel
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view v1.0.77 >/dev/null 2>&1; then
+            echo "Release already exists; refusing to replace assets"
+            exit 1
+          fi
+          cat > RELEASE-NOTES.md <<'EOF'
+          ## Krysta Engine 1.0.77 — wersja przejściowa
+
+          - Nowa baza launchera i optymalizacje biblioteki.
+          - Krysta Cloud V2: prywatne kopie zapisów, migracja części starszych kopii, odzyskiwanie i transport Rclone (Google Drive / Synology).
+          - Nowy rejestrator Windows z opcjami NVENC i eksperymentalnym dźwiękiem oraz galerią nagrań.
+          - Import lokalnych bibliotek platform; pełna synchronizacja osiągnięć Ubisoft, Rockstar i GOG nie jest jeszcze dostępna.
+
+          **Windows x64, paczka przenośna ZIP.** Rozpakuj do oddzielnego katalogu; przed uruchomieniem zachowaj kopię danych poprzedniej wersji. Rclone i FFmpeg są dołączone do paczki.
+
+          Kompilacja i pakowanie zakończone sukcesem. Nie zweryfikowano działania na rzeczywistym komputerze, logowania do platform, transferów chmurowych ani wydajności nagrywania. To wydanie przedpremierowe do testów, nie zastępuje stabilnego kanału aktualizacji.
+          EOF
+          gh release create v1.0.77 Krysta-Engine-1.0.77-windows-x64.zip SHA256SUMS.txt --target "$BUILD_SHA" --title "Krysta Engine 1.0.77 - Windows x64" --notes-file RELEASE-NOTES.md --prerelease --latest=false
