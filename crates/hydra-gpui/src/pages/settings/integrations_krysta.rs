@@ -23,6 +23,20 @@ pub(super) fn panel(cx: &mut Context<SettingsPage>) -> AnyElement {
                 start(cx);
                 cx.notify();
             })))
+        .child(button("krysta-ubisoft-site", ButtonTheme::Outline)
+            .label(tr("settings.krysta_ubisoft_open"))
+            .on_click(cx.listener(|_, _, _, _| {
+                crate::services::checkout::open_external("https://connect.ubisoft.com/");
+            })))
+        .child(button("krysta-ubisoft-cache", ButtonTheme::Outline)
+            .disabled(busy || !cfg!(windows))
+            .label(tr("settings.krysta_ubisoft_cache_import"))
+            .on_click(cx.listener(|_, _, _, cx| {
+                start_ubisoft_cache(cx);
+                cx.notify();
+            })))
+        .child(div().text_size(px(theme::SMALL_SIZE)).text_color(hex(theme::MUTED))
+            .child(tr("settings.krysta_ubisoft_cache_hint")))
         .child(button("krysta-owned-import", ButtonTheme::Outline)
             .disabled(busy)
             .label(tr("settings.krysta_owned_import"))
@@ -33,6 +47,31 @@ pub(super) fn panel(cx: &mut Context<SettingsPage>) -> AnyElement {
         .child(div().text_size(px(theme::SMALL_SIZE)).text_color(hex(theme::MUTED))
             .child(tr("settings.krysta_owned_import_hint")))
         .into_any_element()
+}
+
+fn start_ubisoft_cache(cx: &mut App) {
+    if !cfg!(windows) || BUSY.swap(true, Ordering::AcqRel) { return; }
+    let db = app::db();
+    crate::ui_thread::spawn_local(cx, move || {
+        let result = hydra_core::ubisoft_cache::read_local().and_then(|games| {
+            let entries = games.into_iter().map(|g| owned::Entry {
+                platform: "ubisoft".into(), id: g.id.to_string(), title: g.title,
+            }).collect();
+            owned::import(&db, entries)
+        });
+        BUSY.store(false, Ordering::Release);
+        result
+    }, |result, cx| {
+        crate::shell::reload_library(cx);
+        if let Some(entity) = super::entity(cx) { entity.update(cx, |_, cx| cx.notify()); }
+        match result {
+            Ok((found, added, skipped)) => toast::success(tr_with("settings.krysta_local_scan_done", &[
+                ("found", found.to_string().into()), ("added", added.to_string().into()),
+                ("skipped", skipped.to_string().into())
+            ]), cx),
+            Err(_) => toast::error(tr("settings.krysta_ubisoft_cache_error"), cx),
+        }
+    });
 }
 
 fn start_owned_import(cx: &mut App) {

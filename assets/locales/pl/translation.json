@@ -1627,7 +1627,11 @@
     "krysta_local_scan_windows": "Wykrywanie dostępne na Windows.",
     "krysta_owned_import": "Importuj listę posiadanych gier (JSON)",
     "krysta_owned_import_hint": "Import ręczny Ubisoft, Rockstar i GOG, również gier niezainstalowanych. Plik zawiera tylko platformę, identyfikator i tytuł; nie potwierdza własności na serwerze.",
-    "krysta_owned_import_error": "Nie udało się odczytać listy gier. Sprawdź format JSON."
+    "krysta_owned_import_error": "Nie udało się odczytać listy gier. Sprawdź format JSON.",
+    "krysta_ubisoft_open": "Otwórz oficjalny Ubisoft Connect",
+    "krysta_ubisoft_cache_import": "Importuj lokalny katalog Ubisoft",
+    "krysta_ubisoft_cache_hint": "Uruchom i zaloguj się w oficjalnym kliencie Ubisoft Connect, następnie odśwież jego bibliotekę. Import odczytuje starszy, niezaszyfrowany katalog klienta; może zawierać gry, których nie posiadasz. Nie potwierdza logowania ani własności.",
+    "krysta_ubisoft_cache_error": "Nie znaleziono obsługiwanego katalogu Ubisoft lub nie udało się go odczytać. Nowsze zaszyfrowane katalogi nie są obsługiwane."
   },
   "notifications": {
     "download_complete": "Pobieranie ukończone",

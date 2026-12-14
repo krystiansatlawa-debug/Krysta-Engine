@@ -2256,7 +2256,11 @@
     "krysta_local_scan_windows": "Detection is available on Windows.",
     "krysta_owned_import": "Import owned games list (JSON)",
     "krysta_owned_import_hint": "Manual Ubisoft, Rockstar and GOG import, including uninstalled games. The file contains platform, ID and title only; ownership is not verified by a server.",
-    "krysta_owned_import_error": "Could not read the games list. Check the JSON format."
+    "krysta_owned_import_error": "Could not read the games list. Check the JSON format.",
+    "krysta_ubisoft_open": "Open official Ubisoft Connect",
+    "krysta_ubisoft_cache_import": "Import local Ubisoft catalogue",
+    "krysta_ubisoft_cache_hint": "Sign in and refresh the library in the official Ubisoft Connect client first. This reads its older unencrypted catalogue, which can include games you do not own. It does not confirm sign-in or ownership.",
+    "krysta_ubisoft_cache_error": "No supported Ubisoft catalogue could be read. Newer encrypted catalogues are not supported."
   },
   "notifications": {
     "download_complete": "Download complete",

@@ -7,9 +7,9 @@ use std::collections::HashSet;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Entry {
-    platform: String,
-    id: String,
-    title: String,
+    pub(super) platform: String,
+    pub(super) id: String,
+    pub(super) title: String,
 }
 pub(super) fn parse(text: &str) -> Result<Vec<Entry>, String> {
     let entries: Vec<Entry> = serde_json::from_str(text).map_err(|_| "Invalid library JSON".to_owned())?;
@@ -35,7 +35,15 @@ pub(super) fn import(db: &Db, entries: Vec<Entry>) -> Result<(usize,usize,usize)
         for e in entries {
             let id = format!("{}-{}", e.platform, e.id);
             let key = keys::game("custom", &id);
-            if !seen.insert(key.clone()) || rows.iter().any(|(k, row)| {
+            // Legacy account imports sometimes have a hashed object ID. Avoid
+            // duplicating those records when the matching title is already present.
+            let comparable = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+            let legacy_ubisoft = e.platform == "ubisoft" && rows.iter().any(|(_, row)| {
+                row.get("shop").and_then(Value::as_str) == Some("custom")
+                    && row.get("objectId").and_then(Value::as_str).is_some_and(|id| id.starts_with("ubi-owned-"))
+                    && row.get("title").and_then(Value::as_str).is_some_and(|t| comparable(t) == comparable(&e.title))
+            });
+            if legacy_ubisoft || !seen.insert(key.clone()) || rows.iter().any(|(k, row)| {
                 k == &key || (row.get("krystaPlatform").and_then(Value::as_str)==Some(e.platform.as_str())
                 && row.get("krystaPlatformId").and_then(Value::as_str)==Some(e.id.as_str()))
                 || (e.platform=="ubisoft" && row.get("ubisoftLauncherId").and_then(Value::as_str)==Some(e.id.as_str()))
