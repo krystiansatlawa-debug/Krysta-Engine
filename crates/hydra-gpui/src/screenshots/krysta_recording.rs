@@ -4,7 +4,7 @@
 //! blocking the UI. No automatic software fallback or microphone capture.
 use gpui::{AnyElement,Context,IntoElement,ParentElement,Styled,div,px,prelude::*};
 use serde::{Deserialize,Serialize};
-use std::{path::{Path,PathBuf},sync::atomic::{AtomicBool,AtomicU32,Ordering},sync::{Mutex,Once},time::{Duration,Instant}};
+use std::{path::{Path,PathBuf},sync::atomic::{AtomicBool,Ordering},sync::{Mutex,Once},time::{Duration,Instant}};
 use crate::{app::{self,tr},components::{button,ButtonTheme},theme::{self,hex}};
 use hydra_db::Db;
 const ENABLE:&str="krysta-recorder-enabled-v1";
@@ -20,7 +20,7 @@ struct Clip {id:String,shop:String,object_id:String,title:String,path:PathBuf,cr
 fn enabled(db:&Db)->bool{db.get(ENABLE).unwrap_or(false)}
 fn fps(db:&Db)->u32{if db.get::<u32>(FPS)==Some(60){60}else{30}}
 fn state(s:&'static str){if let Ok(mut status)=STATUS.lock(){*status=s;}}
-fn folder()->Option<PathBuf>{hydra_db::paths::native_user_data().ok().map(|p|p.join("Recordings"))}
+fn folder()->Option<PathBuf>{hydra_db::paths::native_user_data().map(|p|p.join("Recordings"))}
 fn executable()->Option<PathBuf>{
     if !cfg!(windows){return None;}
     let exe=std::env::current_exe().ok()?.parent()?.join("ffmpeg.exe");
@@ -136,6 +136,7 @@ fn record()->Result<(),String>{
             Err(mpsc::TrySendError::Disconnected(_))=>break,
         }
     }
+    let capture_elapsed=started.elapsed();
     drop(tx);
     let deadline=Instant::now()+Duration::from_secs(8);
     let success=loop{
@@ -149,7 +150,7 @@ fn record()->Result<(),String>{
     let frames=written.load(Ordering::Relaxed);
     if !success||!writer_ok||frames==0||!std::fs::metadata(&partial).is_ok_and(|m|m.len()>0){return Err("Encoder failed; partial recording retained".into());}
     std::fs::rename(&partial,&final_path).map_err(|e|e.to_string())?;
-    let clip=Clip{id:id.clone(),shop:target.shop.clone(),object_id:target.object_id.clone(),title:target.title,path:final_path,created:chrono::Utc::now().timestamp_millis(),frames,elapsed_ms:started.elapsed().as_millis() as u64,target_fps};
+    let clip=Clip{id:id.clone(),shop:target.shop.clone(),object_id:target.object_id.clone(),title:target.title,path:final_path,created:chrono::Utc::now().timestamp_millis(),frames,elapsed_ms:capture_elapsed.as_millis() as u64,target_fps};
     service.db.put_in(RECORDS,&id,&clip).map_err(|e|e.to_string())?;
     if let Some(ctx)=hydra_cloud_save::ctx::try_ctx(){
         crate::services::krysta_cloud::enqueue(&ctx,&hydra_cloud_save::model::GameId::new(&clip.shop,&clip.object_id));
@@ -173,7 +174,7 @@ pub fn panel(cx:&mut Context<crate::pages::settings::SettingsPage>)->AnyElement{
             if !value{STOP.store(true,Ordering::Release);}cx.notify();
         })))
         .child(tr("settings.krysta_recording_fps"))
-        .child(button("krysta-record-fps",ButtonTheme::Outline).label(format!("{rate} FPS").into()).disabled(ACTIVE.load(Ordering::Acquire)).on_click(cx.listener(|_,_,_,cx|{
+        .child(button("krysta-record-fps",ButtonTheme::Outline).label(format!("{rate} FPS")).disabled(ACTIVE.load(Ordering::Acquire)).on_click(cx.listener(|_,_,_,cx|{
             let db=app::db();let value=if fps(&db)==60{30u32}else{60u32};let _=db.put(FPS,&value);cx.notify();
         })))
         .child(button("krysta-record-folder",ButtonTheme::Outline).label(tr("settings.krysta_recording_folder")).on_click(cx.listener(|_,_,_,_|{if let Some(dir)=folder(){if std::fs::create_dir_all(&dir).is_ok(){open(&dir);}}})))
@@ -186,7 +187,7 @@ pub fn panel(cx:&mut Context<crate::pages::settings::SettingsPage>)->AnyElement{
         let key=format!("krysta-clip-{}",clip.id);
         let path=clip.path.clone();
         let actual=clip.frames as f64/(clip.elapsed_ms.max(1) as f64/1000.0);
-        d=d.child(button(key,ButtonTheme::Outline).label(format!("{} • {:.1} FPS",clip.title,actual).into()).on_click(cx.listener(move|_,_,_,_|open(&path))));
+        d=d.child(button(key,ButtonTheme::Outline).label(format!("{} • {:.1} FPS",clip.title,actual)).on_click(cx.listener(move|_,_,_,_|open(&path))));
     }
     d.into_any_element()
 }
