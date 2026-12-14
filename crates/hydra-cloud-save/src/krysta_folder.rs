@@ -664,6 +664,9 @@ mod queue_tests{
 /// Only explicitly selected media, never account credentials or the full DB.
 /// Each blob is addressed by its content and kept separately from save data.
 pub fn backup_media(ctx:&Ctx,id:&GameId,assets:&[(String,PathBuf)],metadata:&serde_json::Value,paused:&dyn Fn()->bool)->Result<(),String>{
+    backup_media_inner(ctx,id,assets,metadata,false,paused)
+}
+fn backup_media_inner(ctx:&Ctx,id:&GameId,assets:&[(String,PathBuf)],metadata:&serde_json::Value,legacy:bool,paused:&dyn Fn()->bool)->Result<(),String>{
     let _guard=LOCK.try_lock().map_err(|_|"Storage busy")?;
     if !enabled(&ctx.db,id)||!media_enabled(&ctx.db){return Ok(());}
     if paused()||ctx.game_running(id){return Err("Sync paused".into());}
@@ -681,7 +684,7 @@ pub fn backup_media(ctx:&Ctx,id:&GameId,assets:&[(String,PathBuf)],metadata:&ser
         let meta=fs::symlink_metadata(path).map_err(|e|e.to_string())?;
         if !meta.is_file()||meta.file_type().is_symlink(){continue;}
         let real=path.canonicalize().map_err(|e|e.to_string())?;
-        if real.starts_with(&root){continue;}
+        if real.starts_with(&store)||(!legacy&&real.starts_with(&root)){continue;}
         let name=path.file_name().and_then(|n|n.to_str()).unwrap_or_default();
         if !valid_relative(name)||name.contains('/')||!seen.insert((kind.clone(),real.clone())){continue;}
         let (size,digest)=copy_hash(&real,None,MAX_BYTES-total,paused)?;total+=size;
@@ -721,6 +724,84 @@ pub fn backup_media(ctx:&Ctx,id:&GameId,assets:&[(String,PathBuf)],metadata:&ser
     })();
     if tmp.exists(){let _=fs::remove_file(tmp);}
     result
+}
+
+/// Import a user-selected, flat, per-game folder downloaded from the old
+/// cloud. Legacy loose files carry no trusted game ID or checksum; the
+/// explicit selection assigns the game, and new hashes verify the copy.
+pub fn import_legacy_media(ctx:&Ctx,id:&GameId,source:&Path,paused:&dyn Fn()->bool)->Result<usize,String>{
+    if !enabled(&ctx.db,id)||!media_enabled(&ctx.db)||paused()||ctx.game_running(id){return Err("Enable media backup and close games first".into());}
+    let source=directory(source)?;
+    if broad(&source){return Err("Choose a dedicated legacy media folder".into());}
+    let root=directory(&root(&ctx.db).ok_or("No storage folder")?)?;
+    if source.starts_with(root.join("Krysta Cloud 1.0.77")){return Err("Choose the original legacy media folder".into());}
+    let mut assets=Vec::new();
+    for entry in fs::read_dir(&source).map_err(|e|e.to_string())?{
+        if paused(){return Err("Migration paused".into());}
+        let entry=entry.map_err(|e|e.to_string())?;
+        let path=entry.path();
+        if !entry.file_type().map_err(|e|e.to_string())?.is_file(){continue;}
+        let Some(name)=path.file_name().and_then(|s|s.to_str())else{continue;};
+        let Some(ext)=path.extension().and_then(|s|s.to_str()).map(str::to_ascii_lowercase)else{continue;};
+        let image=matches!(ext.as_str(),"png"|"jpg"|"jpeg"|"webp");
+        let kind=if name.starts_with("Krysta-screenshot-")&&image{"screenshots"}
+            else if name.starts_with("Krysta-pamiatka-")&&image{"souvenirs"}
+            else if name.starts_with("Krysta-recording-")&&matches!(ext.as_str(),"mkv"|"mp4"|"webm"){"recordings"}
+            else{continue;};
+        if !valid_relative(name)||path.canonicalize().map_err(|e|e.to_string())?.parent()!=Some(source.as_path()){return Err("Unsafe legacy media".into());}
+        assets.push((kind.to_owned(),path));
+        if assets.len()>MAX_FILES{return Err("Too many legacy media files".into());}
+    }
+    if assets.is_empty(){return Err("No recognized legacy media files".into());}
+    let count=assets.len();
+    backup_media_inner(ctx,id,&assets,&serde_json::json!({"achievements":[]}),true,paused)?;
+    Ok(count)
+}
+
+/// Old exports contain either a library entry with shop/objectId and
+/// achievements or an achievements-only entry with key/unlocked.
+pub fn import_legacy_metadata(ctx:&Ctx,id:&GameId,path:&Path,paused:&dyn Fn()->bool)->Result<serde_json::Value,String>{
+    if !enabled(&ctx.db,id)||!media_enabled(&ctx.db)||paused()||ctx.game_running(id){return Err("Enable media backup and close games first".into());}
+    let info=fs::symlink_metadata(path).map_err(|e|e.to_string())?;
+    if !info.is_file()||info.len()>16*1024*1024{return Err("Invalid legacy metadata file".into());}
+    let mut bytes=Vec::new();
+    fs::File::open(path).map_err(|e|e.to_string())?.take(16*1024*1024+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+    if bytes.len()>16*1024*1024{return Err("Legacy metadata too large".into());}
+    let value:serde_json::Value=serde_json::from_slice(&bytes).map_err(|_|"Invalid legacy metadata")?;
+    if value.get("version").and_then(serde_json::Value::as_u64)!=Some(1){return Err("Unsupported legacy metadata version".into());}
+    let games=value.get("games").and_then(serde_json::Value::as_array).ok_or("Missing games")?;
+    if games.len()>30000{return Err("Too many legacy games".into());}
+    let key=id.level_key();
+    let mut matching=games.iter().filter(|g|{
+        let field=|k:&str|g.get(k).and_then(serde_json::Value::as_str);
+        field("key")==Some(key.as_str())||(field("shop")==Some(id.shop.as_str())&&field("objectId")==Some(id.object_id.as_str()))
+    });
+    let game=matching.next().ok_or("Game absent in metadata")?;
+    if matching.next().is_some(){return Err("Ambiguous legacy game".into());}
+    let mut achievements=Vec::new();
+    if let Some(raw)=game.get("achievements").or_else(||game.get("unlocked")){
+        let list=raw.as_array().ok_or("Invalid legacy achievements")?;
+        if list.len()>20000{return Err("Too many legacy achievements".into());}
+        let mut names=HashSet::new();
+        for a in list{
+            let name=a.get("name").and_then(serde_json::Value::as_str).filter(|s|!s.is_empty()&&s.len()<=512&&!s.chars().any(char::is_control)).ok_or("Invalid achievement name")?;
+            let time=a.get("unlockTime").and_then(serde_json::Value::as_i64).filter(|t|*t>=0).ok_or("Invalid achievement date")?;
+            if !names.insert(name){return Err("Duplicate legacy achievement".into());}
+            let mut item=serde_json::json!({"name":name,"unlockTime":time});
+            if let Some(t)=a.get("hardcoreUnlockTime").filter(|v|!v.is_null()){
+                item["hardcoreUnlockTime"]=serde_json::json!(t.as_i64().filter(|t|*t>=0).ok_or("Invalid hardcore date")?);
+            }
+            achievements.push(item);
+        }
+        backup_media_inner(ctx,id,&[],&serde_json::json!({"achievements":achievements}),true,paused)?;
+    }
+    // Return only supported local library fields; no account tokens, paths,
+    // settings or collection IDs imported from another account.
+    let mut result=serde_json::Map::new();
+    for field in ["favorite","isPinned"]{
+        if let Some(v)=game.get(field).and_then(serde_json::Value::as_bool){result.insert(field.into(),serde_json::json!(v));}
+    }
+    Ok(serde_json::Value::Object(result))
 }
 
 #[cfg(test)]
@@ -790,7 +871,7 @@ impl RecoveryItem {
     /// Unsupported filesystems fail safely; no overwrite fallback.
     pub fn install(&self,ctx:&Ctx,folder:&str,ext:&str,paused:&dyn Fn()->bool)->Result<PathBuf,String>{
         if !matches!(folder,"Recordings"|"RecoveredScreenshots"|"RecoveredArtwork")
-            ||!matches!(ext,"mkv"|"jpg"|"jpeg"|"png"|"webp"|"gif"|"ico"){
+            ||!matches!(ext,"mkv"|"mp4"|"webm"|"jpg"|"jpeg"|"png"|"webp"|"gif"|"ico"){
             return Err("Unsupported recovery destination".into());
         }
         let base=directory(&ctx.user_data)?;

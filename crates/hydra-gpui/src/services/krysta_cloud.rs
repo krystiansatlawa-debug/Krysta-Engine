@@ -225,7 +225,7 @@ pub fn game_controls(shop:&str,id:&str,cx:&mut Context<crate::game::GamePage>)->
     if cloud::root(&db).is_none(){return div().into_any_element();}
     let settings=cloud::settings(&db,&game);
     let status=cloud::status(&db,&game);
-    let toggle=game.clone();let manual=game.clone();let recover=game.clone();let now=game.clone();let recover_media=game.clone();let recover_library=game.clone();let migrate_legacy=game.clone();
+    let toggle=game.clone();let manual=game.clone();let recover=game.clone();let now=game.clone();let recover_media=game.clone();let recover_library=game.clone();let migrate_legacy=game.clone();let migrate_media=game.clone();let migrate_metadata=game.clone();
     div().flex().items_center().gap(px(4.))
         .child(button("krysta-cloud-toggle",ButtonTheme::Outline).small(true)
             .label(if settings.enabled{tr(status_label(&status))}else{tr("settings.krysta_cloud_auto")})
@@ -326,6 +326,56 @@ pub fn game_controls(shop:&str,id:&str,cx:&mut Context<crate::game::GamePage>)->
                         Ok(Some(_))=>{crate::shell::reload_library(cx);crate::components::toast::success(tr("settings.krysta_cloud_legacy_done"),cx);}
                         Ok(None)=>{},
                         Err(e)=>{log::warn!("Krysta legacy migration: {e}");crate::components::toast::error(tr("settings.krysta_cloud_error"),cx);}
+                    }
+                    let _=entity.update(cx,|_,cx|cx.notify());
+                });
+            })))
+        .child(button("krysta-cloud-migrate-media",ButtonTheme::Outline).small(true)
+            .disabled(!settings.enabled||!cloud::media_enabled(&db))
+            .label(tr("settings.krysta_cloud_migrate_media")).on_click(cx.listener(move|_,_,_,cx|{
+                let id=migrate_media.clone();let entity=cx.entity().downgrade();
+                let Some(ctx)=hydra_cloud_save::ctx::try_ctx()else{return;};
+                crate::components::modal::confirm(crate::components::modal::Confirm::new(
+                    tr("settings.krysta_cloud_migrate_media"),tr("settings.krysta_cloud_migrate_media_confirm"),
+                    tr("settings.krysta_cloud_migrate_media"),tr("settings.krysta_cloud_cancel"),false,
+                    move|_,cx|{
+                        ui_thread::spawn_local(cx,move||{
+                            if hydra_core::test_mode::block("Krysta legacy media migration"){return Ok(None);}
+                            let Some(folder)=super::file_dialog::FileDialog::new().pick_folder()else{return Ok(None);};
+                            cloud::import_legacy_media(&ctx,&id,&folder,&||super::games::any_running()).map(Some)
+                        },move|r:Result<Option<usize>,String>,cx|{
+                            match r{
+                                Ok(Some(n))=>{log::info!("Krysta imported {n} legacy media files");crate::components::toast::success(tr("settings.krysta_cloud_legacy_done"),cx);}
+                                Ok(None)=>{},
+                                Err(e)=>{log::warn!("Krysta legacy media: {e}");crate::components::toast::error(tr("settings.krysta_cloud_error"),cx);}
+                            }
+                            let _=entity.update(cx,|_,cx|cx.notify());
+                        });
+                    }),cx);
+            })))
+        .child(button("krysta-cloud-migrate-metadata",ButtonTheme::Outline).small(true)
+            .disabled(!settings.enabled||!cloud::media_enabled(&db))
+            .label(tr("settings.krysta_cloud_migrate_metadata")).on_click(cx.listener(move|_,_,_,cx|{
+                let id=migrate_metadata.clone();let entity=cx.entity().downgrade();
+                let Some(ctx)=hydra_cloud_save::ctx::try_ctx()else{return;};
+                ui_thread::spawn_local(cx,move||{
+                    if hydra_core::test_mode::block("Krysta legacy metadata migration"){return Ok(false);}
+                    let Some(path)=super::file_dialog::FileDialog::new().add_filter("JSON",&["json"]).pick_file()else{return Ok(false);};
+                    let fields=cloud::import_legacy_metadata(&ctx,&id,&path,&||super::games::any_running())?;
+                    if super::games::any_running(){return Err("Migration paused".into());}
+                    hydra_core::library_actions::update_game_record(&ctx.db,&id.level_key(),|record|{
+                        if let Some(fields)=fields.as_object(){
+                            for (key,value) in fields{
+                                if record.get(key).is_none_or(serde_json::Value::is_null){record.insert(key.clone(),value.clone());}
+                            }
+                        }
+                    }).map_err(|e|e.to_string())?;
+                    Ok(true)
+                },move|r:Result<bool,String>,cx|{
+                    match r{
+                        Ok(true)=>{crate::shell::reload_library(cx);crate::components::toast::success(tr("settings.krysta_cloud_metadata_done"),cx);}
+                        Ok(false)=>{},
+                        Err(e)=>{log::warn!("Krysta legacy metadata: {e}");crate::components::toast::error(tr("settings.krysta_cloud_error"),cx);}
                     }
                     let _=entity.update(cx,|_,cx|cx.notify());
                 });

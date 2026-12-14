@@ -47,14 +47,15 @@ struct Clip {id:String,shop:String,object_id:String,title:String,path:PathBuf,cr
 /// Restore a verified recording without inventing capture statistics.
 pub(crate) fn recover_clip(ctx:&hydra_cloud_save::ctx::Ctx,id:&hydra_cloud_save::model::GameId,title:&str,
     item:&hydra_cloud_save::krysta_folder::RecoveryItem,paused:&dyn Fn()->bool)->Result<bool,String>{
-    if item.category()!="recordings"||!item.name().ends_with(".mkv")||item.name().ends_with(".partial.mkv")||item.size()==0{
+    let ext=Path::new(item.name()).extension().and_then(|e|e.to_str()).unwrap_or("").to_ascii_lowercase();
+    if item.category()!="recordings"||!matches!(ext.as_str(),"mkv"|"mp4"|"webm")||item.name().contains(".partial.")||item.size()==0{
         return Ok(false);
     }
     let key=format!("krysta-{}",item.id);
     let known:Vec<Clip>=ctx.db.values(RECORDS).map_err(|e|e.to_string())?;
     if known.iter().any(|c|c.id==key||(c.shop==id.shop&&c.object_id==id.object_id&&
         c.path.file_name().and_then(|n|n.to_str())==Some(item.name()))){return Ok(false);}
-    let path=item.install(ctx,"Recordings","mkv",paused)?;
+    let path=item.install(ctx,"Recordings",&ext,paused)?;
     let root=folder().ok_or("Recordings folder missing")?.canonicalize().map_err(|e|e.to_string())?;
     if !valid_clip(&path,&root)||paused(){return Err("Recovery paused or invalid recording".into());}
     let clip=Clip{id:key.clone(),shop:id.shop.clone(),object_id:id.object_id.clone(),
@@ -75,8 +76,8 @@ fn executable()->Option<PathBuf>{
     std::fs::symlink_metadata(&exe).ok().filter(|m|m.is_file()&&!m.file_type().is_symlink()).map(|_|exe)
 }
 fn valid_clip(path:&Path,root:&Path)->bool{
-    path.extension().and_then(|e|e.to_str())==Some("mkv")&&
-        !path.file_name().and_then(|n|n.to_str()).is_some_and(|n|n.ends_with(".partial.mkv"))&&
+    matches!(path.extension().and_then(|e|e.to_str()),Some("mkv"|"mp4"|"webm"))&&
+        !path.file_name().and_then(|n|n.to_str()).is_some_and(|n|n.contains(".partial."))&&
         std::fs::symlink_metadata(path).is_ok_and(|m|m.is_file()&&!m.file_type().is_symlink()&&m.len()>0)&&
         path.canonicalize().is_ok_and(|p|p.parent()==Some(root))
 }
