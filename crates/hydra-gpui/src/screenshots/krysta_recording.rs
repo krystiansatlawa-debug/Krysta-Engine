@@ -45,7 +45,7 @@ pub fn init(){
             let mut held=false;
             while !QUIT.load(Ordering::Acquire){
                 let Some(service)=super::service()else{std::thread::sleep(Duration::from_millis(250));continue;};
-                if !enabled(&service.db)||service.running_games().is_empty(){
+                if !enabled(&service.db)||!service.has_tracked_games_running(){
                     STOP.store(true,Ordering::Release);
                     held=unsafe{GetAsyncKeyState(VK_F9 as i32)}<0;
                     std::thread::sleep(Duration::from_millis(250));continue;
@@ -84,7 +84,7 @@ fn toggle(){
 }
 #[cfg(windows)]
 fn record()->Result<(),String>{
-    use std::{io::Write,process::{Command,Stdio},sync::{Arc,mpsc}};
+    use std::{io::{Read,Write},process::{Command,Stdio},sync::{Arc,mpsc}};
     use std::os::windows::process::CommandExt;
     use super::{foreground::Lookup,capture::TriggerSource};
     let service=super::service().ok_or("Capture service unavailable")?;
@@ -110,16 +110,39 @@ fn record()->Result<(),String>{
     let target_fps=fps(&service.db);
     let mut cmd=Command::new(exe);
     cmd.args(["-hide_banner","-loglevel","error","-nostats","-n","-f","rawvideo","-pixel_format","bgra","-video_size",&format!("{width}x{height}"),"-framerate",&target_fps.to_string(),"-use_wallclock_as_timestamps","1","-i","pipe:0","-an","-fps_mode","vfr","-vf","scale=trunc(iw/2)*2:trunc(ih/2)*2","-c:v","h264_nvenc","-preset","p4","-rc","vbr","-cq","23","-b:v","0","-f","matroska"])
-        .arg(&partial).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(0x08000000);
+        .arg(&partial).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).creation_flags(0x08000000);
     let mut child=cmd.spawn().map_err(|_|"Cannot start bundled encoder")?;
     let Some(mut pipe)=child.stdin.take()else{let _=child.kill();let _=child.wait();return Err("Encoder pipe unavailable".into());};
+    let Some(mut stderr)=child.stderr.take()else{let _=child.kill();let _=child.wait();return Err("Encoder diagnostics pipe unavailable".into());};
+    // Drain stderr concurrently, retaining only a bounded diagnostic tail.
+    let diagnostics=std::thread::Builder::new().name("krysta-encoder-log".into()).spawn(move||{
+        let mut tail=Vec::new();
+        let mut buf=[0u8;1024];
+        loop {
+            match stderr.read(&mut buf){
+                Ok(0)=>break,
+                Ok(n)=>append_tail(&mut tail,&buf[..n],4096),
+                Err(e) if e.kind()==std::io::ErrorKind::Interrupted=>continue,
+                Err(_)=>break,
+            }
+        }
+        String::from_utf8_lossy(&tail).trim().to_owned()
+    });
+    let diagnostics=match diagnostics{
+        Ok(thread)=>thread,
+        Err(e)=>{let _=child.kill();let _=child.wait();return Err(format!("Cannot start encoder diagnostics: {e}"));}
+    };
     let (tx,rx)=mpsc::sync_channel::<Vec<u8>>(2);
     let written=Arc::new(std::sync::atomic::AtomicU64::new(0));
     let count=written.clone();
-    let writer=std::thread::spawn(move||->std::io::Result<()>{
+    let writer=std::thread::Builder::new().name("krysta-encoder-input".into()).spawn(move||->std::io::Result<()>{
         for pixels in rx{pipe.write_all(&pixels)?;count.fetch_add(1,Ordering::Relaxed);}
         pipe.flush()
     });
+    let writer=match writer{
+        Ok(thread)=>thread,
+        Err(e)=>{let _=child.kill();let _=child.wait();let _=diagnostics.join();return Err(format!("Cannot start encoder writer: {e}"));}
+    };
     let started=Instant::now();let interval=Duration::from_secs_f64(1.0/target_fps as f64);
     let mut next=started;let mut pending=Some(first);let mut consecutive=0u32;let mut capture_error=None;
     while still_game()&&started.elapsed()<Duration::from_secs(3600){
@@ -138,10 +161,10 @@ fn record()->Result<(),String>{
         if !still_game(){break;}
         // A static game need not produce a new frame at every tick.
         let Some(frame)=frame else{continue;};
-        if frame.width!=width||frame.height!=height||frame.pixels.len()!=bytes{break;}
+        if frame.width!=width||frame.height!=height||frame.pixels.len()!=bytes{capture_error=Some("Recording window geometry changed".into());break;}
         match tx.try_send(frame.pixels){
             Ok(())=>consecutive=0,
-            Err(mpsc::TrySendError::Full(_))=>{consecutive+=1;if consecutive>=120{break;}},
+            Err(mpsc::TrySendError::Full(_))=>{consecutive+=1;if consecutive>=120{capture_error=Some("Encoder could not keep up with capture".into());break;}},
             Err(mpsc::TrySendError::Disconnected(_))=>break,
         }
     }
@@ -158,7 +181,12 @@ fn record()->Result<(),String>{
     };
     let writer_ok=writer.join().is_ok_and(|r|r.is_ok());
     let frames=written.load(Ordering::Relaxed);
-    if !success||!writer_ok||frames==0||!std::fs::metadata(&partial).is_ok_and(|m|m.len()>0){return Err("Encoder failed; partial recording retained".into());}
+    let diagnostic=diagnostics.join().unwrap_or_default();
+    if !success||!writer_ok||frames==0||!std::fs::metadata(&partial).is_ok_and(|m|m.len()>0){
+        return Err(if diagnostic.is_empty(){"Encoder failed; partial recording retained".into()}else{format!("Encoder failed; partial recording retained: {diagnostic}")});
+    }
+    if !diagnostic.is_empty(){log::warn!("Krysta encoder: {diagnostic}");}
+    log::info!("Krysta recorder wrote {frames} frames in {:.2}s (target {target_fps} FPS)",capture_elapsed.as_secs_f64());
     std::fs::rename(&partial,&final_path).map_err(|e|e.to_string())?;
     let clip=Clip{id:id.clone(),shop:target.shop.clone(),object_id:target.object_id.clone(),title:target.title,path:final_path,created:chrono::Utc::now().timestamp_millis(),frames,elapsed_ms:capture_elapsed.as_millis() as u64,target_fps};
     service.db.put_in(RECORDS,&id,&clip).map_err(|e|e.to_string())?;
@@ -167,6 +195,31 @@ fn record()->Result<(),String>{
         crate::services::krysta_cloud::enqueue(&ctx,&hydra_cloud_save::model::GameId::new(&clip.shop,&clip.object_id));
     }
     Ok(())
+}
+#[cfg(any(windows,test))]
+fn append_tail(tail:&mut Vec<u8>,bytes:&[u8],limit:usize){
+    if bytes.len()>=limit{
+        tail.clear();
+        tail.extend_from_slice(&bytes[bytes.len()-limit..]);
+        return;
+    }
+    let discard=tail.len().saturating_add(bytes.len()).saturating_sub(limit);
+    if discard>0{tail.drain(..discard);}
+    tail.extend_from_slice(bytes);
+}
+#[cfg(test)]
+mod tests{
+    use super::append_tail;
+    #[test]
+    fn diagnostic_tail_is_bounded(){
+        let mut tail=Vec::new();
+        append_tail(&mut tail,b"abcdef",4);
+        assert_eq!(tail.as_slice(),b"cdef");
+        append_tail(&mut tail,b"gh",4);
+        assert_eq!(tail.as_slice(),b"efgh");
+        append_tail(&mut tail,b"",0);
+        assert!(tail.is_empty());
+    }
 }
 fn open(path:&Path){
     if hydra_core::test_mode::block("Open recording folder"){return;}

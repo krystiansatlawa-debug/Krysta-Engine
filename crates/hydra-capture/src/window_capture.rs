@@ -140,7 +140,7 @@ mod wgc {
         D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAPPED_SUBRESOURCE,
         D3D11_MAP_READ, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
     };
-    use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
+    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_SAMPLE_DESC};
     use windows::Win32::Graphics::Dxgi::IDXGIDevice;
     use windows::Win32::System::WinRT::Direct3D11::{
         CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
@@ -245,9 +245,24 @@ mod wgc {
         }
     }
 
+    struct Staging {
+        width: u32,
+        height: u32,
+        format: DXGI_FORMAT,
+        texture: ID3D11Texture2D,
+    }
+
     fn read_frame(
         device: &Device,
         capture: &Direct3D11CaptureFrame,
+    ) -> windows::core::Result<Frame> {
+        read_frame_cached(device, capture, &mut None)
+    }
+
+    fn read_frame_cached(
+        device: &Device,
+        capture: &Direct3D11CaptureFrame,
+        cache: &mut Option<Staging>,
     ) -> windows::core::Result<Frame> {
         let content = capture.ContentSize()?;
         let access: IDirect3DDxgiInterfaceAccess = capture.Surface()?.cast()?;
@@ -272,13 +287,21 @@ mod wgc {
             CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
             MiscFlags: 0,
         };
-        let mut staging = None;
-        unsafe {
-            device
-                .device
-                .CreateTexture2D(&staging_desc, None, Some(&mut staging))?;
+        // One CPU-readable texture for the stream; only replace it when
+        // geometry or format changes. Screenshot callers keep a local cache.
+        if !cache.as_ref().is_some_and(|s|
+            s.width == width && s.height == height && s.format == desc.Format)
+        {
+            let mut staging = None;
+            unsafe {
+                device.device.CreateTexture2D(&staging_desc, None, Some(&mut staging))?;
+            }
+            *cache = Some(Staging {
+                width, height, format: desc.Format,
+                texture: staging.ok_or_else(windows::core::Error::empty)?,
+            });
         }
-        let staging = staging.ok_or_else(windows::core::Error::empty)?;
+        let staging = &cache.as_ref().ok_or_else(windows::core::Error::empty)?.texture;
         let region = D3D11_BOX {
             left: 0,
             top: 0,
@@ -292,16 +315,20 @@ mod wgc {
         unsafe {
             device
                 .context
-                .CopySubresourceRegion(&staging, 0, 0, 0, 0, &texture, 0, Some(&region));
+                .CopySubresourceRegion(staging, 0, 0, 0, 0, &texture, 0, Some(&region));
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             device
                 .context
-                .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+                .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+            if mapped.pData.is_null() || (mapped.RowPitch as usize) < row_length {
+                device.context.Unmap(staging, 0);
+                return Err(windows::core::Error::empty());
+            }
             for row in 0..height as usize {
                 let start = (mapped.pData as *const u8).add(row * mapped.RowPitch as usize);
                 pixels.extend_from_slice(std::slice::from_raw_parts(start, row_length));
             }
-            device.context.Unmap(&staging, 0);
+            device.context.Unmap(staging, 0);
         }
         Ok(Frame {
             width,
@@ -322,6 +349,7 @@ mod wgc {
     pub struct WindowStream {
         session: windows::Graphics::Capture::GraphicsCaptureSession,
         pool: Direct3D11CaptureFramePool,
+        staging: Option<Staging>,
         device: Device,
         window: String,
         _apartment: Apartment,
@@ -358,7 +386,7 @@ mod wgc {
             let _ = session.SetIsCursorCaptureEnabled(false);
             let _ = session.SetIsBorderRequired(false);
             let stream = Self {
-                session, pool, device, window: window.to_owned(),
+                session, pool, staging: None, device, window: window.to_owned(),
                 _apartment: apartment, _thread_bound: std::marker::PhantomData,
             };
             stream.session.StartCapture().map_err(|e| failed("start recording capture", e))?;
@@ -368,7 +396,7 @@ mod wgc {
         /// Timeout is normal for unchanged content. Black video frames are valid.
         pub fn next(&mut self, timeout: Duration) -> Result<Option<Frame>, CaptureError> {
             let Some(capture) = next_frame(&self.pool, timeout) else { return Ok(None); };
-            let result = read_frame(&self.device, &capture);
+            let result = read_frame_cached(&self.device, &capture, &mut self.staging);
             let _ = capture.Close();
             result.map(|frame| Some(super::crop_to_client(frame, &self.window)))
                 .map_err(|e| failed("read recording frame", e))
