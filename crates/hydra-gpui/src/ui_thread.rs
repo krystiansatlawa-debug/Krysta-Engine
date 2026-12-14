@@ -66,17 +66,27 @@ pub fn spawn<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
     done: impl FnOnce(T, &mut App) + Send + 'static,
 ) {
+    let _=try_spawn(name,work,done);
+}
+
+/// Unlike the compatibility wrapper, return a failure to start the worker
+/// so callers with an in-flight flag can clear it.
+pub fn try_spawn<T:Send+'static>(
+    name:&str,
+    work:impl FnOnce()->T+Send+'static,
+    done:impl FnOnce(T,&mut App)+Send+'static,
+)->std::io::Result<()>{
     let priority = if BACKGROUND.with(std::cell::Cell::get) {
         hydra_core::api_gate::Priority::Background
     } else {
         hydra_core::api_gate::Priority::Foreground
     };
-    let _ = std::thread::Builder::new()
+    std::thread::Builder::new()
         .name(name.to_string())
         .spawn(move || {
             let value = hydra_core::api_gate::with_priority(priority, work);
             invoke(move |cx| done(value, cx));
-        });
+        }).map(|_|())
 }
 
 thread_local! {

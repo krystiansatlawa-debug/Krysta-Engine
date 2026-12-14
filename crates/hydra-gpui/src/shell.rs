@@ -334,10 +334,20 @@ fn start_library_load() {
     if asked <= LOAD_SHOWN.get() { return; }
     LOAD_BUSY.set(true);
     let db = crate::app::db();
-    crate::ui_thread::spawn(
+    let started=crate::ui_thread::try_spawn(
         "library-load",
-        move || crate::data::load(&db),
-        move |loaded, cx| {
+        move || std::panic::catch_unwind(std::panic::AssertUnwindSafe(||crate::data::load(&db))),
+        move |result, cx| {
+            let Ok(loaded)=result else{
+                LOAD_BUSY.set(false);
+                log::error!("Library load worker failed");
+                // Do not acknowledge a failed load or spin on the same
+                // ticket. A later request can start a fresh read.
+                if LOADS_ASKED.load(std::sync::atomic::Ordering::Relaxed)>asked{
+                    start_library_load();
+                }
+                return;
+            };
             if LOAD_SHOWN.get() <= asked {
                 LOAD_SHOWN.set(asked);
                 crate::services::favorites::reload_shown(asked);
@@ -351,6 +361,10 @@ fn start_library_load() {
             start_library_load();
         },
     );
+    if let Err(error)=started{
+        LOAD_BUSY.set(false);
+        log::error!("Cannot start library load: {error}");
+    }
 }
 
 /// The newest library reload still reading (UI thread), if any: it may have

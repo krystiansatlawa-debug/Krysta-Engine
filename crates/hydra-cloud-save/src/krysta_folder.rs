@@ -38,9 +38,20 @@ pub fn set_settings(db:&Db,id:&GameId,value:Settings)->Result<(),String>{
 }
 pub fn status(db:&Db,id:&GameId)->String{db.get_in(STATUS,&id.level_key()).unwrap_or_else(||"pending".into())}
 pub fn set_status(db:&Db,id:&GameId,value:&str){let _=db.put_in(STATUS,&id.level_key(),&value);}
+fn linked(meta:&fs::Metadata)->bool{
+    if meta.file_type().is_symlink(){return true;}
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // Includes directory junctions and other reparse points. Refuse
+        // them rather than allowing traversal into another storage tree.
+        if meta.file_attributes()&0x400!=0{return true;}
+    }
+    false
+}
 fn directory(p:&Path)->Result<PathBuf,String>{
     let m=fs::symlink_metadata(p).map_err(|e|e.to_string())?;
-    if !m.is_dir()||m.file_type().is_symlink(){return Err("Unsafe directory".into());}
+    if !m.is_dir()||linked(&m){return Err("Unsafe directory".into());}
     p.canonicalize().map_err(|e|e.to_string())
 }
 fn broad(p:&Path)->bool{
@@ -66,8 +77,9 @@ fn walk(base:&Path,dir:&Path,out:&mut Vec<Input>,depth:usize)->Result<(),String>
     if depth>20{return Err("Save tree too deep".into());}
     for e in fs::read_dir(dir).map_err(|e|e.to_string())? {
         let e=e.map_err(|e|e.to_string())?;
-        let p=e.path();let t=e.file_type().map_err(|e|e.to_string())?;
-        if t.is_symlink(){return Err("Linked save path".into());}
+        let p=e.path();let meta=fs::symlink_metadata(&p).map_err(|e|e.to_string())?;
+        if linked(&meta){return Err("Linked save path".into());}
+        let t=meta.file_type();
         if t.is_dir(){walk(base,&p,out,depth+1)?;}
         else if t.is_file(){
             let rel=p.strip_prefix(base).map_err(|_|"Invalid save path")?.to_str().ok_or("Non-UTF8 path")?.replace('\\',"/");
@@ -88,20 +100,18 @@ fn inputs(ctx:&Ctx,id:&GameId,settings:&Settings,root:&Path)->Result<Vec<Input>,
     }else{
         // Use the native rules first; union official Ludusavi metadata using
         // a separate cache so the two manifests cannot replace one another.
-        let mut files=crate::save_files::local_save_files(ctx,id).unwrap_or_default();
+        let mut files=crate::save_files::local_save_files(ctx,id).map_err(|e|e.to_string())?;
         if matches!(id.shop.as_str(),"steam"|"epic"|"custom") && !paused_discovery(ctx,id) {
             let cache=ctx.user_data.join("krysta-ludusavi-official");
-            if let Ok(extra)=crate::save_files::local_save_files_with_source(ctx,id,
-                Some("https://raw.githubusercontent.com/mtkennerly/ludusavi-manifest/refs/heads/data/data/manifest.yaml".into()),&cache) {
-                files.extend(extra);
-            }
+            let extra=crate::save_files::local_save_files_with_source(ctx,id,
+                Some("https://raw.githubusercontent.com/mtkennerly/ludusavi-manifest/refs/heads/data/data/manifest.yaml".into()),&cache).map_err(|e|e.to_string())?;
+            files.extend(extra);
         }
         if matches!(id.shop.as_str(),"steam"|"epic"|"custom") && !paused_discovery(ctx,id) {
             let cache=ctx.user_data.join("krysta-ludusavi-secondary");
-            if let Ok(extra)=crate::save_files::local_save_files_with_source(ctx,id,
-                Some("https://raw.githubusercontent.com/DogancanYr/ludusavi-piracy-manifest/main/Piracy-manifest.yaml".into()),&cache) {
-                files.extend(extra);
-            }
+            let extra=crate::save_files::local_save_files_with_source(ctx,id,
+                Some("https://raw.githubusercontent.com/DogancanYr/ludusavi-piracy-manifest/main/Piracy-manifest.yaml".into()),&cache).map_err(|e|e.to_string())?;
+            files.extend(extra);
         }
         let mut paths=HashSet::new();
         for f in files{
@@ -120,7 +130,7 @@ fn inputs(ctx:&Ctx,id:&GameId,settings:&Settings,root:&Path)->Result<Vec<Input>,
     if out.is_empty(){return Err("No save files detected".into());}
     for f in &out {
         let m=fs::symlink_metadata(&f.path).map_err(|e|e.to_string())?;
-        if !m.is_file()||m.file_type().is_symlink(){return Err("Unsafe source".into());}
+        if !m.is_file()||linked(&m){return Err("Unsafe source".into());}
         let real=f.path.canonicalize().map_err(|e|e.to_string())?;
         if real.starts_with(root){return Err("Source inside backup store".into());}
     }
@@ -128,7 +138,7 @@ fn inputs(ctx:&Ctx,id:&GameId,settings:&Settings,root:&Path)->Result<Vec<Input>,
 }
 fn copy_hash(src:&Path,dst:Option<&Path>,remaining:u64,paused:&dyn Fn()->bool)->Result<(u64,String),String>{
     let before=fs::symlink_metadata(src).map_err(|e|e.to_string())?;
-    if !before.is_file()||before.file_type().is_symlink()||before.len()>remaining{return Err("Invalid or oversized save".into());}
+    if !before.is_file()||linked(&before)||before.len()>remaining{return Err("Invalid or oversized save".into());}
     let mut input=fs::File::open(src).map_err(|e|e.to_string())?;
     let mut output=match dst{Some(p)=>Some(fs::OpenOptions::new().write(true).create_new(true).open(p).map_err(|e|e.to_string())?),None=>None};
     let mut h=Sha256::new();let mut size=0u64;let mut buf=[0u8;65536];
@@ -140,7 +150,7 @@ fn copy_hash(src:&Path,dst:Option<&Path>,remaining:u64,paused:&dyn Fn()->bool)->
         h.update(&buf[..n]);if let Some(f)=output.as_mut(){f.write_all(&buf[..n]).map_err(|e|e.to_string())?;}
     }
     let after=fs::symlink_metadata(src).map_err(|e|e.to_string())?;
-    if !after.is_file()||after.len()!=before.len()||size!=after.len()||after.modified().ok()!=before.modified().ok(){return Err("Save changed during backup".into());}
+    if !after.is_file()||linked(&after)||after.len()!=before.len()||size!=after.len()||after.modified().ok()!=before.modified().ok(){return Err("Save changed during backup".into());}
     if let Some(f)=output{f.sync_all().map_err(|e|e.to_string())?;}
     Ok((size,format!("{:x}",h.finalize())))
 }
@@ -195,8 +205,11 @@ pub fn backup(ctx:&Ctx,id:&GameId,paused:&dyn Fn()->bool)->Result<&'static str,S
     }
     // A previous local head is not necessarily a remote head. Preserve all
     // versions; only signal a conflict for a snapshot not seen by this PC.
-    let different=fs::read_dir(&game_dir).map_err(|e|e.to_string())?.filter_map(Result::ok)
-        .any(|e|{let s=e.file_name().to_string_lossy().into_owned();valid_digest(&s)&&!known.contains(&s)});
+    let mut different=false;
+    for entry in fs::read_dir(&game_dir).map_err(|e|e.to_string())?{
+        let name=entry.map_err(|e|e.to_string())?.file_name().to_string_lossy().into_owned();
+        if valid_digest(&name)&&!known.contains(&name){different=true;}
+    }
     let stage=game_dir.join(format!(".stage-{}",uuid::Uuid::new_v4()));
     fs::create_dir(&stage).map_err(|e|e.to_string())?;
     let result:Result<(),String>=(||{

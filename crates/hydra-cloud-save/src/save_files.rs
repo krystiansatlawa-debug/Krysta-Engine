@@ -73,19 +73,21 @@ pub fn local_save_files_with_source(ctx: &Ctx, game: &GameId, source_url: Option
             Some((variant.variant_id, user))
         })
         .collect();
-    Ok(files
+    files
         .into_iter()
-        .filter_map(|file| {
-            let metadata = std::fs::metadata(&file.absolute_path).ok()?;
+        .map(|file| {
+            // A failed stat must not make an incomplete scan appear empty.
+            let metadata = std::fs::metadata(&file.absolute_path)
+                .map_err(|e|crate::error::Error::new(format!("Save file unavailable: {e}")))?;
             if !metadata.is_file() {
-                return None;
+                return Err(crate::error::Error::new("Discovered save is not a file"));
             }
             let modified_at_ms = metadata
                 .modified()
                 .ok()
                 .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
                 .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok());
-            Some(LocalSaveFile {
+            Ok(LocalSaveFile {
                 raw_path: file.raw_path,
                 relative_path: file.relative_path,
                 absolute_path: PathBuf::from(file.absolute_path),
@@ -94,7 +96,7 @@ pub fn local_save_files_with_source(ctx: &Ctx, game: &GameId, source_url: Option
                 store_user_id: store_users.get(&file.variant_id).cloned(),
             })
         })
-        .collect())
+        .collect()
 }
 
 /// Resolve only current, approved directory rules, including those whose

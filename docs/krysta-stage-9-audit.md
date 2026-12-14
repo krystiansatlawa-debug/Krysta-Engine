@@ -39,3 +39,10 @@ Outstanding: Windows-specific FFmpeg/WASAPI bindings and native GPU APIs must be
 - Required the matching licensed vcpkg FFmpeg CLI during packaging, checking for H.264 NVENC, AAC and D3D11 input without actually invoking hardware encoding. Documented `ffmpeg` and `nvcodec` port features in the Windows environment script. Existing LGPL check remains. The package check has not been executed.
 - Checked Windows 0.62.2 WASAPI/PROPVARIANT declarations and the existing ffmpeg-sys-next 9.1.1 D3D11 bindings usage. Explicit GPUI AppContext import, audio tail drain, valid clock anchor, native encoder null checks, and recorder panic status recovery. A panic or native driver stall is not a guaranteed recovery of the file or external encoder process.
 - Still requires an authorized Windows build, verification of all workspace APIs and real GPU/audio tests. No compiler/test/packaging or release action was started. This is not a claim that the full repository compiles.
+
+## Final cross-module source audit
+
+- Checked current `GameContext`, `ResolveSaveRulesInput`, manifest rule types, watcher `sessions` and `WATCHER`, `Db` read/write signatures, achievement wake/retry methods, GPUI worker signatures and Big Picture module visibility against the migration branch.
+- Do not silently drop discovered files whose metadata cannot be read. Fail the private backup if one of its configured manifest scans fails, instead of promoting a partial scan; this can defer backup during a catalogue outage. Conflict enumeration also fails on read errors. Reject Windows reparse points at direct directory and file boundaries. Not a complete defense against a concurrently modified filesystem.
+- Library load now clears its in-flight flag on thread creation failure or caught worker panic; does not acknowledge the failed ticket or endlessly retry it. A later request retries. Panic-abort configurations cannot recover from a panic.
+- No compiler, tests, packaging or live provider action was started. Windows COM/FFmpeg bindings and all remaining cross-crate code require actual compilation. The static review is not a successful build or claim of full feature completion.
