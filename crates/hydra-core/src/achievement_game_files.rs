@@ -483,10 +483,12 @@ enum Segment {
 }
 
 /// The files some cracks write next to the game, under each base folder.
-fn relative_locations() -> [(Cracker, Vec<Segment>); 4] {
+fn relative_locations() -> [(Cracker, Vec<Segment>); 6] {
     use Segment::*;
     [
         (Cracker::UserStats, vec![Name("user_stats.ini")]),
+        (Cracker::Rle, vec![Name("SteamEmu"), Name("UserStats"), Name("achiev.ini")]),
+        (Cracker::Rle, vec![Name("SteamEmu"), Name("stats.ini")]),
         (
             Cracker::UserStats,
             vec![Name("SteamData"), Name("user_stats.ini")],

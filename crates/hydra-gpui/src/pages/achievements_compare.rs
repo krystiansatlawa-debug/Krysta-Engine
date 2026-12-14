@@ -259,12 +259,13 @@ impl AchievementsPage {
 
     /// The comparison is shown (the compared lists have loaded).
     pub(super) fn comparing(&self) -> bool {
-        self.comparing && self.compared.is_some()
+        super::KRYSTA_COMPARE_ENABLED && self.comparing && self.compared.is_some()
     }
 
     /// Turns the comparison on or off; non-subscribers get the Hydra Cloud
     /// modal instead.
     pub(super) fn toggle_compare(&mut self, subscriber: bool, cx: &mut Context<Self>) {
+        if !super::KRYSTA_COMPARE_ENABLED { return; }
         if !self.comparing && !subscriber {
             crate::hydra_cloud::show("achievements");
             return;

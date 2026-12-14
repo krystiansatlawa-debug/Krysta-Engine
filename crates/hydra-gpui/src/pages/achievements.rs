@@ -41,6 +41,8 @@ use crate::ui_thread;
 #[path = "achievements_compare.rs"]
 mod compare;
 
+const KRYSTA_COMPARE_ENABLED: bool = false;
+
 const BRAND_TEAL: u32 = 0x16b195;
 
 /// .achievements__toolbar on one row: 16px padding, the 40px field, the border.
@@ -1107,7 +1109,7 @@ impl Render for AchievementsPage {
                         ),
                     }),
             )
-            .when(other, |d| {
+            .when(other && KRYSTA_COMPARE_ENABLED, |d| {
                 // __compare-button: outline, right of the logo
                 d.child(
                     div().absolute().right(px(16.)).top(px(46.)).child(

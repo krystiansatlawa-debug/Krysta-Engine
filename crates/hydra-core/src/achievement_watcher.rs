@@ -613,14 +613,11 @@ impl FileState {
 
     /// True when entries were added since the last look.
     fn flt_changed(&mut self, path: &Path) -> bool {
-        match std::fs::read_dir(path) {
+        match crate::achievement_files::flt_markers(path) {
             Ok(entries) => {
-                let current: HashSet<String> = entries
-                    .flatten()
-                    .map(|e| e.file_name().to_string_lossy().into_owned())
-                    .collect();
+                let current: HashSet<String> = entries.into_iter().map(|e| e.name).collect();
                 let previous = self.flt.insert(path.to_path_buf(), current.clone());
-                previous.is_some_and(|p| current.difference(&p).next().is_some())
+                previous.map_or(!current.is_empty(), |p| current.difference(&p).next().is_some())
             }
             Err(_) => {
                 self.flt.insert(path.to_path_buf(), HashSet::new());

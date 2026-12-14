@@ -235,13 +235,16 @@ fn locations(cracker: Cracker, f: &Folders) -> Vec<(PathBuf, &'static [&'static 
         Cracker::Rle => vec![
             (f.app_data.join("RLE"), &["<objectId>", "achievements.ini"]),
             (f.app_data.join("RLE"), &["<objectId>", "Achievements.ini"]),
+            // CPY uses the same explicit per-achievement state parser.
+            (f.public_documents.join("Steam").join("CPY"), &["<objectId>", "achievements.ini"]),
+            (f.app_data.join("Steam").join("CPY"), &["<objectId>", "achievements.ini"]),
         ],
+        Cracker::Flt => vec![(f.app_data.join("FLT"), &["<objectId>", "stats"])],
         Cracker::Razor1911 => vec![(f.app_data.join(".1911"), &["<objectId>", "achievement"])],
-        // game-directory-only crackers, FLT (disabled) and Steam's own cache
+        // game-directory-only formats and Steam's own cache
         Cracker::UserStats
         | Cracker::ThreeDm
         | Cracker::Ali213
-        | Cracker::Flt
         | Cracker::Steam
         | Cracker::UniverseLan
         | Cracker::NemirtingasGalaxy
@@ -273,14 +276,24 @@ pub fn alternative_object_ids(object_id: &str) -> Vec<String> {
     vec![object_id.to_string()]
 }
 
+fn valid_flt_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 10 && id.bytes().all(|b| b.is_ascii_digit())
+}
+fn discovered(path: &Path, cracker: Cracker) -> bool {
+    if cracker == Cracker::Flt {
+        std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+    } else { path.exists() }
+}
+
 /// One game's files in the shared folders.
 pub fn find_for_game(object_id: &str, folders: &Folders) -> Vec<AchievementFile> {
     let mut files = Vec::new();
     for cracker in CRACKERS {
         for (folder, location) in locations(cracker, folders) {
             for id in alternative_object_ids(object_id) {
+                if cracker == Cracker::Flt && !valid_flt_id(&id) { continue; }
                 let path = resolve(&folder, location, &id);
-                if path.exists() {
+                if discovered(&path, cracker) {
                     files.push(AchievementFile { cracker, path });
                 }
             }
@@ -299,8 +312,9 @@ pub fn find_all(folders: &Folders) -> HashMap<String, Vec<AchievementFile>> {
             };
             for entry in entries.flatten() {
                 let object_id = entry.file_name().to_string_lossy().to_string();
+                if cracker == Cracker::Flt && !valid_flt_id(&object_id) { continue; }
                 let path = resolve(&folder, location, &object_id);
-                if path.exists() {
+                if discovered(&path, cracker) {
                     found
                         .entry(object_id)
                         .or_default()
@@ -537,8 +551,8 @@ fn process_user_stats(ini: &Ini) -> Vec<Unlock> {
 pub(crate) fn process_goldberg(json: &Value) -> Vec<Unlock> {
     let earned = |v: &Value| match v.get("earned") {
         Some(Value::Bool(b)) => *b,
-        Some(Value::Number(n)) => n.as_f64().is_some_and(|n| n != 0.0),
-        Some(Value::String(s)) => !s.is_empty(),
+        Some(Value::Number(n)) => n.as_i64() == Some(1),
+        Some(Value::String(s)) => matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"),
         _ => false,
     };
     let time = |v: &Value| {
@@ -623,19 +637,30 @@ fn process_razor1911(path: &Path) -> std::io::Result<Vec<Unlock>> {
         .collect())
 }
 
-/// FLT: one file per unlocked achievement, unlocked "now".
-fn process_flt(path: &Path) -> std::io::Result<Vec<Unlock>> {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64);
-    Ok(std::fs::read_dir(path)?
-        .flatten()
-        .map(|e| Unlock {
-            name: e.file_name().to_string_lossy().to_string(),
-            unlock_time: now,
-        })
-        .collect())
+/// FLT: existing regular marker files, not folders or temporary files.
+/// The marker's modification time is an approximation, never an official time.
+pub(crate) fn flt_markers(path: &Path) -> std::io::Result<Vec<Unlock>> {
+    let dir = std::fs::symlink_metadata(path)?;
+    if !dir.is_dir() || dir.file_type().is_symlink() {
+        return Err(std::io::Error::other("Not a regular marker directory"));
+    }
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(path)?.take(10001) {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let lower = name.to_ascii_lowercase();
+        if !entry.file_type()?.is_file() || name.trim().is_empty() || name.starts_with('.')
+            || name.chars().any(char::is_control) || name.len() > 512
+            || matches!(lower.as_str(), "desktop.ini" | "thumbs.db")
+            || [".tmp", ".part", ".bak"].iter().any(|suffix| lower.ends_with(suffix))
+        { continue; }
+        out.push(Unlock { name, unlock_time: modified_ms(&entry.path()) });
+        if out.len() > 10000 { return Err(std::io::Error::other("Too many markers")); }
+    }
+    Ok(out)
 }
+
+fn process_flt(path: &Path) -> std::io::Result<Vec<Unlock>> { flt_markers(path) }
 
 fn json_parse(path: &Path) -> std::io::Result<Value> {
     let bytes = std::fs::read(path)?;
@@ -657,6 +682,7 @@ pub fn parse_checked(path: &Path, cracker: Cracker) -> Option<Vec<Unlock>> {
     if !path.exists() {
         return Some(Vec::new());
     }
+    if cracker != Cracker::Flt && !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() <= MAX_FILE_BYTES) { return None; }
     let parsed: std::io::Result<Option<Vec<Unlock>>> = (|| {
         Ok(Some(match cracker {
             Cracker::Codex | Cracker::Rune => {
@@ -733,7 +759,23 @@ pub fn parse_checked(path: &Path, cracker: Cracker) -> Option<Vec<Unlock>> {
         }
         Err(error) => {
             log::warn!(target: "achievements", "Error parsing {cracker:?} - {}: {error}", path.display());
-            Some(Vec::new())
+            None
         }
+    }
+}
+
+#[cfg(test)]
+mod krysta_achievement_tests {
+    use super::*;
+    #[test]
+    fn explicit_earned_values_only() {
+        let values = serde_json::json!({"A":{"earned":"false"},"B":{"earned":"0"},"C":{"earned":1},"D":{"earned":true}});
+        let names: Vec<_> = process_goldberg(&values).into_iter().map(|u|u.name).collect();
+        assert_eq!(names, vec!["C","D"]);
+    }
+    #[test]
+    fn flt_only_numeric_app_ids() {
+        for id in ["", "../123", "stats", "123/456"] { assert!(!valid_flt_id(id)); }
+        assert!(valid_flt_id("123456"));
     }
 }
