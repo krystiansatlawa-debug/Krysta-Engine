@@ -368,9 +368,7 @@ async function safeClip(id: unknown, dir: string, format?: RecordingFormat) {
     throw Error("Invalid recording");
   return { file, stat };
 }
-let clipCache: { dir: string; expires: number; clips: Clip[] } | null = null;
 async function list(dir: string): Promise<Clip[]> {
-  if (clipCache?.dir === dir && Date.now() < clipCache.expires) return clipCache.clips;
   const entries = await fs
       .readdir(dir)
       .catch((error: NodeJS.ErrnoException) => {
@@ -420,9 +418,7 @@ async function list(dir: string): Promise<Clip[]> {
       /* incomplete recording */
     }
   }
-  clips.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  clipCache = { dir, expires: Date.now() + 1500, clips };
-  return clips;
+  return clips.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 async function persist(
   a: Active,
@@ -483,7 +479,7 @@ async function persist(
         await fs.rm(file,{force:true}).catch(()=>{});
         if(infoCreated)await fs.rm(info,{force:true}).catch(()=>{});
         throw error;
-      }finally{spaceCache=null;clipCache=null;}
+      }finally{spaceCache=null;}
     });
   }finally{
     if(!legacy&&!a.win.isDestroyed())await a.win.webContents.executeJavaScript("globalThis.krystaReleaseExport()",true).catch(()=>{});
@@ -515,7 +511,6 @@ async function writeClip(dir: string, clip: Clip, bytes: Uint8Array) {
     throw e;
   } finally {
     spaceCache = null;
-    clipCache = null;
   }
 }
 export async function saveTrimmedRecording(
@@ -1007,7 +1002,7 @@ async function reconcile() {
       Date.now() >= retryAt
     ) {
       const a = await ensure();
-      if (!a) retryAt = Math.max(retryAt, Date.now() + 2000);
+      if (!a) retryAt = Date.now() + 2000;
     }
   } catch (e) {
     if (current) end(current);
@@ -1052,7 +1047,6 @@ export async function deleteRecording(id: unknown) {
     await fs.unlink(file);
     await fs.rm(path.join(dir, String(id) + ".json"), { force: true });
     spaceCache = null;
-    clipCache = null;
   });
 }
 export async function openRecordingsFolder() {
@@ -1129,6 +1123,5 @@ app.on("before-quit", () => {
   epoch++;
   if (timer) clearInterval(timer);
   if (registered) globalShortcut.unregister(registered);
-  if (replayRegistered) globalShortcut.unregister("Alt+F10");
   if (current) dispose(current);
 });
