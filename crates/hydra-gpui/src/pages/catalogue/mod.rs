@@ -48,6 +48,7 @@ pub struct Item {
     pub title: SharedString,
     pub platform: Option<String>,
     pub genres: Vec<String>,
+    pub release_label: Option<String>,
     pub sources: Vec<SharedString>,
     pub recompilation: bool,
     /// The ProtonDB tier on the cover (Linux): tier ?? bestReportedTier ??
@@ -555,6 +556,7 @@ impl CataloguePage {
                                 .collect()
                         })
                         .unwrap_or_default(),
+                    release_label: Some(s("releaseDateLabel")).filter(|s| !s.is_empty()),
                     sources: game
                         .get("downloadSources")
                         .and_then(Value::as_array)
@@ -656,7 +658,14 @@ impl CataloguePage {
         ]
         .into_iter()
         .filter(|(value, _)| mode != Mode::Steam || value.split_once(':').is_some_and(|(by, order)| steam_catalogue::supports_sort(by, order)))
-        .map(|(value, key)| SelectOption::new(value, tr(key)))
+        .map(|(value, key)| {
+            let key = if mode == Mode::Steam && value == "hydraScore:desc" {
+                "catalogue.krysta_steam_review_sort"
+            } else if mode == Mode::Steam && value == "popularity:desc" {
+                "catalogue.krysta_steam_top_sellers"
+            } else { key };
+            SelectOption::new(value, tr(key))
+        })
         .collect()
     }
 

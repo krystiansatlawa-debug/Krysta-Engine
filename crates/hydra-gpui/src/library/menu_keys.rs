@@ -265,6 +265,7 @@ impl LibraryPage {
                 self.filters.installed_only = !self.filters.installed_only;
                 if self.filters.installed_only {
                     self.filters.uninstalled_only = false;
+                    self.filters.uncategorized_only = false;
                 }
                 self.filters_changed(true, true);
             }
@@ -272,11 +273,16 @@ impl LibraryPage {
                 self.filters.uninstalled_only = !self.filters.uninstalled_only;
                 if self.filters.uninstalled_only {
                     self.filters.installed_only = false;
+                    self.filters.uncategorized_only = false;
                 }
                 self.filters_changed(true, true);
             }
             MenuAction::UncategorizedOnly => {
                 self.filters.uncategorized_only = !self.filters.uncategorized_only;
+                if self.filters.uncategorized_only {
+                    self.filters.installed_only = false;
+                    self.filters.uninstalled_only = false;
+                }
                 self.filters_changed(true, true);
             }
             MenuAction::ClearFilters => {

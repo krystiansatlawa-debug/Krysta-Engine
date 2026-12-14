@@ -400,7 +400,9 @@ fn modern_item(
                 .text_ellipsis()
                 .child(item.title.clone()),
         )
-        .child(if genres.is_empty() {
+        .child(if let Some(release) = &item.release_label {
+            div().mb(px(4.)).text_size(px(theme::SMALL_SIZE)).text_color(hex(theme::BODY)).child(release.clone())
+        } else if genres.is_empty() {
             div()
                 .mb(px(4.))
                 .text_size(px(theme::SMALL_SIZE))

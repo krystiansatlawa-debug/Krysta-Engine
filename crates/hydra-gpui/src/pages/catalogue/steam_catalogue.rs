@@ -59,8 +59,10 @@ pub(super) fn search(f: &Filters, page: usize, polish: bool) -> Result<(Vec<Valu
         ("l", if polish { "polish" } else { "english" }), ("term", term.as_str())];
     if f.sort_by == "popularity" { params.push(("filter", "topsellers")); }
     else { params.push(("sort_by", sort(&f.sort_by, &f.sort_order))); }
-    let response: Value = client.get("https://store.steampowered.com/search/results/")
-        .query(&params).send().and_then(|r| r.error_for_status()).and_then(|r| r.json())
+    let mut url = reqwest::Url::parse("https://store.steampowered.com/search/results/").map_err(|e| e.to_string())?;
+    url.query_pairs_mut().extend_pairs(params);
+    let response: Value = client.get(url)
+        .send().and_then(|r| r.error_for_status()).and_then(|r| r.json())
         .map_err(|e| e.to_string())?;
     let html = response.get("results_html").and_then(Value::as_str).ok_or("Steam response missing result rows")?;
     let total = response.get("total_count").and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok())).ok_or("Steam response missing total count")?;

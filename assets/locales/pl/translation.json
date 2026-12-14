@@ -319,7 +319,9 @@
     "mode_classics": "Klasyki",
     "platforms": "Platformy",
     "krysta_steam_catalogue": "Katalog Steam",
-    "krysta_steam_hint": "Dane bezpośrednio ze sklepu Steam. Wyszukuj gry i zmieniaj sortowanie, bez cen."
+    "krysta_steam_hint": "Dane bezpośrednio ze sklepu Steam. Wyszukuj gry i zmieniaj sortowanie, bez cen.",
+    "krysta_steam_review_sort": "Najlepsze recenzje Steam",
+    "krysta_steam_top_sellers": "Bestsellery Steam"
   },
   "game_details": {
     "bios_not_configured_toast": "Nie znaleziono BIOS-u. Dodaj folder BIOS-u w ustawieniach emulacji.",
