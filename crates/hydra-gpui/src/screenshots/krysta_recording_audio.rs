@@ -97,7 +97,7 @@ impl GameAudio {
             let mut data=std::ptr::null_mut();
             let(mut n,mut flags,mut pos)=(0u32,0u32,0u64);
             unsafe{self.capture.GetBuffer(&mut data,&mut n,&mut flags,Some(&mut pos),None)}.map_err(err)?;
-            let result=(||{
+            let result:Result<(),String>=(||{
                 if n>RATE*2{return Err("Unexpected WASAPI packet size".into());}
                 let base=*self.first_position.get_or_insert(pos);
                 if flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32==0 {
