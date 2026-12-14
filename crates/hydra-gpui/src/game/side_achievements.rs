@@ -112,7 +112,21 @@ impl GamePage {
             return Some(self.section("achievements", title, now, content, cx));
         }
         if !render {
-            return None;
+            // Keep the section visible for a game whose catalogue is empty
+            // or unavailable. Local platform imports are not account links.
+            let notice = if shop == "custom" {
+                "game_details.krysta_achievements_local_import"
+            } else if !hydra_core::config::account_services_configured() {
+                "game_details.krysta_achievements_service_unconfigured"
+            } else if self.achievements.is_some() {
+                "game_details.krysta_achievements_no_data"
+            } else {
+                "game_details.krysta_achievements_waiting"
+            };
+            let content = div().p(px(16.)).text_size(px(13.))
+                .text_color(hex(theme::MUTED)).child(self.tr(notice)).into_any_element();
+            let title = self.tr("game_details.achievements");
+            return Some(self.section("achievements", title, now, content, cx));
         }
 
         let list = self.achievements.clone().unwrap_or_default();

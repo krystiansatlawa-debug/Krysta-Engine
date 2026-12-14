@@ -357,6 +357,10 @@
     "krysta_steam_top_sellers": "Steam top sellers"
   },
   "game_details": {
+    "krysta_achievements_local_import": "A locally imported game has no linked achievement catalogue. Importing Ubisoft, Rockstar or GOG titles does not link the account.",
+    "krysta_achievements_service_unconfigured": "Hydra account services are not configured. Achievement catalogue and sync may be unavailable.",
+    "krysta_achievements_no_data": "No achievements were received. This does not prove that the game has none.",
+    "krysta_achievements_waiting": "Waiting for achievement data.",
     "bios_not_configured_toast": "BIOS not found. Please add BIOS folder in Emulation settings.",
     "open_download_options": "Open download options",
     "download_options_zero": "No download option",
@@ -1374,6 +1378,9 @@
     "extraction_pkg_keys_unavailable_description": "Connect to the internet to extract a PKG for the first time."
   },
   "settings": {
+    "krysta_upstream_achievement_engines": "Krysta includes the Hydra 5.0.1 achievement detection engines (Rockstar, Ubisoft, UniverseLAN and Epic). Local detection depends on the supported title and installation; it is not official account linking.",
+    "krysta_achievement_api_configured": "Hydra service URLs are configured. Catalogue availability and authentication require a working connection.",
+    "krysta_achievement_api_missing": "Hydra services are not configured. File detection alone cannot provide a full achievement catalogue.",
     "updates": "Updates",
     "update_early_access": "Get updates early",
     "update_early_access_hint": "Try new versions before everyone else. They may have more bugs.",

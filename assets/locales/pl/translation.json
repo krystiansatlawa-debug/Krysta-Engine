@@ -324,6 +324,10 @@
     "krysta_steam_top_sellers": "Bestsellery Steam"
   },
   "game_details": {
+    "krysta_achievements_local_import": "Gra dodana lokalnie nie ma powiązanego katalogu osiągnięć. Sam import z Ubisoft, Rockstar lub GOG nie synchronizuje konta.",
+    "krysta_achievements_service_unconfigured": "Brak konfiguracji usług konta Hydra. Katalog i synchronizacja osiągnięć mogą być niedostępne.",
+    "krysta_achievements_no_data": "Nie otrzymano osiągnięć. Nie oznacza to, że gra ich nie posiada.",
+    "krysta_achievements_waiting": "Oczekiwanie na dane o osiągnięciach.",
     "bios_not_configured_toast": "Nie znaleziono BIOS-u. Dodaj folder BIOS-u w ustawieniach emulacji.",
     "open_download_options": "Otwórz opcje pobierania",
     "download_options_one": "{{count}} opcja pobierania",
@@ -968,6 +972,9 @@
     "move_down": "Przenieś w dół"
   },
   "settings": {
+    "krysta_upstream_achievement_engines": "Krysta zawiera silniki wykrywania osiągnięć Hydra 5.0.1 (Rockstar, Ubisoft, UniverseLAN i Epic). Wykrywanie lokalne zależy od obsługiwanej gry i sposobu jej instalacji; nie jest to połączenie oficjalnego konta.",
+    "krysta_achievement_api_configured": "Adresy usług Hydra skonfigurowane. Dostępność katalogu i autoryzacja wymagają połączenia.",
+    "krysta_achievement_api_missing": "Brak konfiguracji usług Hydra — samo wykrywanie plików nie zapewnia wyświetlania pełnego katalogu osiągnięć.",
     "epic_sync_partial": "Gry i czas gry zostały zsynchronizowane; synchronizacja osiągnięć dla {{count}} gier zostanie ponowiona.",
     "hide_library_steam_badges": "Ukryj odznaki połączenia z biblioteką Steam",
     "epic_games": "Epic Games",
