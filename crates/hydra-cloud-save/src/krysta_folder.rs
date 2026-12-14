@@ -255,6 +255,19 @@ pub fn snapshot_directory(db:&Db,id:&GameId)->Option<PathBuf>{existing_game_dir(
 fn empty_restore_target(base:&Path)->Result<bool,String>{
     let parent=base.parent().ok_or("Missing restore parent")?;
     if directory(parent)?!=parent{return Ok(false);}
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // Reject direct directory junctions at the destination boundary.
+        for path in [parent,base]{
+            match fs::symlink_metadata(path){
+                Ok(meta) if meta.file_attributes()&0x400!=0=>return Ok(false),
+                Ok(_)=>{},
+                Err(e) if path==base&&e.kind()==std::io::ErrorKind::NotFound=>{},
+                Err(e)=>return Err(e.to_string()),
+            }
+        }
+    }
     match fs::symlink_metadata(base){
         Ok(_)=>Ok(directory(base)?==base&&fs::read_dir(base).map_err(|e|e.to_string())?.next().is_none()),
         Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(true),
@@ -363,6 +376,44 @@ fn restore_variants(files:&[File])->Option<HashSet<String>>{
     }
     (!variants.is_empty()).then_some(variants)
 }
+/// The scanner records paths relative to its scan root for wildcard rules.
+/// Use that very same root, not a guessed wildcard expansion, and require
+/// every file in the snapshot to match the currently approved rule.
+fn restore_rule_root(rule:&crate::cloud_save::path_resolution::ResolvedCloudSaveRule,
+    variant:&str,files:&[File])->Option<PathBuf>{
+    use crate::cloud_save::path_resolution::target_matches_rule;
+    if !rule.unresolved_tokens.is_empty()||rule.resolved_paths.len()!=1{return None;}
+    let candidate=&rule.resolved_paths[0];
+    let wildcard=candidate.path.contains(['*','?','[',']','{','}']);
+    let root=if wildcard{candidate.scan_root.as_deref()?}
+        else if rule.kind=="dir"{candidate.path.as_str()}else{return None;};
+    if root.contains(['*','?','[',']','{','}','<','>']){return None;}
+    let p=PathBuf::from(root);
+    if !p.is_absolute()||p.components().any(|c|matches!(c,std::path::Component::ParentDir|std::path::Component::CurDir)){return None;}
+    let prefix=format!("auto/{variant}/");
+    for file in files.iter().filter(|f|f.key.starts_with(&prefix)){
+        let relative=file.key.strip_prefix(&prefix)?;
+        if !valid_relative(relative){return None;}
+        let target=p.join(relative);
+        if wildcard&&!target_matches_rule(std::slice::from_ref(candidate),&target.to_string_lossy(),rule.kind=="dir"){return None;}
+    }
+    let name=p.file_name()?;
+    let parent=directory(p.parent()?).ok()?;
+    let result=parent.join(name);
+    if result.exists()&&directory(&result).ok().as_ref()!=Some(&result){return None;}
+    // A broad home/profile library is never a valid automatic destination.
+    if broad(&result){return None;}
+    for variable in ["USERPROFILE","HOME"]{
+        if let Some(home)=std::env::var_os(variable){
+            let home=PathBuf::from(home);
+            if ["Documents","Pictures","Videos","Downloads","Desktop","Saved Games","Music"]
+                .iter().any(|name|home.join(name).canonicalize().ok().as_ref()==Some(&result)){
+                return None;
+            }
+        }
+    }
+    Some(result)
+}
 /// Each portable directory rule must resolve uniquely, with no store-user
 /// binding. A local file anywhere in current discovery suppresses recovery.
 fn automatic_restore_bindings(ctx:&Ctx,id:&GameId,manifest:&Manifest,paused:&dyn Fn()->bool)
@@ -388,16 +439,7 @@ fn automatic_restore_bindings(ctx:&Ctx,id:&GameId,manifest:&Manifest,paused:&dyn
             // empty-account hashes are eligible for this first restore path.
             let variant=hash(&format!("{}:",rule.raw_path));
             if !variants.contains(&variant){continue;}
-            if !rule.unresolved_tokens.is_empty()||rule.resolved_paths.len()!=1{return Ok(None);}
-            let candidate=&rule.resolved_paths[0];
-            if candidate.dynamic||candidate.path.contains(['*','?','[',']','{','}','<','>']){return Ok(None);}
-            let p=PathBuf::from(&candidate.path);
-            if !p.is_absolute()||p.components().any(|c|matches!(c,std::path::Component::ParentDir|std::path::Component::CurDir)){return Ok(None);}
-            let Some(name)=p.file_name()else{return Ok(None);};
-            let Some(parent)=p.parent()else{return Ok(None);};
-            let Ok(parent)=directory(parent)else{return Ok(None);};
-            let root=parent.join(name);
-            if root.exists()&&directory(&root).ok().as_ref()!=Some(&root){return Ok(None);}
+            let Some(root)=restore_rule_root(&rule,&variant,&manifest.files)else{return Ok(None);};
             roots.entry(variant).or_default().insert(root);
         }
     }

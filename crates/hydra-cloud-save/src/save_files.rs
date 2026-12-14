@@ -114,10 +114,10 @@ pub(crate) fn restore_directory_rules(
         user_data_path:cache_dir.to_string_lossy().into_owned(),source_url,
         recompilation_rules:crate::recompilation::save_rules(p,p.executable_path.as_deref()),
     }))?;
-    let rules=rules.rules.into_iter().filter(|r|r.kind=="dir"&&r.preferred_path.is_none()
+    let rules=rules.rules.into_iter().filter(|r|r.preferred_path.is_none()
         &&!r.raw_path.contains("<storeUserId>")
-        &&!r.raw_path.contains(['*','?','[',']','{','}'])
-        &&r.raw_path.starts_with(['<'])).collect();
+        &&r.raw_path.starts_with('<')
+        &&(r.kind=="dir"||(r.kind=="file"&&r.raw_path.contains(['*','?','[','{'])))).collect();
     Ok(resolve_save_rules(ResolveSaveRulesInput{
         shop:game.shop.clone(),object_id:game.object_id.clone(),
         platform:p.platform.clone(),home_dir:p.home_dir.clone(),
