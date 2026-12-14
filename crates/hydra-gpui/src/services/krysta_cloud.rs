@@ -225,7 +225,7 @@ pub fn game_controls(shop:&str,id:&str,cx:&mut Context<crate::game::GamePage>)->
     if cloud::root(&db).is_none(){return div().into_any_element();}
     let settings=cloud::settings(&db,&game);
     let status=cloud::status(&db,&game);
-    let toggle=game.clone();let manual=game.clone();let recover=game.clone();let now=game.clone();let recover_media=game.clone();let recover_library=game.clone();
+    let toggle=game.clone();let manual=game.clone();let recover=game.clone();let now=game.clone();let recover_media=game.clone();let recover_library=game.clone();let migrate_legacy=game.clone();
     div().flex().items_center().gap(px(4.))
         .child(button("krysta-cloud-toggle",ButtonTheme::Outline).small(true)
             .label(if settings.enabled{tr(status_label(&status))}else{tr("settings.krysta_cloud_auto")})
@@ -306,6 +306,26 @@ pub fn game_controls(shop:&str,id:&str,cx:&mut Context<crate::game::GamePage>)->
                         Ok(Some(n))=>{log::info!("Krysta restored {n} media records");crate::shell::reload_library(cx);crate::components::toast::success(tr("settings.krysta_cloud_recovery_done"),cx);}
                         Ok(None)=>{},
                         Err(e)=>{log::warn!("Krysta library media recovery: {e}");crate::components::toast::error(tr("settings.krysta_cloud_error"),cx);}
+                    }
+                    let _=entity.update(cx,|_,cx|cx.notify());
+                });
+            })))
+        .child(button("krysta-cloud-migrate-legacy",ButtonTheme::Outline).small(true)
+            .disabled(!settings.enabled)
+            .label(tr("settings.krysta_cloud_migrate_legacy")).on_click(cx.listener(move|_,_,_,cx|{
+                let id=migrate_legacy.clone();let entity=cx.entity().downgrade();
+                let Some(ctx)=hydra_cloud_save::ctx::try_ctx()else{return;};
+                ui_thread::spawn_local(cx,move||{
+                    if hydra_core::test_mode::block("Krysta legacy migration"){return Ok(None);}
+                    let Some(manifest)=super::file_dialog::FileDialog::new().add_filter("JSON",&["json"]).pick_file()else{return Ok(None);};
+                    let imported=cloud::import_legacy_snapshot(&ctx,&id,&manifest,&||super::games::any_running())?;
+                    // Import itself is local-only; normal sync remains explicit.
+                    Ok(Some(imported))
+                },move|r:Result<Option<bool>,String>,cx|{
+                    match r{
+                        Ok(Some(_))=>{crate::shell::reload_library(cx);crate::components::toast::success(tr("settings.krysta_cloud_legacy_done"),cx);}
+                        Ok(None)=>{},
+                        Err(e)=>{log::warn!("Krysta legacy migration: {e}");crate::components::toast::error(tr("settings.krysta_cloud_error"),cx);}
                     }
                     let _=entity.update(cx,|_,cx|cx.notify());
                 });

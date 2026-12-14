@@ -376,6 +376,157 @@ fn automatic_restore_binding(ctx:&Ctx,id:&GameId,manifest:&Manifest,paused:&dyn 
     if roots.len()!=1||paused(){return Ok(None);}
     Ok(roots.into_iter().next().map(|root|(root,prefix)))
 }
+#[derive(Deserialize)]
+struct LegacyFile {name:String,original:String,size:u64,sha256:String}
+#[derive(Deserialize)]
+struct LegacySnapshot {id:String,files:Vec<LegacyFile>,native:Option<LegacyEnvelope>}
+#[derive(Deserialize)]
+struct LegacyEnvelope {manifest:LegacyNativeManifest,entries:Vec<LegacyMapping>}
+#[derive(Deserialize)]
+struct LegacyMapping {name:String,key:String}
+#[derive(Deserialize)]
+#[serde(rename_all="camelCase")]
+struct LegacyNativeManifest {snapshot:LegacyIdentity,variants:Vec<LegacyVariant>,files:Vec<LegacyNativeFile>}
+#[derive(Deserialize)]
+#[serde(rename_all="camelCase")]
+struct LegacyIdentity {id:String,version:u32,shop:String,object_id:String}
+#[derive(Deserialize)]
+#[serde(rename_all="camelCase")]
+struct LegacyVariant {variant_id:String,kind:String,steam_id64:Option<String>,concrete_folder_id:Option<String>}
+#[derive(Deserialize)]
+#[serde(rename_all="camelCase")]
+struct LegacyNativeFile {variant_id:String,raw_path:String,relative_path:String,hash:String,size_bytes:u64}
+
+fn legacy_portable_mapping(old:&LegacySnapshot,id:&GameId)->Result<BTreeMap<String,String>,String>{
+    let native=old.native.as_ref().ok_or("Legacy snapshot has no portable mapping; use manual recovery")?;
+    let m=&native.manifest;
+    if m.snapshot.id!=old.id||m.snapshot.version!=1||m.snapshot.shop!=id.shop||m.snapshot.object_id!=id.object_id
+        ||m.files.len()!=old.files.len()||native.entries.len()!=old.files.len()||m.variants.len()>MAX_FILES{
+        return Err("Legacy snapshot identity or count mismatch".into());
+    }
+    let mut variants=BTreeMap::new();
+    for v in &m.variants{
+        if !valid_digest(&v.variant_id)||variants.contains_key(&v.variant_id){return Err("Invalid legacy variant".into());}
+        let user=match v.kind.as_str(){
+            "default" if v.steam_id64.is_none()&&v.concrete_folder_id.is_none()=>String::new(),
+            "steam-account" if id.shop=="steam"&&v.concrete_folder_id.is_none()=>
+                v.steam_id64.clone().filter(|s|s.len()==17&&s.bytes().all(|b|b.is_ascii_digit())).ok_or("Invalid Steam account")?,
+            "opaque-folder" if v.steam_id64.is_none()=>
+                v.concrete_folder_id.clone().filter(|s|valid_relative(s)&&!s.contains('/')).ok_or("Invalid legacy profile")?,
+            _=>return Err("Unsupported legacy variant".into())
+        };
+        variants.insert(v.variant_id.clone(),user);
+    }
+    let mut native_files=BTreeMap::new();
+    for file in &m.files{
+        if !valid_relative(&file.relative_path)||!valid_digest(&file.hash)||file.raw_path.is_empty()
+            ||file.raw_path.len()>4096||file.raw_path.chars().any(char::is_control)||file.raw_path.contains('\\'){
+            return Err("Invalid legacy file identity".into());
+        }
+        let user=variants.get(&file.variant_id).ok_or("Missing legacy profile")?;
+        let key=serde_json::to_string(&[&file.variant_id,&file.raw_path,&file.relative_path]).map_err(|e|e.to_string())?;
+        let portable=format!("auto/{}/{}",hash(&format!("{}:{}",file.raw_path,user)),file.relative_path);
+        if native_files.insert(key,(file,portable)).is_some(){return Err("Duplicate legacy identity".into());}
+    }
+    let mut mapped=BTreeMap::new();
+    let mut identities=HashSet::new();
+    let mut names=HashSet::new();
+    for entry in &native.entries{
+        let file=old.files.iter().find(|f|f.name==entry.name).ok_or("Missing legacy blob")?;
+        let (native,portable)=native_files.get(&entry.key).ok_or("Missing legacy native identity")?;
+        if file.size!=native.size_bytes||file.sha256!=native.hash||!identities.insert(&entry.key)
+            ||!names.insert(portable.to_lowercase())||mapped.insert(entry.name.clone(),portable.clone()).is_some(){
+            return Err("Legacy mapping mismatch".into());
+        }
+    }
+    Ok(mapped)
+}
+
+/// Convert an explicitly selected 1.0.76 snapshot into the immutable V2
+/// history, without changing original files or restoring into the game.
+pub fn import_legacy_snapshot(ctx:&Ctx,id:&GameId,manifest:&Path,paused:&dyn Fn()->bool)->Result<bool,String>{
+    let _guard=LOCK.try_lock().map_err(|_|"Storage busy")?;
+    if !enabled(&ctx.db,id)||paused()||ctx.game_running(id){return Err("Enable cloud and close games first".into());}
+    let game=ctx.cloud_save_game(id).ok_or("Game missing")?;
+    if game.get("isDeleted").and_then(serde_json::Value::as_bool)==Some(true){return Err("Game removed".into());}
+    if manifest.file_name().and_then(|n|n.to_str())!=Some("manifest.json"){return Err("Choose legacy manifest.json".into());}
+    let source=directory(manifest.parent().ok_or("Missing legacy directory")?)?;
+    let source_name=source.file_name().and_then(|n|n.to_str()).ok_or("Invalid snapshot directory")?;
+    let path=source.join("manifest.json");
+    let info=fs::symlink_metadata(&path).map_err(|e|e.to_string())?;
+    if !info.is_file()||info.len()>8*1024*1024{return Err("Invalid legacy manifest".into());}
+    let mut bytes=Vec::new();
+    fs::File::open(&path).map_err(|e|e.to_string())?.take(8*1024*1024+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+    if bytes.len()>8*1024*1024{return Err("Legacy manifest too large".into());}
+    let old:LegacySnapshot=serde_json::from_slice(&bytes).map_err(|_|"Unsupported legacy manifest")?;
+    if uuid::Uuid::parse_str(&old.id).is_err()||old.id!=source_name||old.files.is_empty()||old.files.len()>5000{
+        return Err("Invalid legacy snapshot".into());
+    }
+    let mut seen=HashSet::new();
+    let mut total=0u64;
+    for file in &old.files{
+        if file.name.is_empty()||file.name.len()>10||!file.name.bytes().all(|b|b.is_ascii_digit())
+            ||!seen.insert(&file.name)||!valid_digest(&file.sha256){return Err("Invalid legacy payload".into());}
+        total=total.checked_add(file.size).filter(|n|*n<=MAX_BYTES).ok_or("Legacy snapshot too large")?;
+    }
+    let mapping=if old.native.is_some(){legacy_portable_mapping(&old,id)?}else{
+        // Nonportable old backups carry no game ID in the manifest. Require
+        // the exact provider-ID directory and a previously configured local
+        // save folder. Absolute paths are used only to compute a relative
+        // name, never for opening files or choosing a write destination.
+        let parent=source.parent().ok_or("Invalid legacy history")?;
+        if parent.file_name().and_then(|s|s.to_str())!=Some(hash(&id.level_key()).as_str())
+            ||parent.parent().and_then(Path::file_name).and_then(|s|s.to_str())!=Some("Krysta Cloud"){
+            return Err("Legacy game identity unavailable; export the numbered files instead".into());
+        }
+        let configured=settings(&ctx.db,id).manual.ok_or("Set the original manual save folder first")?;
+        let mut mapped=BTreeMap::new();
+        let mut names=HashSet::new();
+        for file in &old.files{
+            let original=Path::new(&file.original);
+            if !original.is_absolute(){return Err("Invalid original save path".into());}
+            let rel=original.strip_prefix(&configured).map_err(|_|"Original save path is outside the configured folder")?
+                .to_str().ok_or("Invalid original save name")?.replace('\\',"/");
+            if !valid_relative(&rel)||!names.insert(rel.to_lowercase()){return Err("Invalid or ambiguous legacy relative path".into());}
+            mapped.insert(file.name.clone(),format!("manual/{rel}"));
+        }
+        mapped
+    };
+    let mut files=old.files.iter().map(|f|File{key:mapping[&f.name].clone(),size:f.size,sha256:f.sha256.clone()}).collect::<Vec<_>>();
+    files.sort_by(|a,b|a.key.cmp(&b.key));
+    let digest=hash(&serde_json::to_string(&files).map_err(|e|e.to_string())?);
+    let data=Manifest{format:1,game:id.level_key(),digest:digest.clone(),files};
+    let root=directory(&root(&ctx.db).ok_or("No storage folder")?)?;
+    if broad(&root)||ctx.user_data.canonicalize().is_ok_and(|p|overlap(&root,&p)){return Err("Unsafe backup store".into());}
+    let store=child_dir(&root,"Krysta Cloud 1.0.77")?;
+    let game_dir=child_dir(&store,&hash(&id.level_key()))?;
+    if overlap(&source,&game_dir){return Err("Choose an original legacy snapshot".into());}
+    let dest=game_dir.join(&digest);
+    // Verify source even for an already migrated snapshot.
+    for f in &old.files{
+        let (size,digest)=copy_hash(&source.join(&f.name),None,f.size,paused)?;
+        if size!=f.size||digest!=f.sha256{return Err("Legacy snapshot integrity failure".into());}
+    }
+    if dest.exists(){verify(&dest,&data,paused)?;return Ok(false);}
+    let stage=game_dir.join(format!(".stage-{}",uuid::Uuid::new_v4()));
+    fs::create_dir(&stage).map_err(|e|e.to_string())?;
+    let result:Result<(),String>=(||{
+        for f in &old.files{
+            let (size,digest)=copy_hash(&source.join(&f.name),Some(&stage.join(hash(&mapping[&f.name]))),f.size,paused)?;
+            if size!=f.size||digest!=f.sha256{return Err("Legacy snapshot integrity failure".into());}
+        }
+        let mut m=fs::OpenOptions::new().create_new(true).write(true).open(stage.join("manifest.json")).map_err(|e|e.to_string())?;
+        serde_json::to_writer(&mut m,&data).map_err(|e|e.to_string())?;
+        m.sync_all().map_err(|e|e.to_string())?;
+        if paused()||ctx.game_running(id){return Err("Migration paused".into());}
+        match fs::rename(&stage,&dest){Ok(())=>Ok(()),Err(_) if dest.exists()=>verify(&dest,&data,paused),Err(e)=>Err(e.to_string())}
+    })();
+    if stage.exists(){let _=fs::remove_dir_all(&stage);}
+    result?;
+    // Do not mark the migrated version as the local head.
+    Ok(true)
+}
+
 /// Explicit recovery to an empty folder: keep original game paths untouched.
 /// A legacy manifest contains absolute paths from another machine: export
 /// its verified payload with numbered names and a mapping, never trust those

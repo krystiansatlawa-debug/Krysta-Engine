@@ -1666,6 +1666,8 @@
     "krysta_cloud_remote_error": "Nie udało się połączyć chmury. Sprawdź autoryzację, połączenie internetowe i czy pakiet Krysta zawiera wbudowany komponent chmury.",
     "krysta_cloud_recover_media": "Odzyskaj multimedia",
     "krysta_cloud_restore_library": "Przywróć multimedia do biblioteki",
+    "krysta_cloud_migrate_legacy": "Importuj kopię z 1.0.76",
+    "krysta_cloud_legacy_done": "Starsza kopia jest dostępna w historii V2",
     "krysta_recording_recovered": "Odzyskane nagranie",
     "krysta_cloud_google_confirm": "Otworzy się przeglądarka, w której zalogujesz się na konto Google i udzielisz dostępu do plików utworzonych przez aplikację. Krysta automatycznie przygotuje magazyn kopii.",
     "krysta_cloud_synology_confirm": "Otworzy się jednorazowy kreator konfiguracji. Utwórz połączenie o nazwie krysta-synology, wybierz WebDAV (Synology), wpisz adres HTTPS, użytkownika i hasło, a następnie zakończ kreator.",
