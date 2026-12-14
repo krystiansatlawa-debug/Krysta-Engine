@@ -579,7 +579,7 @@ impl Render for TitleBar {
                                             .text_color(white(1.0))
                                             .map(|d| apply::text(d, slot::TITLE_BAR_TITLE))
                                             .when(title_hidden, |d| d.hidden())
-                                            .child("Hydra"),
+                                            .child("Krysta"),
                                     )
                                 })
                                 .when(!as_text, |d| {
@@ -593,15 +593,12 @@ impl Render for TitleBar {
                                             .when(title_hidden, |d| d.hidden())
                                             .child(match &self.cloud_mark {
                                                 Some(mark) => mark.clone().into_any_element(),
-                                                None => svg()
-                                                    .path(icon("hydra-logo"))
+                                                None => div()
                                                     .flex_none()
-                                                    .w(px(cloud_mark::MARK_W))
-                                                    .h(px(cloud_mark::MARK_H))
-                                                    .text_color(
-                                                        apply::text_color(slot::TITLE_BAR_TITLE)
-                                                            .unwrap_or(white(1.0)),
-                                                    )
+                                                    .text_size(px(theme::BODY_SIZE))
+                                                    .font_weight(gpui::FontWeight::BOLD)
+                                                    .text_color(apply::text_color(slot::TITLE_BAR_TITLE).unwrap_or(white(1.0)))
+                                                    .child("Krysta")
                                                     .into_any_element(),
                                             }),
                                     )

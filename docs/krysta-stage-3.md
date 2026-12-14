@@ -1,0 +1,3 @@
+# Stage 3 — UI and branding
+
+Desktop window, Windows resource metadata, taskbar identity, tray title, normal titlebar wordmark and default language updated. Windows ICO reused from Krysta 1.0.76. GPUI layout and Big Picture retained. Existing language preference and CLI override retained. Imported 10 compatible legacy translations and manually added 42 strings; 1986 English string keys still absent in Polish. Cloud/service-specific Hydra names retained where they denote actual external services. Remaining: full localization, visual checks, other icons and Big Picture branding, categories and custom preferences in stages 4 onward. No compilation or runtime test performed.

@@ -292,8 +292,7 @@ pub fn shop_language() -> String {
     i18n().language().to_string()
 }
 
-/// `forced`, else the language in `userPreferences`, else the system
-/// language.
+/// `forced`, else the language in `userPreferences`, else Polish.
 pub fn startup_language(db: &Db, forced: Option<&str>) -> String {
     forced
         .map(str::to_string)
@@ -304,15 +303,7 @@ pub fn startup_language(db: &Db, forced: Option<&str>) -> String {
                     .map(str::to_string)
             })
         })
-        // the POSIX "C" locale (LANG=C.UTF-8 on minimal Linux setups) names
-        // no language: English
-        .or_else(|| {
-            sys_locale::get_locale().filter(|l| {
-                let base = l.split(['.', '@']).next().unwrap_or_default();
-                !base.eq_ignore_ascii_case("c") && !base.eq_ignore_ascii_case("posix")
-            })
-        })
-        .unwrap_or_else(|| "en".into())
+        .unwrap_or_else(|| "pl".into())
 }
 
 // ---- localStorage and preferences ----------------------------------------

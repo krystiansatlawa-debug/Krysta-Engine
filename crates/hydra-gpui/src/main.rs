@@ -479,7 +479,7 @@ fn main() {
             let mut options = WindowOptions::new()
                 .window_bounds(Some(window_bounds))
                 .titlebar(Some(TitlebarOptions {
-                    title: Some("Hydra".into()),
+                    title: Some("Krysta Engine".into()),
                     appears_transparent: true,
                     // macOS: the lights centered on the 40px title bar, the
                     // first dot 14px in (the origin is the 16px-tall button

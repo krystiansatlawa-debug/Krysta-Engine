@@ -89,7 +89,7 @@ fn windows_resource(manifest: &Path) {
         r#"1 ICON "{icon}"
 STRINGTABLE
 BEGIN
-  2 "Hydra"
+  2 "Krysta Engine"
 END
 1 VERSIONINFO
 FILEVERSION {numeric}
@@ -101,12 +101,12 @@ BEGIN
   BEGIN
     BLOCK "040904B0"
     BEGIN
-      VALUE "CompanyName", "Hydra"
-      VALUE "FileDescription", "Hydra"
+      VALUE "CompanyName", "Krysta Engine"
+      VALUE "FileDescription", "Krysta Engine"
       VALUE "FileVersion", "{version}"
-      VALUE "InternalName", "Hydra"
-      VALUE "OriginalFilename", "Hydra Neo.exe"
-      VALUE "ProductName", "Hydra"
+      VALUE "InternalName", "Krysta Engine"
+      VALUE "OriginalFilename", "hydra.exe"
+      VALUE "ProductName", "Krysta Engine"
       VALUE "ProductVersion", "{version}"
     END
   END
