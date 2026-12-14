@@ -334,6 +334,10 @@ impl Watcher {
 
     /// One tick: matches the games against the running processes.
     pub fn watch(&self) {
+        // Snapshot once: avoid locking the live sessions map for every
+        // deleted library entry during a process scan.
+        let tracked_keys: std::collections::HashSet<String> = self.sessions
+            .lock().unwrap_or_else(|e| e.into_inner()).keys().cloned().collect();
         let games: Vec<(String, Map<String, Value>)> = self
             .db
             .entries::<Value>(keys::GAMES)
@@ -345,11 +349,7 @@ impl Watcher {
             })
             .filter(|(key, game)| {
                 game.get("isDeleted").and_then(Value::as_bool) == Some(false)
-                    || self
-                        .sessions
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .contains_key(key)
+                    || tracked_keys.contains(key)
             })
             .collect();
         if games.is_empty() {

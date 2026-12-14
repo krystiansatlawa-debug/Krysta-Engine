@@ -8,7 +8,7 @@
 mod game_audio;
 use gpui::{AnyElement,Context,IntoElement,ParentElement,Styled,div,px,prelude::*};
 use serde::{Deserialize,Serialize};
-use std::{path::{Path,PathBuf},sync::atomic::{AtomicBool,Ordering},sync::{Mutex,Once},time::{Duration,Instant}};
+use std::{path::{Path,PathBuf},sync::atomic::{AtomicBool,Ordering},sync::{Mutex,Once,OnceLock},time::{Duration,Instant}};
 use crate::{app::{self,tr},components::{button,ButtonTheme},theme::{self,hex}};
 use hydra_db::Db;
 const ENABLE:&str="krysta-recorder-enabled-v1";
@@ -21,6 +21,26 @@ static ACTIVE:AtomicBool=AtomicBool::new(false);
 static STOP:AtomicBool=AtomicBool::new(false);
 static QUIT:AtomicBool=AtomicBool::new(false);
 static START:Once=Once::new();
+#[cfg(windows)]
+static HOTKEY_THREAD:OnceLock<std::thread::Thread>=OnceLock::new();
+#[cfg(windows)]
+static HOTKEY_ENABLED:AtomicBool=AtomicBool::new(false);
+
+/// A parked worker is woken only by preferences, game lifecycle or shutdown.
+pub fn on_running_changed(){
+    #[cfg(windows)]
+    if let Some(thread)=HOTKEY_THREAD.get(){thread.unpark();}
+}
+fn on_enabled_changed(value:bool){
+    #[cfg(windows)]
+    {
+        HOTKEY_ENABLED.store(value,Ordering::Release);
+        if !value{STOP.store(true,Ordering::Release);}
+        on_running_changed();
+    }
+    #[cfg(not(windows))]
+    let _=value;
+}
 static STATUS:Mutex<&'static str>=Mutex::new("krysta_recording_idle");
 #[derive(Clone,Debug,Serialize,Deserialize)]
 struct Clip {id:String,shop:String,object_id:String,title:String,path:PathBuf,created:i64,frames:u64,elapsed_ms:u64,target_fps:u32}
@@ -54,17 +74,24 @@ pub fn files_for_game(db:&Db,shop:&str,id:&str)->Vec<PathBuf>{
 pub fn init(){
     #[cfg(windows)]
     START.call_once(||{
-        std::thread::Builder::new().name("krysta-recording-hotkey".into()).spawn(||{
+        if let Some(service)=super::service(){HOTKEY_ENABLED.store(enabled(&service.db),Ordering::Release);}
+        let result=std::thread::Builder::new().name("krysta-recording-hotkey".into()).spawn(||{
             use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState,VK_F9};
+            let _=HOTKEY_THREAD.set(std::thread::current());
             let mut held=false;
+            let mut listening=false;
             while !QUIT.load(Ordering::Acquire){
-                let Some(service)=super::service()else{std::thread::sleep(Duration::from_millis(250));continue;};
-                if !enabled(&service.db)||!service.has_tracked_games_running(){
+                let service=super::service();
+                if !HOTKEY_ENABLED.load(Ordering::Acquire)||!service.as_ref().is_some_and(|s|s.has_tracked_games_running()){
                     STOP.store(true,Ordering::Release);
-                    held=unsafe{GetAsyncKeyState(VK_F9 as i32)}<0;
-                    std::thread::sleep(Duration::from_millis(250));continue;
+                    listening=false;
+                    std::thread::park();
+                    continue;
                 }
+                let Some(service)=service else{continue;};
                 let down=unsafe{GetAsyncKeyState(VK_F9 as i32)}<0;
+                // A key already held when a game starts is not a new press.
+                if !listening{held=down;listening=true;}
                 if down&&!held{
                     // Avoid double binding F9 to screenshot and video.
                     let hotkey=service.resolved().hotkey;
@@ -75,11 +102,13 @@ pub fn init(){
                 held=down;
                 std::thread::sleep(Duration::from_millis(35));
             }
-        }).ok();
+        });
+        if let Err(error)=result{log::error!("Krysta recorder hotkey worker: {error}");}
     });
 }
 pub fn shutdown(){
     QUIT.store(true,Ordering::Release);STOP.store(true,Ordering::Release);
+    on_running_changed();
     // Allow the encoder's bounded finalization to finish on explicit exit.
     let deadline=Instant::now()+Duration::from_secs(12);
     while ACTIVE.load(Ordering::Acquire)&&Instant::now()<deadline{std::thread::sleep(Duration::from_millis(50));}
@@ -206,6 +235,7 @@ fn record()->Result<(),String>{
     }
     let started=Instant::now();let interval=Duration::from_secs_f64(1.0/target_fps as f64);
     let mut next=started;let mut pending=Some(first);let mut consecutive=0u32;let mut capture_error=None;
+    let mut dropped_frames=0u64;
     while still_game()&&started.elapsed()<Duration::from_secs(3600){
         if let Some(a)=audio.as_mut(){if let Err(error)=a.drain(){log::warn!("Krysta game audio interrupted: {error}");audio=None;}}
         if child.try_wait().map_or(true,|s|s.is_some()){break;}
@@ -226,7 +256,7 @@ fn record()->Result<(),String>{
         if frame.width!=width||frame.height!=height||frame.pixels.len()!=bytes{capture_error=Some("Recording window geometry changed".into());break;}
         match tx.try_send(frame.pixels){
             Ok(())=>consecutive=0,
-            Err(mpsc::TrySendError::Full(_))=>{consecutive+=1;if consecutive>=120{capture_error=Some("Encoder could not keep up with capture".into());break;}},
+            Err(mpsc::TrySendError::Full(_))=>{dropped_frames+=1;consecutive+=1;if consecutive>=120{capture_error=Some("Encoder could not keep up with capture".into());break;}},
             Err(mpsc::TrySendError::Disconnected(_))=>break,
         }
     }
@@ -249,6 +279,7 @@ fn record()->Result<(),String>{
         return Err(if diagnostic.is_empty(){"Encoder failed; partial recording retained".into()}else{format!("Encoder failed; partial recording retained: {diagnostic}")});
     }
     if !diagnostic.is_empty(){log::warn!("Krysta encoder: {diagnostic}");}
+        log::info!("Krysta recorder queue dropped {dropped_frames} frames");
         (frames,capture_elapsed,audio_frames,capture_error)
     };
     log::info!("Krysta recorder wrote {frames} frames in {:.2}s (target {target_fps} FPS)",capture_elapsed.as_secs_f64());
@@ -382,8 +413,12 @@ pub fn panel(cx:&mut Context<crate::pages::settings::SettingsPage>)->AnyElement{
         .child(div().text_size(px(theme::SMALL_SIZE)).text_color(hex(theme::MUTED)).child(tr("settings.krysta_recording_hint")))
         .child(tr(&format!("settings.{status}")))
         .child(button("krysta-record-enable",ButtonTheme::Outline).disabled(!ready).label(tr(if current{"settings.krysta_recording_disable"}else{"settings.krysta_recording_enable"})).on_click(cx.listener(|_,_,_,cx|{
-            let db=app::db();let value=!enabled(&db);let _=db.put(ENABLE,&value);
-            if !value{STOP.store(true,Ordering::Release);}cx.notify();
+            let db=app::db();let value=!enabled(&db);
+            match db.put(ENABLE,&value){
+                Ok(_)=>on_enabled_changed(value),
+                Err(error)=>log::warn!("Krysta recorder preference: {error}"),
+            }
+            cx.notify();
         })))
         .child(tr("settings.krysta_recording_fps"))
         .child(button("krysta-record-fps",ButtonTheme::Outline).label(format!("{rate} FPS")).disabled(ACTIVE.load(Ordering::Acquire)).on_click(cx.listener(|_,_,_,cx|{

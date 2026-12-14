@@ -52,9 +52,8 @@ pub fn start_worker(){
                 let Some(ctx)=hydra_cloud_save::ctx::try_ctx()else{continue;};
                 if cloud::root(&ctx.db).is_none(){continue;}
                 let now=chrono::Utc::now().timestamp_millis();
-                let mut pending=cloud::pending(&ctx.db);
-                pending.sort_by_key(|(_,p)|p.due);
-                let Some((key,p))=pending.into_iter().find(|(_,p)|p.due<=now)else{continue;};
+                let Some((key,p))=cloud::pending(&ctx.db).into_iter()
+                    .filter(|(_,p)|p.due<=now).min_by_key(|(_,p)|p.due)else{continue;};
                 let Some((shop,object))=key.split_once(':')else{cloud::finish_pending(&ctx.db,&key);continue;};
                 let id=GameId::new(shop,object);
                 if !cloud::enabled(&ctx.db,&id){cloud::finish_pending(&ctx.db,&key);continue;}

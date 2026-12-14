@@ -189,9 +189,8 @@ mod wgc {
 
     /// Creates the device ahead of the first capture (a game started).
     pub fn prepare() {
-        unsafe {
-            let _ = RoInitialize(RO_INIT_MULTITHREADED);
-        }
+        // Balance a successful WinRT initialization on this worker.
+        let _apartment = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.ok().map(|_| Apartment);
         let mut slot = DEVICE.lock().unwrap_or_else(|e| e.into_inner());
         if slot.is_none() {
             match create_device() {
@@ -442,10 +441,9 @@ mod wgc {
     pub fn capture(window: &str) -> Result<Frame, CaptureError> {
         let handle = parse_handle(window)
             .ok_or_else(|| CaptureError::Failed(format!("Invalid window handle {window}")))?;
-        // WinRT on this worker thread (a second call just reports S_FALSE)
-        unsafe {
-            let _ = RoInitialize(RO_INIT_MULTITHREADED);
-        }
+        // Balance S_OK and S_FALSE alike; an incompatible apartment is
+        // left untouched, preserving the existing screenshot behavior.
+        let _apartment = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.ok().map(|_| Apartment);
         let mut slot = DEVICE.lock().unwrap_or_else(|e| e.into_inner());
         let device = match slot.take() {
             Some(device) if unsafe { device.device.GetDeviceRemovedReason() }.is_ok() => device,

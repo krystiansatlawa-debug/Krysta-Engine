@@ -370,10 +370,10 @@ pub fn init() {
         running: Mutex::new(HashSet::new()),
     });
     service.store.set_on_change(schedule_change_broadcast);
-    krysta_recording::init();
     if SERVICE.set(service.clone()).is_err() {
         return;
     }
+    krysta_recording::init();
     feedback::init();
     input::sync_user_preferences(&service.preferences());
     std::thread::spawn(move || {
@@ -511,6 +511,7 @@ pub fn on_running_games(running: &HashSet<String>) {
         return;
     }
     *service.running.lock().unwrap_or_else(|e| e.into_inner()) = running.clone();
+    krysta_recording::on_running_changed();
     std::thread::spawn(move || {
         for key in started {
             on_game_started(&service, &key);
