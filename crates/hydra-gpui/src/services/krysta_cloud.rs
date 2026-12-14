@@ -56,10 +56,20 @@ pub fn start_worker(){
                 let id=GameId::new(shop,object);
                 if !cloud::enabled(&ctx.db,&id){cloud::finish_pending(&ctx.db,&key);continue;}
                 if hydra_core::test_mode::block("Krysta queued backup"){continue;}
-                let result=cloud::backup(&ctx,&id,&||!super::games::running_keys().is_empty());
+                let paused=||!super::games::running_keys().is_empty();
+                let pulled=cloud::transport::pull(&ctx,&id,std::time::Duration::from_secs(90),&paused);
+                let result=cloud::backup(&ctx,&id,&paused);
                 let (status,retry)=match result{
                     Ok("busy")=>("busy",true),
-                    Ok(status)=>{let media=backup_assets(&ctx,&id);(status,media.is_err())},
+                    Ok(status)=>{
+                        let media=backup_assets(&ctx,&id);
+                        let pushed=if pulled.is_ok(){cloud::transport::push(&ctx,&id,&paused)}else{Err("Remote read incomplete".into())};
+                        match pushed {
+                            Ok(true)=>(if status=="conflict"{"conflict"}else{"uploaded"},media.is_err()),
+                            Ok(false)=>(status,media.is_err()),
+                            Err(_)=>("remote-pending",true),
+                        }
+                    },
                     Err(e)=>{log::warn!("Krysta queued backup: {e}");let _=backup_assets(&ctx,&id);("error",true)}
                 };
                 cloud::set_status(&ctx.db,&id,status);
@@ -73,6 +83,14 @@ pub fn start_worker(){
 pub fn before_launch(ctx:&Ctx,id:&GameId){
     if hydra_core::test_mode::block("Krysta folder recovery"){return;}
     let paused=|| !super::games::running_keys().is_empty();
+    // Do not restore an apparently unique cached version if a configured
+    // remote could not be enumerated first.
+    if cloud::transport::pull(ctx,id,std::time::Duration::from_secs(12),&paused).is_err(){
+        sync(ctx,id);
+        cloud::set_status(&ctx.db,id,"remote-pending");
+        enqueue(ctx,id);
+        return;
+    }
     match cloud::restore_before_launch(ctx,id,&paused){
         Ok(true)=>{cloud::set_status(&ctx.db,id,"restored");return;}
         Ok(false)=>sync(ctx,id),
@@ -85,17 +103,18 @@ pub fn sync(ctx:&Ctx,id:&GameId){
     let result=cloud::backup(ctx,id,&paused);
     let status=match result{Ok(s)=>s,Err(e)=>{log::warn!("Krysta backup: {e}");"error"}};
     cloud::set_status(&ctx.db,id,status);
-    if status=="busy"||status=="error"{enqueue(ctx,id);}
+    if status=="busy"||status=="error"||cloud::transport::config(&ctx.db).is_some(){enqueue(ctx,id);}
     ui_thread::invoke(|cx|{crate::shell::reload_library(cx);});
 }
 pub fn settings_panel(cx:&mut Context<crate::pages::settings::SettingsPage>)->AnyElement{
     let db=app::db();
     let root=cloud::root(&db);
+    let remote=cloud::transport::config(&db);
     div().flex().flex_col().gap(px(12.)).p(px(12.))
         .child(tr("settings.krysta_cloud"))
         .child(div().text_size(px(theme::SMALL_SIZE)).text_color(hex(theme::MUTED)).child(tr("settings.krysta_cloud_folder_hint")))
         .child(root.as_ref().map(|p|p.to_string_lossy().into_owned()).unwrap_or_else(||tr("settings.krysta_cloud_none").to_string()))
-        .child(button("krysta-cloud-root",ButtonTheme::Outline).label(tr("settings.krysta_cloud_choose")).on_click(cx.listener(|_,_,_,cx|{
+        .child(button("krysta-cloud-root",ButtonTheme::Outline).disabled(remote.is_some()).label(tr("settings.krysta_cloud_choose")).on_click(cx.listener(|_,_,_,cx|{
             let db=app::db();
             let entity=cx.entity().downgrade();
             ui_thread::spawn_local(cx,move||{
@@ -106,10 +125,11 @@ pub fn settings_panel(cx:&mut Context<crate::pages::settings::SettingsPage>)->An
                 let _=entity.update(cx,|_,cx|cx.notify());
             });
         })))
-        .child(button("krysta-cloud-clear",ButtonTheme::Outline).disabled(root.is_none()).label(tr("settings.krysta_cloud_clear")).on_click(cx.listener(|_,_,_,cx|{
+        .child(button("krysta-cloud-clear",ButtonTheme::Outline).disabled(root.is_none()||remote.is_some()).label(tr("settings.krysta_cloud_clear")).on_click(cx.listener(|_,_,_,cx|{
             let db=app::db();let entity=cx.entity().downgrade();
             ui_thread::spawn_local(cx,move||cloud::set_root(&db,None),move|_,cx|{let _=entity.update(cx,|_,cx|cx.notify());});
         })))
+        .child(remote_panel(cx,remote))
         .child(button("krysta-cloud-media",ButtonTheme::Outline).disabled(root.is_none())
             .label(tr(if cloud::media_enabled(&db){"settings.krysta_cloud_media_off"}else{"settings.krysta_cloud_media_on"}))
             .on_click(cx.listener(|_,_,_,cx|{
@@ -123,7 +143,7 @@ pub fn settings_panel(cx:&mut Context<crate::pages::settings::SettingsPage>)->An
         .into_any_element()
 }
 fn status_label(status:&str)->&'static str{
-    match status{"restored"=>"settings.krysta_cloud_restored","saved"=>"settings.krysta_cloud_saved","unchanged"=>"settings.krysta_cloud_unchanged","conflict"=>"settings.krysta_cloud_conflict","error"=>"settings.krysta_cloud_error","busy"=>"settings.krysta_cloud_busy",_=>"settings.krysta_cloud_pending"}
+    match status{"uploaded"=>"settings.krysta_cloud_uploaded","remote-pending"=>"settings.krysta_cloud_remote_pending","restored"=>"settings.krysta_cloud_restored","saved"=>"settings.krysta_cloud_saved","unchanged"=>"settings.krysta_cloud_unchanged","conflict"=>"settings.krysta_cloud_conflict","error"=>"settings.krysta_cloud_error","busy"=>"settings.krysta_cloud_busy",_=>"settings.krysta_cloud_pending"}
 }
 pub fn game_controls(shop:&str,id:&str,cx:&mut Context<crate::game::GamePage>)->AnyElement{
     let db=app::db();let game=GameId::new(shop,id);
@@ -175,4 +195,42 @@ pub fn game_controls(shop:&str,id:&str,cx:&mut Context<crate::game::GamePage>)->
             ui_thread::spawn_local(cx,move||{let mut s=cloud::settings(&db,&id);s.manual=None;cloud::set_settings(&db,&id,s)},move|_,cx|{let _=entity.update(cx,|_,cx|cx.notify());});
         })))
         .into_any_element()
+}
+
+fn remote_panel(cx:&mut Context<crate::pages::settings::SettingsPage>,remote:Option<cloud::transport::Config>)->AnyElement{
+    let connected=remote.is_some();
+    let mut panel=div().flex().flex_col().gap(px(8.))
+        .child(tr("settings.krysta_cloud_remote"))
+        .child(div().text_size(px(theme::SMALL_SIZE)).text_color(hex(theme::MUTED)).child(tr("settings.krysta_cloud_remote_hint")));
+    if let Some(remote)=remote{
+        panel=panel.child(if remote.provider=="google"{"Google Drive (Rclone)"}else{"Synology WebDAV (Rclone)"});
+    }
+    for (provider,label,id) in [("google","Google Drive","krysta-cloud-google"),("synology","Synology WebDAV","krysta-cloud-synology")]{
+        panel=panel.child(button(id,ButtonTheme::Outline).disabled(connected).label(label).on_click(cx.listener(move|_,_,_,cx|{
+            let Some(ctx)=hydra_cloud_save::ctx::try_ctx()else{return;};
+            let entity=cx.entity().downgrade();
+            // The chosen executable must be the user's trusted rclone binary.
+            crate::components::modal::confirm(crate::components::modal::Confirm::new(
+                tr("settings.krysta_cloud_remote"),tr("settings.krysta_cloud_remote_confirm"),
+                tr("settings.krysta_cloud_choose"),tr("settings.krysta_cloud_cancel"),false,
+                move|_,cx|{
+                    ui_thread::spawn_local(cx,move||{
+                        let Some(exe)=super::file_dialog::FileDialog::new().pick_file()else{return Ok(false);};
+                        let Some(cache)=super::file_dialog::FileDialog::new().pick_folder()else{return Ok(false);};
+                        cloud::transport::connect(&ctx,exe,cache,provider).map(|_|true)
+                    },move|r,cx|{
+                        if r.is_err(){crate::components::toast::error(tr("settings.krysta_cloud_remote_error"),cx);}
+                        let _=entity.update(cx,|_,cx|cx.notify());
+                    });
+                }),cx);
+        })));
+    }
+    panel.child(button("krysta-cloud-remote-disconnect",ButtonTheme::Outline).disabled(!connected)
+        .label(tr("settings.krysta_cloud_clear")).on_click(cx.listener(|_,_,_,cx|{
+            let db=app::db();let entity=cx.entity().downgrade();
+            ui_thread::spawn_local(cx,move||cloud::transport::disconnect(&db),move|r,cx|{
+                if r.is_err(){crate::components::toast::error(tr("settings.krysta_cloud_remote_error"),cx);}
+                let _=entity.update(cx,|_,cx|cx.notify());
+            });
+        }))).into_any_element()
 }

@@ -1,0 +1,5 @@
+# Krysta Cloud remote transport
+
+Optional Rclone bridge: configure a Google Drive remote named krysta-google or a Synology HTTPS WebDAV remote named krysta-synology in trusted Rclone (https://rclone.org/). Select provider, trusted executable and a fresh dedicated empty cache directory in Krysta. Rclone handles authentication independently; Krysta does not read or store its tokens. Separate provider/cache binding; disconnect before changing. Only verified saves are transferred, never using delete, move or sync. Pull is staged and verified, unknown manifest paths never applied directly. Push uses copy --immutable --checksum; success means Rclone reports completion, not a second independent cloud audit. Transfer pauses on tracked game sessions, with timeout and retry. Local data is preserved on failure. Media is still backed up locally, not transferred by this bridge. Native direct OAuth/WebDAV login from 1.0.76 is not ported. Old remote snapshots are not automatically migrated. No compilation or runtime tests performed.
+
+References: https://rclone.org/commands/rclone_copy/ and https://rclone.org/docs/.

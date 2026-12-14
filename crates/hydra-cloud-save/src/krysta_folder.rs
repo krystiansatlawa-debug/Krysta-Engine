@@ -17,6 +17,7 @@ pub struct Settings { pub enabled:bool, pub manual:Option<PathBuf> }
 pub fn root(db:&Db)->Option<PathBuf>{db.get(ROOT)}
 pub fn set_root(db:&Db,path:Option<PathBuf>)->Result<(),String>{
     let _guard=LOCK.lock().map_err(|_|"Storage busy")?;
+    if db.get::<transport::Config>(transport::KEY).is_some(){return Err("Disconnect remote provider first".into());}
     match path {
         Some(path)=>{let path=directory(&path)?;if broad(&path){return Err("Choose a dedicated storage folder".into());}db.put(ROOT,&path).map_err(|e|e.to_string())}
         None=>db.delete(ROOT).map_err(|e|e.to_string()),
@@ -436,3 +437,6 @@ mod tests{
     #[test]fn reserved_names_rejected(){for name in ["CON","slot/NUL.txt","file.","slot /a","a:b","a?b"]{assert!(!valid_relative(name));}}
     #[test]fn snapshot_id_validation(){assert!(valid_digest(&hash("save")));assert!(!valid_digest(&"A".repeat(64)));assert!(!valid_digest("../snapshot"));}
 }
+
+#[path = "krysta_transport.rs"]
+pub mod transport;

@@ -2284,7 +2284,14 @@
     "krysta_cloud_recovery_done": "Verified backup exported to recovery folder",
     "krysta_cloud_media_on": "Enable achievement, screenshot and local artwork backups",
     "krysta_cloud_media_off": "Disable achievement, screenshot and local artwork backups",
-    "krysta_cloud_sync_now": "Sync now"
+    "krysta_cloud_sync_now": "Sync now",
+    "krysta_cloud_remote": "Cloud connection via Rclone",
+    "krysta_cloud_remote_hint": "Requires installed Rclone and an existing krysta-google or krysta-synology (HTTPS WebDAV) remote. Copies verified saves without deleting data. Media currently remains in the local store.",
+    "krysta_cloud_remote_confirm": "Select the trusted rclone executable, then a new empty cache directory. Krysta uses the configured Rclone connection and stores backups in its separate Krysta Cloud 1.0.77 directory.",
+    "krysta_cloud_cancel": "Cancel",
+    "krysta_cloud_uploaded": "Backup uploaded to cloud",
+    "krysta_cloud_remote_pending": "Local backup – cloud pending",
+    "krysta_cloud_remote_error": "Could not connect Rclone. Check the remote name and select an empty directory."
   },
   "notifications": {
     "download_complete": "Download complete",
