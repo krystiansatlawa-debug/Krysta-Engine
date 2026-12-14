@@ -102,6 +102,8 @@ pub struct PageFilters {
     pub sources: Vec<String>,
     pub platforms: Vec<String>,
     pub installed_only: bool,
+    pub uninstalled_only: bool,
+    pub uncategorized_only: bool,
     pub collection: Option<String>,
     pub query: String,
 }
@@ -139,6 +141,9 @@ impl PageFilters {
             sources,
             platforms: parse_list(local_storage(db, "library-platforms")),
             installed_only: local_storage(db, "library-installed-only").as_deref() == Some("true"),
+            uninstalled_only: local_storage(db, "krysta-library-uninstalled-only").as_deref() == Some("true")
+                && local_storage(db, "library-installed-only").as_deref() != Some("true"),
+            uncategorized_only: local_storage(db, "krysta-library-uncategorized-only").as_deref() == Some("true"),
             collection: local_storage(db, "library-collection").filter(|c| !c.is_empty()),
             query: String::new(),
         }
@@ -281,6 +286,11 @@ pub fn filter_ordered(groups: &[Rc<Presentation>], f: &PageFilters) -> Vec<Rc<Pr
     let mut out = filter_rc(&base, f.category, &effective_sources, &platforms);
     if f.installed_only {
         out.retain(|g| g.game.is_installed());
+    } else if f.uninstalled_only {
+        out.retain(|g| !g.game.is_installed());
+    }
+    if f.uncategorized_only {
+        out.retain(|g| g.members.iter().all(|member| member.collection_ids().is_empty()) && g.game.collection_ids().is_empty());
     }
     let query = library::search_key(&f.query);
     if !query.trim().is_empty() {

@@ -2499,6 +2499,8 @@ impl LibraryPage {
             "library-installed-only",
             if f.installed_only { "true" } else { "false" },
         );
+        crate::app::storage_set("krysta-library-uninstalled-only", if f.uninstalled_only { "true" } else { "false" });
+        crate::app::storage_set("krysta-library-uncategorized-only", if f.uncategorized_only { "true" } else { "false" });
     }
 
     /// Filters are active: a collection, a library or console shown in the
@@ -2506,7 +2508,7 @@ impl LibraryPage {
     /// filters).
     fn filters_active(&self) -> bool {
         let f = &self.filters;
-        if f.collection.is_some() || f.installed_only {
+        if f.collection.is_some() || f.installed_only || f.uninstalled_only || f.uncategorized_only {
             return true;
         }
         // (the library scans only when a library or console is chosen)
@@ -2879,6 +2881,20 @@ impl LibraryPage {
                             }),
                     ),
             );
+        let mut krysta_rows: Vec<gpui::AnyElement> = Vec::new();
+        for (id, label_key, checked, action) in [
+            ("krysta-uninstalled", "library.krysta_uninstalled", f.uninstalled_only, menu_keys::MenuAction::UninstalledOnly),
+            ("krysta-uncategorized", "library.krysta_uncategorized", f.uncategorized_only, menu_keys::MenuAction::UncategorizedOnly),
+        ] {
+            let i = entries.len();
+            entries.push((tr(label_key), action.clone()));
+            krysta_rows.push(
+                item(i, id.into(), None, tr(label_key), None, Some(checked), false)
+                    .on_hover(cx.listener(move |this, h: &bool, _, cx| this.menu_hover(i, *h, cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.run_menu_action(action.clone(), window, cx)))
+                    .into_any_element(),
+            );
+        }
         let clear_at = entries.len();
         if filters_active {
             entries.push((
@@ -2944,6 +2960,7 @@ impl LibraryPage {
             })
             .child(separator())
             .child(switch)
+            .children(krysta_rows)
             .when(filters_active, |d| {
                 d.child(separator()).child(
                     item(

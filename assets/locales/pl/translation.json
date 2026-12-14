@@ -1842,11 +1842,13 @@
     "available_on_steam_and_epic": "Dostępne na Steam i Epic Games",
     "available_on_steam": "Dostępne na Steam",
     "available_on_epic": "Dostępne na Epic Games",
-    "show_installed_only": "Tylko zainstalowane",
+    "show_installed_only": "Zainstalowane",
     "filters": "Filtry",
     "filters_active": "Aktywne filtry",
     "clear_filters": "Wyczyść filtry",
-    "all_games": "Wszystkie gry"
+    "all_games": "Wszystkie gry",
+    "krysta_uninstalled": "Niezainstalowane",
+    "krysta_uncategorized": "Bez kategorii"
   },
   "achievement": {
     "achievement_unlocked": "Odblokowano osiągnięcie",

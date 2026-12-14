@@ -37,6 +37,8 @@ pub(super) enum MenuAction {
     Source(String),
     Platform(String),
     InstalledOnly,
+    UninstalledOnly,
+    UncategorizedOnly,
     ClearFilters,
     /// The custom sort's "Reset custom order" (its confirmation).
     ResetOrder,
@@ -261,6 +263,20 @@ impl LibraryPage {
             }
             MenuAction::InstalledOnly => {
                 self.filters.installed_only = !self.filters.installed_only;
+                if self.filters.installed_only {
+                    self.filters.uninstalled_only = false;
+                }
+                self.filters_changed(true, true);
+            }
+            MenuAction::UninstalledOnly => {
+                self.filters.uninstalled_only = !self.filters.uninstalled_only;
+                if self.filters.uninstalled_only {
+                    self.filters.installed_only = false;
+                }
+                self.filters_changed(true, true);
+            }
+            MenuAction::UncategorizedOnly => {
+                self.filters.uncategorized_only = !self.filters.uncategorized_only;
                 self.filters_changed(true, true);
             }
             MenuAction::ClearFilters => {
@@ -268,6 +284,8 @@ impl LibraryPage {
                 self.filters.sources.clear();
                 self.filters.platforms.clear();
                 self.filters.installed_only = false;
+                self.filters.uninstalled_only = false;
+                self.filters.uncategorized_only = false;
                 self.close_menu(true, window, cx);
                 self.filters_changed(true, true);
             }

@@ -2802,7 +2802,9 @@
     "view_mode": "View",
     "view_compact": "Compact",
     "view_grid": "Grid",
-    "view_large": "Large"
+    "view_large": "Large",
+    "krysta_uninstalled": "Not installed",
+    "krysta_uncategorized": "Uncategorized"
   },
   "achievement": {
     "achievement_unlocked": "Achievement unlocked",

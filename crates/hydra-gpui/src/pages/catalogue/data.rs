@@ -59,7 +59,7 @@ pub struct Filters {
 impl Filters {
     pub fn initial() -> Self {
         Filters {
-            sort_by: "popularity".into(),
+            sort_by: "releaseDate".into(),
             sort_order: "desc".into(),
             ..Default::default()
         }

@@ -829,7 +829,7 @@ impl CataloguePage {
         let sort_value = if options.iter().any(|o| o.value.as_ref() == sort_value) {
             sort_value
         } else {
-            "popularity:desc".into()
+            "releaseDate:desc".into()
         };
         let select = self.sort.render(
             "catalogue-sort",
