@@ -94,7 +94,9 @@ fn record()->Result<(),String>{
     let still_game=||!STOP.load(Ordering::Acquire)&&!QUIT.load(Ordering::Acquire)&&service.is_running(&target.game_key)
         &&hydra_capture::foreground::foreground_window().is_some_and(|w|w.window_handle.as_deref()==Some(handle.as_str())&&w.process_id==Some(pid));
     if !still_game(){return Err("Game not active".into());}
-    let first=hydra_capture::window_capture::capture_window(&handle,true).map_err(|e|e.to_string())?;
+    let mut stream=hydra_capture::window_capture::WindowStream::start(&handle).map_err(|e|e.to_string())?;
+    let first=stream.next(Duration::from_secs(3)).map_err(|e|e.to_string())?.ok_or("Recording stream timed out")?;
+    if !still_game(){return Err("Game lost focus during capture startup".into());}
     let (width,height)=(first.width,first.height);
     let bytes=(width as usize).checked_mul(height as usize).and_then(|n|n.checked_mul(4)).ok_or("Invalid frame size")?;
     if width<2||height<2||width>3840||height>2160||first.pixels.len()!=bytes{return Err("Unsupported frame geometry".into());}
@@ -107,7 +109,7 @@ fn record()->Result<(),String>{
     let final_path=dir.join(format!("{id}.mkv"));
     let target_fps=fps(&service.db);
     let mut cmd=Command::new(exe);
-    cmd.args(["-hide_banner","-loglevel","error","-nostats","-n","-f","rawvideo","-pixel_format","bgra","-video_size",&format!("{width}x{height}"),"-framerate",&target_fps.to_string(),"-i","pipe:0","-an","-vf","scale=trunc(iw/2)*2:trunc(ih/2)*2","-c:v","h264_nvenc","-preset","p4","-rc","vbr","-cq","23","-b:v","0","-f","matroska"])
+    cmd.args(["-hide_banner","-loglevel","error","-nostats","-n","-f","rawvideo","-pixel_format","bgra","-video_size",&format!("{width}x{height}"),"-framerate",&target_fps.to_string(),"-use_wallclock_as_timestamps","1","-i","pipe:0","-an","-fps_mode","vfr","-vf","scale=trunc(iw/2)*2:trunc(ih/2)*2","-c:v","h264_nvenc","-preset","p4","-rc","vbr","-cq","23","-b:v","0","-f","matroska"])
         .arg(&partial).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(0x08000000);
     let mut child=cmd.spawn().map_err(|_|"Cannot start bundled encoder")?;
     let Some(mut pipe)=child.stdin.take()else{let _=child.kill();let _=child.wait();return Err("Encoder pipe unavailable".into());};
@@ -119,16 +121,23 @@ fn record()->Result<(),String>{
         pipe.flush()
     });
     let started=Instant::now();let interval=Duration::from_secs_f64(1.0/target_fps as f64);
-    let mut next=started;let mut pending=Some(first);let mut consecutive=0u32;
+    let mut next=started;let mut pending=Some(first);let mut consecutive=0u32;let mut capture_error=None;
     while still_game()&&started.elapsed()<Duration::from_secs(3600){
         if child.try_wait().map_or(true,|s|s.is_some()){break;}
         if writer.is_finished(){break;}
         let now=Instant::now();
         if now<next{std::thread::sleep((next-now).min(Duration::from_millis(10)));continue;}
         next=now+interval;
-        let frame=match pending.take(){Some(f)=>Some(f),None=>hydra_capture::window_capture::capture_window(&handle,true).ok()};
+        let frame=match pending.take(){
+            Some(f)=>Some(f),
+            None=>match stream.next(interval){
+                Ok(frame)=>frame,
+                Err(e)=>{capture_error=Some(e.to_string());break;}
+            }
+        };
         if !still_game(){break;}
-        let Some(frame)=frame else{consecutive+=1;if consecutive>=10{break;}continue;};
+        // A static game need not produce a new frame at every tick.
+        let Some(frame)=frame else{continue;};
         if frame.width!=width||frame.height!=height||frame.pixels.len()!=bytes{break;}
         match tx.try_send(frame.pixels){
             Ok(())=>consecutive=0,
@@ -137,6 +146,7 @@ fn record()->Result<(),String>{
         }
     }
     let capture_elapsed=started.elapsed();
+    drop(stream);
     drop(tx);
     let deadline=Instant::now()+Duration::from_secs(8);
     let success=loop{
@@ -152,6 +162,7 @@ fn record()->Result<(),String>{
     std::fs::rename(&partial,&final_path).map_err(|e|e.to_string())?;
     let clip=Clip{id:id.clone(),shop:target.shop.clone(),object_id:target.object_id.clone(),title:target.title,path:final_path,created:chrono::Utc::now().timestamp_millis(),frames,elapsed_ms:capture_elapsed.as_millis() as u64,target_fps};
     service.db.put_in(RECORDS,&id,&clip).map_err(|e|e.to_string())?;
+    if let Some(error)=capture_error{log::warn!("Krysta recording finalized after capture error: {error}");}
     if let Some(ctx)=hydra_cloud_save::ctx::try_ctx(){
         crate::services::krysta_cloud::enqueue(&ctx,&hydra_cloud_save::model::GameId::new(&clip.shop,&clip.object_id));
     }

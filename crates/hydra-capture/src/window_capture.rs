@@ -118,6 +118,10 @@ pub fn find_x11_window(pids: &std::collections::HashSet<u32>) -> Option<String> 
     x11::find_window(pids)
 }
 
+/// Persistent window-only WGC session for the recording worker.
+#[cfg(windows)]
+pub use wgc::WindowStream;
+
 #[cfg(windows)]
 mod wgc {
     //! Windows Graphics Capture of one window.
@@ -142,7 +146,7 @@ mod wgc {
         CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
     };
     use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
-    use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
+    use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
 
     use super::{CaptureError, MAX_FRAME_ATTEMPTS};
     use crate::{frame, Frame};
@@ -304,6 +308,78 @@ mod wgc {
             height,
             pixels,
         })
+    }
+
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            unsafe { RoUninitialize() };
+        }
+    }
+
+    /// The recorder owns its device and session independently of screenshots.
+    /// The same frame pool remains alive throughout the recording.
+    pub struct WindowStream {
+        session: windows::Graphics::Capture::GraphicsCaptureSession,
+        pool: Direct3D11CaptureFramePool,
+        device: Device,
+        window: String,
+        _apartment: Apartment,
+        // The WinRT apartment must be uninitialized on its creating thread.
+        _thread_bound: std::marker::PhantomData<std::rc::Rc<()>>,
+    }
+
+    impl WindowStream {
+        pub fn start(window: &str) -> Result<Self, CaptureError> {
+            let handle = parse_handle(window)
+                .ok_or_else(|| CaptureError::Failed("Invalid recording window".into()))?;
+            unsafe { RoInitialize(RO_INIT_MULTITHREADED) }
+                .map_err(|e| failed("recording WinRT initialization", e))?;
+            let apartment = Apartment;
+            let device = create_device().map_err(|e| failed("recording D3D11 device", e))?;
+            let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
+                .map_err(|e| failed("recording capture interop", e))?;
+            let item: GraphicsCaptureItem = unsafe { interop.CreateForWindow(handle) }
+                .map_err(|e| failed("recording capture item", e))?;
+            let size = item.Size().map_err(|e| failed("recording capture size", e))?;
+            if size.Width <= 0 || size.Height <= 0 {
+                return Err(CaptureError::Failed("The recording window has no size".into()));
+            }
+            let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
+                &device.winrt, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size,
+            ).map_err(|e| failed("recording frame pool", e))?;
+            let session = match pool.CreateCaptureSession(&item) {
+                Ok(session) => session,
+                Err(e) => {
+                    let _ = pool.Close();
+                    return Err(failed("recording capture session", e));
+                }
+            };
+            let _ = session.SetIsCursorCaptureEnabled(false);
+            let _ = session.SetIsBorderRequired(false);
+            let stream = Self {
+                session, pool, device, window: window.to_owned(),
+                _apartment: apartment, _thread_bound: std::marker::PhantomData,
+            };
+            stream.session.StartCapture().map_err(|e| failed("start recording capture", e))?;
+            Ok(stream)
+        }
+
+        /// Timeout is normal for unchanged content. Black video frames are valid.
+        pub fn next(&mut self, timeout: Duration) -> Result<Option<Frame>, CaptureError> {
+            let Some(capture) = next_frame(&self.pool, timeout) else { return Ok(None); };
+            let result = read_frame(&self.device, &capture);
+            let _ = capture.Close();
+            result.map(|frame| Some(super::crop_to_client(frame, &self.window)))
+                .map_err(|e| failed("read recording frame", e))
+        }
+    }
+
+    impl Drop for WindowStream {
+        fn drop(&mut self) {
+            let _ = self.session.Close();
+            let _ = self.pool.Close();
+        }
     }
 
     pub fn capture(window: &str) -> Result<Frame, CaptureError> {
