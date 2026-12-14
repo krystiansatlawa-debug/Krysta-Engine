@@ -1,0 +1,5 @@
+# Bundled Rclone — Krysta 1.0.77
+
+Windows x64 packaging automatically downloads and verifies the official v1.76.1 release archive using the pinned SHA256 and size from GitHub release metadata. Packaging fails if verification fails. Extracted rclone.exe is kept unmodified, beside the launcher under rclone/, with license and upstream documentation. No external install or PATH lookup. The UI creates a separate cache and private Rclone config automatically. Google authorization opens the official browser flow (drive.file scope); Synology uses the bundled one-time interactive Rclone wizard, requiring HTTPS WebDAV and the named remote krysta-synology. The Rclone configuration contains account tokens or obscured passwords, stored in the user's application data, not a native OS credential vault. The old externally configured mode is retained only for previously saved configurations. Windows package and account flows are not compiled or tested. No build, release, or download of executable performed in this change; the package script performs the download at packaging time.
+
+Official source: https://github.com/rclone/rclone/releases/tag/v1.76.1

@@ -1656,14 +1656,17 @@
     "krysta_cloud_media_on": "Włącz kopie osiągnięć, zrzutów i lokalnych grafik",
     "krysta_cloud_media_off": "Wyłącz kopie osiągnięć, zrzutów i lokalnych grafik",
     "krysta_cloud_sync_now": "Synchronizuj",
-    "krysta_cloud_remote": "Połączenie z chmurą przez Rclone",
-    "krysta_cloud_remote_hint": "Wymaga Rclone i wcześniej skonfigurowanego konta krysta-google albo krysta-synology (WebDAV HTTPS). Kopiuje zweryfikowane zapisy i włączone multimedia bez usuwania danych.",
+    "krysta_cloud_remote": "Połącz chmurę",
+    "krysta_cloud_remote_hint": "Wbudowany mechanizm chmury. Nie musisz instalować dodatkowego programu ani wybierać folderu pamięci podręcznej. Zaloguj się na konto Google lub skonfiguruj dostęp Synology WebDAV.",
     "krysta_cloud_remote_confirm": "Wskaż zaufany plik rclone.exe, a następnie nowy pusty folder pamięci podręcznej. Krysta użyje połączenia skonfigurowanego w Rclone i zapisze kopie w osobnym katalogu Krysta Cloud 1.0.77.",
     "krysta_cloud_cancel": "Anuluj",
     "krysta_cloud_uploaded": "Przesłano kopię do chmury",
     "krysta_cloud_remote_pending": "Kopia lokalna – oczekuje na chmurę",
-    "krysta_cloud_remote_error": "Nie udało się połączyć z Rclone. Sprawdź nazwę połączenia i wybierz pusty folder.",
-    "krysta_cloud_recover_media": "Odzyskaj multimedia"
+    "krysta_cloud_remote_error": "Nie udało się połączyć chmury. Sprawdź autoryzację, połączenie internetowe i czy pakiet Krysta zawiera wbudowany komponent chmury.",
+    "krysta_cloud_recover_media": "Odzyskaj multimedia",
+    "krysta_cloud_google_confirm": "Otworzy się przeglądarka, w której zalogujesz się na konto Google i udzielisz dostępu do plików utworzonych przez aplikację. Krysta automatycznie przygotuje magazyn kopii.",
+    "krysta_cloud_synology_confirm": "Otworzy się jednorazowy kreator konfiguracji. Utwórz połączenie o nazwie krysta-synology, wybierz WebDAV (Synology), wpisz adres HTTPS, użytkownika i hasło, a następnie zakończ kreator.",
+    "krysta_cloud_connect": "Połącz konto"
   },
   "notifications": {
     "download_complete": "Pobieranie ukończone",

@@ -2285,14 +2285,17 @@
     "krysta_cloud_media_on": "Enable achievement, screenshot and local artwork backups",
     "krysta_cloud_media_off": "Disable achievement, screenshot and local artwork backups",
     "krysta_cloud_sync_now": "Sync now",
-    "krysta_cloud_remote": "Cloud connection via Rclone",
-    "krysta_cloud_remote_hint": "Requires Rclone and an existing krysta-google or krysta-synology (HTTPS WebDAV) remote. Copies verified saves and enabled media without deleting data.",
+    "krysta_cloud_remote": "Connect cloud storage",
+    "krysta_cloud_remote_hint": "Built-in cloud transport. No separate program installation or cache selection is required. Sign in to Google or configure Synology WebDAV access.",
     "krysta_cloud_remote_confirm": "Select the trusted rclone executable, then a new empty cache directory. Krysta uses the configured Rclone connection and stores backups in its separate Krysta Cloud 1.0.77 directory.",
     "krysta_cloud_cancel": "Cancel",
     "krysta_cloud_uploaded": "Backup uploaded to cloud",
     "krysta_cloud_remote_pending": "Local backup – cloud pending",
-    "krysta_cloud_remote_error": "Could not connect Rclone. Check the remote name and select an empty directory.",
-    "krysta_cloud_recover_media": "Recover media"
+    "krysta_cloud_remote_error": "Cloud connection failed. Check authorization, connectivity and that the Krysta package includes its cloud component.",
+    "krysta_cloud_recover_media": "Recover media",
+    "krysta_cloud_google_confirm": "Your browser will open to sign in to Google and grant access to app-created files. Krysta will create its backup cache automatically.",
+    "krysta_cloud_synology_confirm": "A one-time setup wizard opens. Create a remote called krysta-synology, choose WebDAV (Synology), enter the HTTPS address, username and password, and finish the wizard.",
+    "krysta_cloud_connect": "Connect account"
   },
   "notifications": {
     "download_complete": "Download complete",

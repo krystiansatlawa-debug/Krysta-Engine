@@ -220,21 +220,19 @@ fn remote_panel(cx:&mut Context<crate::pages::settings::SettingsPage>,remote:Opt
         .child(tr("settings.krysta_cloud_remote"))
         .child(div().text_size(px(theme::SMALL_SIZE)).text_color(hex(theme::MUTED)).child(tr("settings.krysta_cloud_remote_hint")));
     if let Some(remote)=remote{
-        panel=panel.child(if remote.provider=="google"{"Google Drive (Rclone)"}else{"Synology WebDAV (Rclone)"});
+        panel=panel.child(if remote.provider=="google"{"Google Drive"}else{"Synology WebDAV"});
     }
     for (provider,label,id) in [("google","Google Drive","krysta-cloud-google"),("synology","Synology WebDAV","krysta-cloud-synology")]{
         panel=panel.child(button(id,ButtonTheme::Outline).disabled(connected).label(label).on_click(cx.listener(move|_,_,_,cx|{
             let Some(ctx)=hydra_cloud_save::ctx::try_ctx()else{return;};
             let entity=cx.entity().downgrade();
-            // The chosen executable must be the user's trusted rclone binary.
             crate::components::modal::confirm(crate::components::modal::Confirm::new(
-                tr("settings.krysta_cloud_remote"),tr("settings.krysta_cloud_remote_confirm"),
-                tr("settings.krysta_cloud_choose"),tr("settings.krysta_cloud_cancel"),false,
+                tr("settings.krysta_cloud_remote"),
+                tr(if provider=="google"{"settings.krysta_cloud_google_confirm"}else{"settings.krysta_cloud_synology_confirm"}),
+                tr("settings.krysta_cloud_connect"),tr("settings.krysta_cloud_cancel"),false,
                 move|_,cx|{
                     ui_thread::spawn_local(cx,move||{
-                        let Some(exe)=super::file_dialog::FileDialog::new().pick_file()else{return Ok(false);};
-                        let Some(cache)=super::file_dialog::FileDialog::new().pick_folder()else{return Ok(false);};
-                        cloud::transport::connect(&ctx,exe,cache,provider).map(|_|true)
+                        cloud::transport::connect_bundled(&ctx,provider,&||!super::games::running_keys().is_empty())
                     },move|r,cx|{
                         if r.is_err(){crate::components::toast::error(tr("settings.krysta_cloud_remote_error"),cx);}
                         let _=entity.update(cx,|_,cx|cx.notify());

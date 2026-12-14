@@ -73,6 +73,10 @@ def main() -> int:
     for dirpath, _, names in os.walk(root):
         for file_name in names:
             path = os.path.join(dirpath, file_name)
+            # Preserve the verified upstream executable; check-package still
+            # checks it for build-machine paths.
+            if os.path.relpath(path, root).replace(os.sep, "/") == "rclone/rclone.exe":
+                continue
             if os.path.islink(path) or not is_binary(path):
                 continue
             with open(path, "rb") as f:

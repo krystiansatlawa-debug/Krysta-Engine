@@ -8,7 +8,10 @@ pub(super) const KEY:&str="krysta-remote-transport-v1";
 const STORE:&str="Krysta Cloud 1.0.77";
 const MAX_OUTPUT:u64=1024*1024;
 #[derive(Clone,Debug,Serialize,Deserialize)]
-pub struct Config {pub binary:PathBuf,pub cache:PathBuf,pub provider:String}
+pub struct Config {
+    pub binary:PathBuf,pub cache:PathBuf,pub provider:String,
+    #[serde(default)] pub managed_config:Option<PathBuf>,
+}
 impl Config {
     fn remote(&self)->Result<&'static str,String>{
         match self.provider.as_str(){"google"=>Ok("krysta-google"),"synology"=>Ok("krysta-synology"),_=>Err("Unknown cloud provider".into())}
@@ -23,9 +26,27 @@ fn binary(path:&Path)->Result<PathBuf,String>{
     if !path.is_absolute()||!meta.is_file()||meta.file_type().is_symlink(){return Err("Invalid executable".into());}
     path.canonicalize().map_err(|e|e.to_string())
 }
+pub fn bundled_binary()->Result<PathBuf,String>{
+    let exe=std::env::current_exe().map_err(|_|"Cannot locate Krysta")?;
+    let dir=exe.parent().ok_or("Cannot locate Krysta directory")?;
+    let file=if cfg!(windows){"rclone.exe"}else{"rclone"};
+    binary(&dir.join("rclone").join(file))
+}
+fn configured_command(config:&Config)->Result<Command,String>{
+    let executable=if config.managed_config.is_some(){bundled_binary()?}else{binary(&config.binary)?};
+    let mut cmd=Command::new(executable);
+    if let Some(path)=&config.managed_config{
+        // Ignore environment-injected Rclone settings for this private config.
+        for (key,_) in std::env::vars_os(){
+            if key.to_string_lossy().to_ascii_uppercase().starts_with("RCLONE_"){cmd.env_remove(key);}
+        }
+        cmd.arg("--config").arg(path);
+    }
+    Ok(cmd)
+}
 fn command(config:&Config,args:&[String],timeout:Duration,paused:&dyn Fn()->bool)->Result<Vec<u8>,String>{
     if timeout.is_zero()||paused()||hydra_core::test_mode::block("Krysta remote transport"){return Err("Cloud transport paused".into());}
-    let mut cmd=Command::new(binary(&config.binary)?);
+    let mut cmd=configured_command(config)?;
     cmd.args(args).args(["--contimeout","5s","--timeout","15s","--retries","1","--low-level-retries","1","--log-level","ERROR"])
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     #[cfg(windows)] {use std::os::windows::process::CommandExt;cmd.creation_flags(0x08000000);}
@@ -57,7 +78,7 @@ pub fn connect(ctx:&Ctx,exe:PathBuf,cache:PathBuf,provider:&str)->Result<(),Stri
     let cache=directory(&cache)?;
     if broad(&cache)||ctx.user_data.canonicalize().is_ok_and(|p|overlap(&cache,&p))
         ||fs::read_dir(&cache).map_err(|e|e.to_string())?.next().is_some(){return Err("Choose a new empty dedicated cache folder".into());}
-    let config=Config{binary:binary(&exe)?,cache,provider:provider.into()};
+    let config=Config{binary:binary(&exe)?,cache,provider:provider.into(),managed_config:None};
     let name=format!("{}:",config.remote()?);
     let list=command(&config,&["listremotes".into()],Duration::from_secs(10),&||false)?;
     if !String::from_utf8_lossy(&list).lines().any(|l|l.trim()==name){return Err("Configured rclone remote not found".into());}
@@ -67,6 +88,77 @@ pub fn connect(ctx:&Ctx,exe:PathBuf,cache:PathBuf,provider:&str)->Result<(),Stri
     batch.put(KEY,&config).map_err(|e|e.to_string())?;
     ctx.db.write(batch).map_err(|e|e.to_string())
 }
+
+/// A fresh private config and cache are created automatically. Google uses
+/// the browser OAuth flow; Synology uses Rclone's local interactive wizard.
+/// No installed binary or global Rclone config is needed.
+pub fn connect_bundled(ctx:&Ctx,provider:&str,paused:&dyn Fn()->bool)->Result<(),String>{
+    let _guard=LOCK.try_lock().map_err(|_|"Storage busy")?;
+    if config(&ctx.db).is_some(){return Err("Disconnect previous remote first".into());}
+    if paused()||hydra_core::test_mode::block("Krysta cloud setup"){return Err("Close games first".into());}
+    if !matches!(provider,"google"|"synology"){return Err("Unknown cloud provider".into());}
+    let data=directory(&ctx.user_data)?;
+    let parent=data.parent().ok_or("Missing application data parent")?;
+    let cache_parent=child_dir(parent,"Krysta Cloud Cache")?;
+    let setup=child_dir(&data,"krysta-rclone")?;
+    let unique=uuid::Uuid::new_v4().to_string();
+    let cache=child_dir(&cache_parent,&unique)?;
+    let config_file=setup.join(format!("{provider}-{unique}.conf"));
+    let c=Config{binary:bundled_binary()?,cache,provider:provider.into(),managed_config:Some(config_file.clone())};
+    let result:Result<(),String>=(||{
+        if provider=="google"{
+            command(&c,&["config".into(),"create".into(),"krysta-google".into(),"drive".into(),
+                "scope".into(),"drive.file".into(),"config_is_local".into(),"true".into(),"--no-output".into()],
+                Duration::from_secs(300),paused)?;
+        }else{
+            // Rclone prompts for the HTTPS WebDAV URL, user and password.
+            // No passwords in command arguments or launcher logs.
+            #[cfg(windows)] {
+                use std::os::windows::process::CommandExt;
+                let mut cmd=configured_command(&c)?;
+                cmd.arg("config").creation_flags(0x00000010);
+                let mut child=cmd.spawn().map_err(|_|"Cannot open cloud setup")?;
+                let start=Instant::now();
+                loop{
+                    match child.try_wait(){
+                        Ok(Some(status)) if status.success()=>break,
+                        Ok(Some(_))=>return Err("Cloud setup cancelled".into()),
+                        Ok(None) if !paused()&&start.elapsed()<Duration::from_secs(600)=>std::thread::sleep(Duration::from_millis(200)),
+                        _=>{let _=child.kill();let _=child.wait();return Err("Cloud setup cancelled".into());}
+                    }
+                }
+            }
+            #[cfg(not(windows))] {return Err("Bundled Synology setup is available on Windows".into());}
+        }
+        let name=c.remote()?;
+        let remote=format!("{name}:");
+        let list=command(&c,&["listremotes".into()],Duration::from_secs(15),paused)?;
+        if !String::from_utf8_lossy(&list).lines().any(|l|l.trim()==remote){return Err("Cloud setup not completed".into());}
+        let redacted=command(&c,&["config".into(),"redacted".into(),name.into()],Duration::from_secs(15),paused)?;
+        let redacted=String::from_utf8(redacted).map_err(|_|"Invalid cloud configuration")?;
+        if !redacted.lines().any(|l|l.split_once('=').is_some_and(|(k,v)|k.trim()=="type"&&v.trim()==if provider=="google"{"drive"}else{"webdav"})){
+            return Err("Wrong provider type".into());
+        }
+        if provider=="synology"{
+            let url=redacted.lines().find_map(|l|l.split_once('=').filter(|(k,_)|k.trim()=="url").map(|(_,v)|v.trim())).ok_or("Missing WebDAV URL")?;
+            let url=reqwest::Url::parse(url).map_err(|_|"Invalid WebDAV URL")?;
+            if url.scheme()!="https"||url.host_str().is_none()||!url.username().is_empty()||url.password().is_some()||url.query().is_some()||url.fragment().is_some(){
+                return Err("Synology requires HTTPS WebDAV".into());
+            }
+        }
+        command(&c,&["lsd".into(),remote,"--max-depth".into(),"1".into()],Duration::from_secs(20),paused)?;
+        let mut batch=hydra_db::Batch::default();
+        batch.put(ROOT,&c.cache).map_err(|e|e.to_string())?;
+        batch.put(KEY,&c).map_err(|e|e.to_string())?;
+        ctx.db.write(batch).map_err(|e|e.to_string())
+    })();
+    if result.is_err(){
+        let _=fs::remove_file(&config_file);
+        let _=fs::remove_dir(&c.cache);
+    }
+    result
+}
+
 pub fn disconnect(db:&Db)->Result<(),String>{
     let _guard=LOCK.lock().map_err(|_|"Storage busy")?;
     // Retain every cached file, but remove provider and root together.
@@ -75,6 +167,12 @@ pub fn disconnect(db:&Db)->Result<(),String>{
 }
 fn checked_config(ctx:&Ctx)->Result<Option<Config>,String>{
     let Some(c)=config(&ctx.db)else{return Ok(None);};
+    if let Some(file)=&c.managed_config{
+        let dir=directory(&ctx.user_data.join("krysta-rclone"))?;
+        let parent=directory(file.parent().ok_or("Invalid configuration path")?)?;
+        let meta=fs::symlink_metadata(file).map_err(|_|"Cloud configuration missing")?;
+        if parent!=dir||!meta.is_file()||meta.file_type().is_symlink(){return Err("Invalid private cloud configuration".into());}
+    }
     let actual=directory(&c.cache)?;
     if root(&ctx.db).as_ref()!=Some(&c.cache)||actual!=c.cache||broad(&actual)
         ||ctx.user_data.canonicalize().is_ok_and(|p|overlap(&actual,&p)){return Err("Remote cache binding changed".into());}
@@ -249,7 +347,7 @@ pub fn sync_media(ctx:&Ctx,id:&GameId,paused:&dyn Fn()->bool)->Result<(),String>
 mod tests{
     use super::*;
     #[test]fn fixed_provider_names(){
-        let mut c=Config{binary:PathBuf::new(),cache:PathBuf::new(),provider:"google".into()};
+        let mut c=Config{binary:PathBuf::new(),cache:PathBuf::new(),provider:"google".into(),managed_config:None};
         assert_eq!(c.remote().unwrap(),"krysta-google");
         c.provider="synology".into();assert_eq!(c.remote().unwrap(),"krysta-synology");
         c.provider="remote:../../x".into();assert!(c.remote().is_err());

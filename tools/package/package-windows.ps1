@@ -248,6 +248,10 @@ if ($hasLegendary) {
   Write-Warning "no legendary\win32\x64 (-SkipLegendary): Epic installs won't work in this package"
 }
 
+# Mandatory pinned Rclone sidecar: no separate user installation.
+& $python -I (Join-Path $PSScriptRoot "prepare-rclone.py") --destination (Join-Path $app "rclone") --cache (Join-Path $TargetDir "rclone-downloads")
+if ($LASTEXITCODE -ne 0) { throw "prepare-rclone failed; refusing to ship a package without Krysta Cloud transport" }
+
 & $python -I (Join-Path $PSScriptRoot "check-dlls.py") $app
 if ($LASTEXITCODE -ne 0) { throw "a program in the package needs a DLL that the package doesn't have (see above)" }
 & $python -I (Join-Path $PSScriptRoot "scrub-paths.py") $app $homeDir
