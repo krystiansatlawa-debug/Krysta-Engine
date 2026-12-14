@@ -96,3 +96,33 @@ pub fn local_save_files_with_source(ctx: &Ctx, game: &GameId, source_url: Option
         })
         .collect())
 }
+
+/// Resolve only current, approved directory rules, including those whose
+/// destination has no saves yet. Never use a path supplied by a snapshot.
+pub(crate) fn restore_directory_rules(
+    ctx:&Ctx, game:&GameId, source_url:Option<String>, cache_dir:&std::path::Path,
+)->Result<Vec<crate::cloud_save::path_resolution::ResolvedCloudSaveRule>>{
+    use crate::cloud_save::{manifest::{get_save_rules_for_game,GetSaveRulesForGameInput},
+        path_resolution::{resolve_save_rules,ResolveSaveRulesInput}};
+    let context=context::game_context(ctx,game,None)?;
+    let record_text=|key:&str|context.game.as_ref().and_then(|r|r.get(key))
+        .and_then(Value::as_str).map(str::to_string);
+    let p=&context.path_context;
+    let rules=crate::block_on(get_save_rules_for_game(GetSaveRulesForGameInput{
+        shop:game.shop.clone(),object_id:game.object_id.clone(),
+        title:record_text("title"),remote_id:record_text("remoteId"),
+        user_data_path:cache_dir.to_string_lossy().into_owned(),source_url,
+        recompilation_rules:crate::recompilation::save_rules(p,p.executable_path.as_deref()),
+    }))?;
+    let rules=rules.rules.into_iter().filter(|r|r.kind=="dir"&&r.preferred_path.is_none()
+        &&!r.raw_path.contains("<storeUserId>")
+        &&!r.raw_path.contains(['*','?','[',']','{','}'])
+        &&r.raw_path.starts_with(['<'])).collect();
+    Ok(resolve_save_rules(ResolveSaveRulesInput{
+        shop:game.shop.clone(),object_id:game.object_id.clone(),
+        platform:p.platform.clone(),home_dir:p.home_dir.clone(),
+        documents_dir:p.documents_dir.clone(),app_data_dir:p.app_data_dir.clone(),
+        executable_path:p.executable_path.clone(),wine_prefix_path:p.wine_prefix_path.clone(),
+        steam_path:p.steam_path.clone(),rules,
+    })?)
+}
