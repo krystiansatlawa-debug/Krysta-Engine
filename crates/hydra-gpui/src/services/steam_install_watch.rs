@@ -6,7 +6,8 @@
 //! executable.
 //!
 //! The watched folders' file lists (names, sizes, modification times of the
-//! manifests only) are polled every 2 seconds on one background thread,
+//! manifests only) are polled every 2 seconds, or 10 seconds during games,
+//! on one background thread,
 //! which sees the changes without a file-watching dependency. The refreshes
 //! go through `hydra_core::steam_link`.
 
@@ -22,6 +23,7 @@ use hydra_db::Db;
 const MANIFEST_CHECK_DELAY: Duration = Duration::from_millis(3000);
 const MANIFEST_RECHECK_DELAY: Duration = Duration::from_millis(30000);
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
+const PLAYING_POLL_INTERVAL: Duration = Duration::from_secs(10);
 const TICK: Duration = Duration::from_millis(500);
 const LIBRARY_FOLDERS_FILE_NAME: &str = "libraryfolders.vdf";
 
@@ -289,9 +291,10 @@ fn log_unwatchable(action: &str, directory: &Path, error: &std::io::Error) {
 /// One look at every watched folder; a folder that can't be read any more
 /// stops being watched.
 fn poll(now: Instant) {
+    let interval=if super::games::any_running(){PLAYING_POLL_INTERVAL}else{POLL_INTERVAL};
     let directories: Vec<PathBuf> = with(|w| {
         if w.last_poll
-            .is_some_and(|t| now.duration_since(t) < POLL_INTERVAL)
+            .is_some_and(|t| now.duration_since(t) < interval)
         {
             return Vec::new();
         }
@@ -309,10 +312,12 @@ fn poll(now: Instant) {
                     return;
                 }
             };
-            let Some(before) = w.directories.insert(directory.clone(), after.clone()) else {
+            let Some(before) = w.directories.get_mut(&directory) else {
                 return;
             };
-            for file in changed_files(&before, &after) {
+            let changes=changed_files(before,&after);
+            *before=after;
+            for file in changes {
                 on_file_changed(w, &file, now);
             }
         });

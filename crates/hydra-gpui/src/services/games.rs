@@ -57,6 +57,11 @@ pub fn is_running_now(id: &str) -> bool {
     WATCHER.get().is_some_and(|w| w.is_running(id))
 }
 
+/// Cheap equivalent of checking whether the running-session list is empty.
+pub fn any_running() -> bool {
+    WATCHER.get().is_some_and(|w|w.any_running())
+}
+
 /// The running games' keys, from any thread.
 pub fn running_keys() -> Vec<String> {
     WATCHER

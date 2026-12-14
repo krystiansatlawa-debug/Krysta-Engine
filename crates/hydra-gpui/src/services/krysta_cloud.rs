@@ -39,16 +39,23 @@ fn backup_assets(ctx:&Ctx,id:&GameId)->Result<(),String>{
     let mut unlocked:Vec<_>=hydra_core::achievement_store::memory().unlocked(&id.shop,&id.object_id).iter().map(|a|a.to_json()).collect();
     unlocked.sort_by_key(|a|a.to_string());
     let metadata=serde_json::json!({"achievements":unlocked});
-    cloud::backup_media(ctx,id,&assets,&metadata,&||!super::games::running_keys().is_empty())
+    cloud::backup_media(ctx,id,&assets,&metadata,&||super::games::any_running())
 }
 pub fn enqueue(ctx:&Ctx,id:&GameId){cloud::queue(&ctx.db,id);}
 pub fn start_worker(){
     static START:std::sync::Once=std::sync::Once::new();
     START.call_once(||{
         std::thread::Builder::new().name("krysta-cloud-queue".into()).spawn(||{
+            // The queue is noninteractive. Windows background mode lowers
+            // this worker's CPU and I/O scheduling priority, not the game.
+            #[cfg(windows)]
+            unsafe {
+                use windows_sys::Win32::System::Threading::{GetCurrentThread,SetThreadPriority,THREAD_MODE_BACKGROUND_BEGIN};
+                let _=SetThreadPriority(GetCurrentThread(),THREAD_MODE_BACKGROUND_BEGIN);
+            }
             loop{
                 std::thread::sleep(std::time::Duration::from_secs(15));
-                if !super::games::running_keys().is_empty(){continue;}
+                if super::games::any_running(){continue;}
                 let Some(ctx)=hydra_cloud_save::ctx::try_ctx()else{continue;};
                 if cloud::root(&ctx.db).is_none(){continue;}
                 let now=chrono::Utc::now().timestamp_millis();
@@ -58,7 +65,7 @@ pub fn start_worker(){
                 let id=GameId::new(shop,object);
                 if !cloud::enabled(&ctx.db,&id){cloud::finish_pending(&ctx.db,&key);continue;}
                 if hydra_core::test_mode::block("Krysta queued backup"){continue;}
-                let paused=||!super::games::running_keys().is_empty();
+                let paused=||super::games::any_running();
                 let pulled=cloud::transport::pull(&ctx,&id,std::time::Duration::from_secs(90),&paused);
                 let result=cloud::backup(&ctx,&id,&paused);
                 let (status,retry)=match result{
@@ -87,7 +94,7 @@ pub fn start_worker(){
 
 pub fn before_launch(ctx:&Ctx,id:&GameId){
     if hydra_core::test_mode::block("Krysta folder recovery"){return;}
-    let paused=|| !super::games::running_keys().is_empty();
+    let paused=|| super::games::any_running();
     // Do not restore an apparently unique cached version if a configured
     // remote could not be enumerated first.
     if cloud::transport::pull(ctx,id,std::time::Duration::from_secs(12),&paused).is_err(){
@@ -104,7 +111,7 @@ pub fn before_launch(ctx:&Ctx,id:&GameId){
 }
 pub fn sync(ctx:&Ctx,id:&GameId){
     if hydra_core::test_mode::block("Krysta folder backup"){return;}
-    let paused=|| !super::games::running_keys().is_empty();
+    let paused=|| super::games::any_running();
     let result=cloud::backup(ctx,id,&paused);
     let status=match result{Ok(s)=>s,Err(e)=>{log::warn!("Krysta backup: {e}");"error"}};
     cloud::set_status(&ctx.db,id,status);
@@ -189,7 +196,7 @@ pub fn game_controls(shop:&str,id:&str,cx:&mut Context<crate::game::GamePage>)->
                 if let Some(dir)=cloud::snapshot_directory(&ctx.db,&id){dialog=dialog.set_directory(dir);}
                 let Some(manifest)=dialog.pick_file()else{return Ok(false);};
                 let Some(target)=super::file_dialog::FileDialog::new().pick_folder()else{return Ok(false);};
-                cloud::export_snapshot(&ctx,&id,&manifest,&target,&||!super::games::running_keys().is_empty()).map(|_|true)
+                cloud::export_snapshot(&ctx,&id,&manifest,&target,&||super::games::any_running()).map(|_|true)
             },move|r,cx|{
                 match r{Ok(true)=>crate::components::toast::success(tr("settings.krysta_cloud_recovery_done"),cx),Ok(false)=>{},Err(_)=>crate::components::toast::error(tr("settings.krysta_cloud_error"),cx)}
                 let _=entity.update(cx,|_,cx|cx.notify());
@@ -203,7 +210,7 @@ pub fn game_controls(shop:&str,id:&str,cx:&mut Context<crate::game::GamePage>)->
                     let dir=cloud::media_directory(&ctx.db,&id).ok_or("No media backup".to_owned())?;
                     let Some(manifest)=super::file_dialog::FileDialog::new().set_directory(dir.join("manifests")).add_filter("JSON",&["json"]).pick_file()else{return Ok(false);};
                     let Some(target)=super::file_dialog::FileDialog::new().pick_folder()else{return Ok(false);};
-                    cloud::export_media(&ctx,&id,&manifest,&target,&||!super::games::running_keys().is_empty()).map(|_|true)
+                    cloud::export_media(&ctx,&id,&manifest,&target,&||super::games::any_running()).map(|_|true)
                 },move|r,cx|{
                     match r{Ok(true)=>crate::components::toast::success(tr("settings.krysta_cloud_recovery_done"),cx),Ok(false)=>{},Err(_)=>crate::components::toast::error(tr("settings.krysta_cloud_error"),cx)}
                     let _=entity.update(cx,|_,cx|cx.notify());
@@ -234,7 +241,7 @@ fn remote_panel(cx:&mut Context<crate::pages::settings::SettingsPage>,remote:Opt
                 tr("settings.krysta_cloud_connect"),tr("settings.krysta_cloud_cancel"),false,
                 move|_,cx|{
                     ui_thread::spawn_local(cx,move||{
-                        cloud::transport::connect_bundled(&ctx,provider,&||!super::games::running_keys().is_empty())
+                        cloud::transport::connect_bundled(&ctx,provider,&||super::games::any_running())
                     },move|r,cx|{
                         if r.is_err(){crate::components::toast::error(tr("settings.krysta_cloud_remote_error"),cx);}
                         let _=entity.update(cx,|_,cx|cx.notify());

@@ -253,6 +253,13 @@ impl Watcher {
             .expect("process watcher");
     }
 
+    /// A cheap pause predicate: do not clone session IDs or calculate times
+    /// merely to tell whether background I/O may proceed.
+    pub fn any_running(&self) -> bool {
+        !self.sessions.lock().unwrap_or_else(|e|e.into_inner()).is_empty()
+            || !EXTERNAL.lock().unwrap_or_else(|e|e.into_inner()).is_empty()
+    }
+
     /// Tracked games, then emulator and recompilation sessions.
     pub fn running(&self) -> Vec<Running> {
         let now = Instant::now();

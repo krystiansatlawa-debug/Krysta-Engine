@@ -24,3 +24,12 @@ Outstanding: Windows-specific FFmpeg/WASAPI bindings and native GPU APIs must be
 - Big Picture keeps at most 128 MiB of idle decoded still-image pixels (and its existing count target); currently used pictures and in-flight work are exempt. Clear still/animated caches on closing the Big Picture window and reject results from older window epochs. The window owns its GPU atlas.
 - Game-page image requests have individual tickets so late loads cannot resurrect evicted art or overwrite a newer request. Explicit player release drops its decoder/audio session immediately; delayed description downloads check the loading slot before starting a clip.
 - This is a targeted static review; no measurements, compilation, test execution or release. The idle pixel limit is not a process RAM limit. Check close/reopen, rapid gallery scrolling and artwork replacement on Windows.
+
+## Follow-up: startup and background I/O
+
+- Move notification-count refresh and initial RetroAchievements credential sync to the existing post-first-frame services callback; keep core lifecycle hooks and cloud initialization in their original order.
+- Introduce a nonallocating running-session predicate (including external emulator/recompilation sessions once watcher is installed) for cloud and save-statistics background gates.
+- Steam manifest polls every 10 seconds instead of 2 during gameplay, without changing explicit install check timers or process detection. Move folder snapshots instead of cloning them.
+- Defer the save-statistics startup library scan until no game runs; skip it when feature/account writes are unavailable. Existing post-exit jobs remain queued.
+- Lower priority of Windows Krysta Cloud queue worker, not of the application or game. No changes to sync contents, conflict handling or achievement tracking.
+- Tradeoff: background Steam manifest detection can be up to 8 seconds later during gameplay, and initial credentials/notification refresh may arrive after the first frame. No build, benchmarks or release run.

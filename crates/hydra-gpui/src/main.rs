@@ -390,16 +390,6 @@ fn main() {
             services::save_stats::init();
             services::classics::install(cx);
             services::classics_scan::install(cx);
-            // the emulators' RetroAchievements credentials, synced at startup
-            ui_thread::invoke(|_| {
-                let db = app::db();
-                std::thread::spawn(move || {
-                    hydra_emulators::ra_credentials::sync(
-                        &db,
-                        hydra_emulators::ra_credentials::Only::All,
-                    )
-                });
-            });
             services::collections::install(cx);
             services::game_menu::init(cx);
             services::features::load(cx);
@@ -412,7 +402,6 @@ fn main() {
             services::decky::install(cx);
             services::realtime::init(cx);
             pages::recompilation::install(cx);
-            services::notifications::refresh_count(cx);
             // the update check (the sidebar's update card)
             services::app_update::init(cx);
             let fonts: Vec<Cow<'static, [u8]>> =
@@ -573,6 +562,16 @@ fn main() {
             // back (a slow PC showed an empty window for a second).
             let start_services = move |cx: &mut App| {
                 services::analytics::started(started, start_hidden && !launch_big_picture);
+                // Nonessential startup I/O follows the first presented
+                // frame (or the event loop for hidden starts).
+                services::notifications::refresh_count(cx);
+                let db = app::db();
+                std::thread::spawn(move || {
+                    hydra_emulators::ra_credentials::sync(
+                        &db,
+                        hydra_emulators::ra_credentials::Only::All,
+                    )
+                });
                 // the social windows come back once the main window is up
                 // (not with --big-picture)
                 if !force_big_picture {

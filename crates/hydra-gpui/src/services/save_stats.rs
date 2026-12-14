@@ -81,23 +81,26 @@ pub fn init() {
         .spawn(move || {
             enter_background_mode();
             let mut pending: Vec<GameId> = Vec::new();
+            let mut startup_pending=false;
             loop {
-                let job = if pending.is_empty() {
+                let job = if pending.is_empty()&&!startup_pending {
                     receiver.recv().map_err(|_| RecvTimeoutError::Disconnected)
                 } else {
                     receiver.recv_timeout(RETRY_WHILE_PLAYING)
                 };
                 match job {
                     Ok(Job::Closed(game)) => queue_game(&mut pending, game),
-                    Ok(Job::Startup) => {
-                        for game in supported_library_games(&db) {
-                            queue_game(&mut pending, game);
-                        }
-                    }
+                    Ok(Job::Startup) => startup_pending=true,
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => break,
                 }
-                run(&db, &api, &mut pending);
+                if startup_pending&&!game_running(){
+                    startup_pending=false;
+                    if !hydra_core::test_mode::account_writes_blocked()&&feature_enabled(&db)&&api.is_logged_in(){
+                        for game in supported_library_games(&db){queue_game(&mut pending,game);}
+                    }
+                }
+                if !pending.is_empty(){run(&db, &api, &mut pending);}
             }
         });
     if let Err(error) = spawned {
@@ -412,7 +415,7 @@ fn feature_enabled(db: &Db) -> bool {
 }
 
 fn game_running() -> bool {
-    !super::games::running_keys().is_empty()
+    super::games::any_running()
 }
 
 /// The library's games that have a parser.
