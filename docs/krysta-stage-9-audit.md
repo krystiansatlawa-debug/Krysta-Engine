@@ -11,3 +11,10 @@ Changes:
 - Count raw-video frames dropped due to encoder backpressure for diagnostics.
 
 Outstanding: Windows-specific FFmpeg/WASAPI bindings and native GPU APIs must be compiler-checked; packaging needs NVENC-capable FFmpeg CLI and DLLs; direct GPU path lacks isolated driver-stall watchdog; actual resource use and FPS need profiling. The source branch intentionally has no CI workflows. No compilation, test execution, release or change to main. Do not equate parked recorder with 0% CPU for the whole application.
+
+## Follow-up: library and process monitor
+
+- Serialize expensive library reloads: one active snapshot plus one coalesced latest-ticket reload; preserve favorite settlement ticket ordering. No simultaneous library load workers through this API.
+- Reuse Windows sysinfo scanner per thread, refresh executable metadata every scan and reset its cache each minute. Linux retains existing fresh scan behavior; process detection cadence unchanged.
+- Remove a redundant running-ID set and duplicate database read for the sidebar's current game. Concealment predicate preserved.
+- These are targeted allocation and contention reductions, not measured speedups. No startup or FPS benchmark, build or release run. Check reload behavior under bursts, favorite toggles and Windows process identity on first authorized tests.

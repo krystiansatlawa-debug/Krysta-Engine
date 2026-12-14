@@ -302,6 +302,7 @@ pub fn replace_current(path: impl Into<String>, cx: &mut gpui::App) {
 static LOADS_ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 thread_local! {
     static LOAD_SHOWN: Cell<u64> = const { Cell::new(0) };
+    static LOAD_BUSY: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The newest library load shown (UI thread): a load's ticket from
@@ -318,26 +319,38 @@ pub fn reload_library(cx: &mut gpui::App) {
 /// [`reload_library`], returning the load's ticket (see
 /// [`library_load_shown`]).
 pub fn reload_library_ticket(_cx: &mut gpui::App) -> u64 {
-    let db = crate::app::db();
     let asked = LOADS_ASKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    start_library_load();
+    asked
+}
+
+/// At most one expensive library snapshot in flight. Requests made while it
+/// reads are represented by a newer ticket, then one fresh snapshot covers
+/// all of them. A write after the snapshot started never gets acknowledged
+/// by that snapshot's older ticket.
+fn start_library_load() {
+    if LOAD_BUSY.get() { return; }
+    let asked = LOADS_ASKED.load(std::sync::atomic::Ordering::Relaxed);
+    if asked <= LOAD_SHOWN.get() { return; }
+    LOAD_BUSY.set(true);
+    let db = crate::app::db();
     crate::ui_thread::spawn(
         "library-load",
         move || crate::data::load(&db),
         move |loaded, cx| {
-            if LOAD_SHOWN.get() > asked {
-                return;
+            if LOAD_SHOWN.get() <= asked {
+                LOAD_SHOWN.set(asked);
+                crate::services::favorites::reload_shown(asked);
+                if let Some(shell) = cx.try_global::<ShellHandle>().and_then(|h|h.shell.upgrade()) {
+                    shell.update(cx, |s, cx| s.apply_library(loaded, cx));
+                }
             }
-            LOAD_SHOWN.set(asked);
-            crate::services::favorites::reload_shown(asked);
-            let Some(handle) = cx.try_global::<ShellHandle>() else {
-                return;
-            };
-            if let Some(shell) = handle.shell.upgrade() {
-                shell.update(cx, |s, cx| s.apply_library(loaded, cx));
-            }
+            // Keep the flag held through applying the snapshot: a callback
+            // may request another reload, but cannot start a second worker.
+            LOAD_BUSY.set(false);
+            start_library_load();
         },
     );
-    asked
 }
 
 /// The newest library reload still reading (UI thread), if any: it may have

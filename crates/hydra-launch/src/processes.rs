@@ -43,10 +43,31 @@ impl ProcessInfo {
 }
 
 pub fn list() -> Vec<ProcessInfo> {
-    let mut system = System::new();
+    #[cfg(windows)]
+    {
+        // Keep sysinfo's process cache on long-lived watcher threads.
+        // Refresh executable metadata on every scan for identity safety;
+        // periodically discard the cache to bound retained resources.
+        thread_local! {
+            static SCANNER: std::cell::RefCell<(System,std::time::Instant)> =
+                std::cell::RefCell::new((System::new(),std::time::Instant::now()));
+        }
+        return SCANNER.with(|slot| {
+            let mut slot=slot.borrow_mut();
+            if slot.1.elapsed()>=std::time::Duration::from_secs(60) {
+                *slot=(System::new(),std::time::Instant::now());
+            }
+            list_with(&mut slot.0)
+        });
+    }
+    #[cfg(not(windows))]
+    list_with(&mut System::new())
+}
+
+fn list_with(system:&mut System) -> Vec<ProcessInfo> {
     // Windows matches on the exe; elsewhere the watcher also needs the cwd.
     let mut kind = ProcessRefreshKind::nothing()
-        .with_exe(UpdateKind::OnlyIfNotSet)
+        .with_exe(if cfg!(windows) { UpdateKind::Always } else { UpdateKind::OnlyIfNotSet })
         .without_tasks();
     if !cfg!(windows) {
         kind = kind.with_cwd(UpdateKind::Always);

@@ -218,23 +218,26 @@ fn on_running(running: Vec<Running>, cx: &mut App) {
 type Shown = (String, SharedString, SharedString, Option<SharedString>);
 
 fn shown_game(running: &[Running]) -> Option<Shown> {
-    let db = app::db();
-    let ids: HashSet<&str> = running.iter().map(|r| r.id.as_str()).collect();
     let last = running.last()?;
+    let db = app::db();
     let game = db.get_in::<Value>(keys::GAMES, &last.id)?;
     let executable = game
         .get("executablePath")
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_lowercase();
-    let concealed_twin = running.iter().any(|r| {
-        ids.contains(r.id.as_str())
-            && db.get_in::<Value>(keys::GAMES, &r.id).is_some_and(|g| {
-                g.get("isConcealed").and_then(Value::as_bool) == Some(true)
-                    && g.get("executablePath")
-                        .and_then(Value::as_str)
-                        .is_some_and(|p| !p.is_empty() && p.to_lowercase() == executable)
-            })
+    let matches_concealed = |g: &Value| {
+        g.get("isConcealed").and_then(Value::as_bool) == Some(true)
+            && g.get("executablePath")
+                .and_then(Value::as_str)
+                .is_some_and(|p| !p.is_empty() && p.to_lowercase() == executable)
+    };
+    let concealed_twin = !executable.is_empty() && running.iter().any(|r| {
+        if r.id == last.id {
+            matches_concealed(&game)
+        } else {
+            db.get_in::<Value>(keys::GAMES, &r.id).is_some_and(|g| matches_concealed(&g))
+        }
     });
     if concealed_twin {
         return None;
