@@ -438,5 +438,84 @@ mod tests{
     #[test]fn snapshot_id_validation(){assert!(valid_digest(&hash("save")));assert!(!valid_digest(&"A".repeat(64)));assert!(!valid_digest("../snapshot"));}
 }
 
+
+#[derive(Clone,Debug,Deserialize)]
+struct MediaFile { category:String,name:String,size:u64,sha256:String }
+#[derive(Clone,Debug,Deserialize)]
+struct MediaManifest { format:u32,game:String,files:Vec<MediaFile>,metadata:serde_json::Value }
+fn media_manifest(path:&Path,id:&GameId)->Result<MediaManifest,String>{
+    let name=path.file_stem().and_then(|s|s.to_str()).ok_or("Invalid media manifest filename")?;
+    if !valid_digest(name)||path.extension().and_then(|s|s.to_str())!=Some("json"){return Err("Invalid media manifest ID".into());}
+    let meta=fs::symlink_metadata(path).map_err(|e|e.to_string())?;
+    if !meta.is_file()||meta.len()>16*1024*1024{return Err("Invalid media manifest".into());}
+    let mut bytes=Vec::new();
+    fs::File::open(path).map_err(|e|e.to_string())?.take(16*1024*1024+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+    if bytes.len()>16*1024*1024||format!("{:x}",Sha256::digest(&bytes))!=name{return Err("Media manifest hash mismatch".into());}
+    let data:MediaManifest=serde_json::from_slice(&bytes).map_err(|_|"Invalid media manifest")?;
+    if data.format!=1||data.game!=id.level_key()||data.files.len()>MAX_FILES{return Err("Wrong media game or version".into());}
+    let mut total=0u64;
+    for f in &data.files{
+        if !matches!(f.category.as_str(),"screenshots"|"souvenirs"|"cover"|"hero"|"logo"|"icon"|"recordings")
+            ||!valid_relative(&f.name)||f.name.contains('/')||!valid_digest(&f.sha256){return Err("Invalid media entry".into());}
+        total=total.checked_add(f.size).filter(|n|*n<=MAX_BYTES).ok_or("Media limit exceeded")?;
+    }
+    let metadata=data.metadata.as_object().ok_or("Invalid media metadata")?;
+    if metadata.keys().any(|k|k!="achievements"){return Err("Unsupported metadata".into());}
+    let achievements=metadata.get("achievements").and_then(serde_json::Value::as_array).ok_or("Invalid achievements")?;
+    if achievements.len()>20000{return Err("Too many achievements".into());}
+    for a in achievements{
+        let a=a.as_object().ok_or("Invalid achievement")?;
+        if a.keys().any(|k|!matches!(k.as_str(),"name"|"unlockTime"|"hardcoreUnlockTime"))
+            || !a.get("name").and_then(serde_json::Value::as_str).is_some_and(|s|!s.is_empty()&&s.len()<=512&&!s.chars().any(char::is_control))
+            || !a.get("unlockTime").and_then(serde_json::Value::as_i64).is_some_and(|t|t>=0)
+            || a.get("hardcoreUnlockTime").is_some_and(|v|!v.as_i64().is_some_and(|t|t>=0)){return Err("Invalid achievement metadata".into());}
+    }
+    Ok(data)
+}
+fn verify_media_file(path:&Path,f:&MediaFile,paused:&dyn Fn()->bool)->Result<(),String>{
+    let (size,digest)=copy_hash(path,None,f.size,paused)?;
+    if size!=f.size||digest!=f.sha256{return Err("Media integrity failure".into());}Ok(())
+}
+pub fn media_directory(db:&Db,id:&GameId)->Option<PathBuf>{
+    let game=existing_game_dir(db,id).ok()?;
+    let media=directory(&game.join("media")).ok()?;
+    (media.parent()==Some(game.as_path())).then_some(media)
+}
+/// Recover media to a new folder. Achievement JSON remains a recovery file:
+/// never upload imported unlocks to official platform accounts automatically.
+pub fn export_media(ctx:&Ctx,id:&GameId,manifest:&Path,target:&Path,paused:&dyn Fn()->bool)->Result<(),String>{
+    let _guard=LOCK.try_lock().map_err(|_|"Storage busy")?;
+    if paused()||ctx.game_running(id){return Err("Close games first".into());}
+    let media=media_directory(&ctx.db,id).ok_or("No media backup")?;
+    let records=directory(&media.join("manifests"))?;
+    let objects=directory(&media.join("objects"))?;
+    if records.parent()!=Some(media.as_path())||objects.parent()!=Some(media.as_path()){return Err("Unsafe media path".into());}
+    let parent=directory(manifest.parent().ok_or("Invalid manifest")?)?;
+    if parent!=records{return Err("Choose a media manifest from this game".into());}
+    let manifest=parent.join(manifest.file_name().ok_or("Invalid filename")?);
+    let data=media_manifest(&manifest,id)?;
+    let target=directory(target)?;
+    if broad(&target)||overlap(&target,&media)||ctx.user_data.canonicalize().is_ok_and(|p|overlap(&target,&p))
+        ||root(&ctx.db).is_some_and(|p|overlap(&target,&p))||fs::read_dir(&target).map_err(|e|e.to_string())?.next().is_some(){return Err("Choose separate empty recovery folder".into());}
+    let dest=target.join(format!("Krysta-Media-{}",uuid::Uuid::new_v4()));
+    fs::create_dir(&dest).map_err(|e|e.to_string())?;
+    let result:Result<(),String>=(||{
+        let mut seen=HashSet::new();
+        for f in &data.files{
+            let dir=child_dir(&dest,&f.category)?;
+            let output=dir.join(format!("{}-{}",&f.sha256[..16],f.name));
+            if !seen.insert(output.clone()){verify_media_file(&output,f,paused)?;continue;}
+            let (size,digest)=copy_hash(&objects.join(&f.sha256),Some(&output),f.size,paused)?;
+            if size!=f.size||digest!=f.sha256{return Err("Media integrity failure".into());}
+        }
+        let mut f=fs::OpenOptions::new().create_new(true).write(true).open(dest.join("achievements.json")).map_err(|e|e.to_string())?;
+        serde_json::to_writer(&mut f,&data.metadata).map_err(|e|e.to_string())?;
+        f.sync_all().map_err(|e|e.to_string())?;
+        Ok(())
+    })();
+    if result.is_err(){let _=fs::remove_dir_all(&dest);}
+    result
+}
+
 #[path = "krysta_transport.rs"]
 pub mod transport;

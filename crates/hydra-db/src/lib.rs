@@ -272,6 +272,19 @@ pub struct Batch {
 }
 
 impl Batch {
+    /// Top-level key, for atomic configuration changes.
+    pub fn put<T: Serialize>(&mut self, key: &str, value: &T) -> Result<()> {
+        let bytes = serde_json::to_vec(value)?;
+        self.inner.put(key.as_bytes(), &bytes);
+        self.len += 1;
+        Ok(())
+    }
+
+    pub fn delete(&mut self, key: &str) {
+        self.inner.delete(key.as_bytes());
+        self.len += 1;
+    }
+
     pub fn put_in<T: Serialize>(&mut self, sublevel: &str, key: &str, value: &T) -> Result<()> {
         let bytes = serde_json::to_vec(value)?;
         self.inner

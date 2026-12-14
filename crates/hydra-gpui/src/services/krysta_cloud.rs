@@ -65,7 +65,10 @@ pub fn start_worker(){
                         let media=backup_assets(&ctx,&id);
                         let pushed=if pulled.is_ok(){cloud::transport::push(&ctx,&id,&paused)}else{Err("Remote read incomplete".into())};
                         match pushed {
-                            Ok(true)=>(if status=="conflict"{"conflict"}else{"uploaded"},media.is_err()),
+                            Ok(true)=>{
+                                let remote_media=cloud::transport::sync_media(&ctx,&id,&paused);
+                                if media.is_err()||remote_media.is_err(){("remote-pending",true)}else{(if status=="conflict"{"conflict"}else{"uploaded"},false)}
+                            },
                             Ok(false)=>(status,media.is_err()),
                             Err(_)=>("remote-pending",true),
                         }
@@ -150,7 +153,7 @@ pub fn game_controls(shop:&str,id:&str,cx:&mut Context<crate::game::GamePage>)->
     if cloud::root(&db).is_none(){return div().into_any_element();}
     let settings=cloud::settings(&db,&game);
     let status=cloud::status(&db,&game);
-    let toggle=game.clone();let manual=game.clone();let recover=game.clone();let now=game.clone();
+    let toggle=game.clone();let manual=game.clone();let recover=game.clone();let now=game.clone();let recover_media=game.clone();
     div().flex().items_center().gap(px(4.))
         .child(button("krysta-cloud-toggle",ButtonTheme::Outline).small(true)
             .label(if settings.enabled{tr(status_label(&status))}else{tr("settings.krysta_cloud_auto")})
@@ -190,6 +193,20 @@ pub fn game_controls(shop:&str,id:&str,cx:&mut Context<crate::game::GamePage>)->
                 let _=entity.update(cx,|_,cx|cx.notify());
             });
         })))
+        .child(button("krysta-cloud-recover-media",ButtonTheme::Outline).small(true)
+            .label(tr("settings.krysta_cloud_recover_media")).on_click(cx.listener(move|_,_,_,cx|{
+                let id=recover_media.clone();let entity=cx.entity().downgrade();
+                let Some(ctx)=hydra_cloud_save::ctx::try_ctx()else{return;};
+                ui_thread::spawn_local(cx,move||{
+                    let dir=cloud::media_directory(&ctx.db,&id).ok_or("No media backup".to_owned())?;
+                    let Some(manifest)=super::file_dialog::FileDialog::new().set_directory(dir.join("manifests")).add_filter("JSON",&["json"]).pick_file()else{return Ok(false);};
+                    let Some(target)=super::file_dialog::FileDialog::new().pick_folder()else{return Ok(false);};
+                    cloud::export_media(&ctx,&id,&manifest,&target,&||!super::games::running_keys().is_empty()).map(|_|true)
+                },move|r,cx|{
+                    match r{Ok(true)=>crate::components::toast::success(tr("settings.krysta_cloud_recovery_done"),cx),Ok(false)=>{},Err(_)=>crate::components::toast::error(tr("settings.krysta_cloud_error"),cx)}
+                    let _=entity.update(cx,|_,cx|cx.notify());
+                });
+            })))
         .child(button("krysta-cloud-auto-path",ButtonTheme::Outline).small(true).disabled(settings.manual.is_none()).glyph("x-16",14.).on_click(cx.listener(move|_,_,_,cx|{
             let db=app::db();let id=game.clone();let entity=cx.entity().downgrade();
             ui_thread::spawn_local(cx,move||{let mut s=cloud::settings(&db,&id);s.manual=None;cloud::set_settings(&db,&id,s)},move|_,cx|{let _=entity.update(cx,|_,cx|cx.notify());});

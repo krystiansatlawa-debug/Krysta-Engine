@@ -1657,12 +1657,13 @@
     "krysta_cloud_media_off": "Wyłącz kopie osiągnięć, zrzutów i lokalnych grafik",
     "krysta_cloud_sync_now": "Synchronizuj",
     "krysta_cloud_remote": "Połączenie z chmurą przez Rclone",
-    "krysta_cloud_remote_hint": "Wymaga zainstalowanego Rclone i wcześniej skonfigurowanego konta o nazwie krysta-google albo krysta-synology (WebDAV HTTPS). Kopiuje zweryfikowane zapisy bez usuwania danych. Multimedia pozostają na razie w lokalnym magazynie.",
+    "krysta_cloud_remote_hint": "Wymaga Rclone i wcześniej skonfigurowanego konta krysta-google albo krysta-synology (WebDAV HTTPS). Kopiuje zweryfikowane zapisy i włączone multimedia bez usuwania danych.",
     "krysta_cloud_remote_confirm": "Wskaż zaufany plik rclone.exe, a następnie nowy pusty folder pamięci podręcznej. Krysta użyje połączenia skonfigurowanego w Rclone i zapisze kopie w osobnym katalogu Krysta Cloud 1.0.77.",
     "krysta_cloud_cancel": "Anuluj",
     "krysta_cloud_uploaded": "Przesłano kopię do chmury",
     "krysta_cloud_remote_pending": "Kopia lokalna – oczekuje na chmurę",
-    "krysta_cloud_remote_error": "Nie udało się połączyć z Rclone. Sprawdź nazwę połączenia i wybierz pusty folder."
+    "krysta_cloud_remote_error": "Nie udało się połączyć z Rclone. Sprawdź nazwę połączenia i wybierz pusty folder.",
+    "krysta_cloud_recover_media": "Odzyskaj multimedia"
   },
   "notifications": {
     "download_complete": "Pobieranie ukończone",

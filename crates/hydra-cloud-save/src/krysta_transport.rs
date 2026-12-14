@@ -1,6 +1,6 @@
 //! Optional transport through a user-configured rclone remote. No OAuth
 //! secrets are imported into Krysta. Only copy, never sync/delete/move.
-use super::{LOCK, directory, broad, overlap, hash, valid_digest, read_manifest, verify, child_dir, root, ROOT, Ctx, GameId};
+use super::{LOCK, directory, broad, overlap, hash, valid_digest, read_manifest, verify, child_dir, root, ROOT, Ctx, GameId, media_enabled, media_manifest, verify_media_file};
 use hydra_db::Db;
 use serde::{Deserialize,Serialize};
 use std::{fs,io::{Read,Write},path::{Path,PathBuf},process::{Command,Stdio},time::{Duration,Instant}};
@@ -24,7 +24,7 @@ fn binary(path:&Path)->Result<PathBuf,String>{
     path.canonicalize().map_err(|e|e.to_string())
 }
 fn command(config:&Config,args:&[String],timeout:Duration,paused:&dyn Fn()->bool)->Result<Vec<u8>,String>{
-    if paused()||hydra_core::test_mode::block("Krysta remote transport"){return Err("Cloud transport paused".into());}
+    if timeout.is_zero()||paused()||hydra_core::test_mode::block("Krysta remote transport"){return Err("Cloud transport paused".into());}
     let mut cmd=Command::new(binary(&config.binary)?);
     cmd.args(args).args(["--contimeout","5s","--timeout","15s","--retries","1","--low-level-retries","1","--log-level","ERROR"])
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
@@ -109,6 +109,10 @@ pub fn pull(ctx:&Ctx,id:&GameId,timeout:Duration,paused:&dyn Fn()->bool)->Result
     let mut count=0;
     for version in versions{
         if paused()||remaining().is_zero(){return Err("Remote transfer paused".into());}
+        // A manifest is the commit marker: a partial upload without one
+        // is not a snapshot and cannot block the next retry.
+        let files=command(&c,&["lsf".into(),format!("{remote}/{version}"),"--files-only".into(),"--max-depth".into(),"1".into()],remaining(),paused)?;
+        if !String::from_utf8_lossy(&files).lines().any(|s|s=="manifest.json"){continue;}
         let dest=game.join(version);
         if dest.exists(){
             let manifest=read_manifest(&dest,id)?;verify(&dest,&manifest,paused)?;continue;
@@ -156,10 +160,91 @@ pub fn push(ctx:&Ctx,id:&GameId,paused:&dyn Fn()->bool)->Result<bool,String>{
             let entry=entry.map_err(|e|e.to_string())?;
             if !entry.file_type().map_err(|e|e.to_string())?.is_file()||!expected.contains(&entry.file_name().to_string_lossy().into_owned()){return Err("Unexpected local snapshot payload".into());}
         }
-        copy(&c,&path_string(&path)?,&format!("{remote}/{name}"),deadline.saturating_duration_since(Instant::now()),paused)?;
+        // Upload payloads first, then the manifest as the commit marker.
+        let dest=format!("{remote}/{name}");
+        command(&c,&["copy".into(),path_string(&path)?,dest.clone(),"--exclude".into(),"manifest.json".into(),
+            "--immutable".into(),"--checksum".into(),"--transfers".into(),"1".into(),"--max-transfer".into(),"32G".into()],
+            deadline.saturating_duration_since(Instant::now()),paused)?;
+        copy_file(&c,&path_string(&path.join("manifest.json"))?,&format!("{dest}/manifest.json"),deadline.saturating_duration_since(Instant::now()),paused)?;
     }
     Ok(true)
 }
+
+fn copy_file(c:&Config,src:&str,dst:&str,timeout:Duration,paused:&dyn Fn()->bool)->Result<(),String>{
+    command(c,&["copyto".into(),src.into(),dst.into(),"--immutable".into(),"--checksum".into(),"--max-transfer".into(),"32G".into()],timeout,paused).map(|_|())
+}
+fn media_dirs(game:&Path)->Result<(PathBuf,PathBuf),String>{
+    let media=child_dir(game,"media")?;
+    Ok((child_dir(&media,"objects")?,child_dir(&media,"manifests")?))
+}
+fn manifest_name(s:&str)->bool{s.strip_suffix(".json").is_some_and(valid_digest)}
+/// Runs only in the idle queue, not on the launch critical path.
+pub fn sync_media(ctx:&Ctx,id:&GameId,paused:&dyn Fn()->bool)->Result<(),String>{
+    let _guard=LOCK.try_lock().map_err(|_|"Storage busy")?;
+    if !media_enabled(&ctx.db){return Ok(());}
+    let Some(c)=checked_config(ctx)? else{return Ok(());};
+    let game=local_game(&c,id)?;
+    let (objects,records)=media_dirs(&game)?;
+    let remote=format!("{}/media",c.remote_game(id)?);
+    let deadline=Instant::now()+Duration::from_secs(180);
+    let remaining=||deadline.saturating_duration_since(Instant::now());
+    command(&c,&["mkdir".into(),format!("{remote}/manifests")],remaining(),paused)?;
+    let list=command(&c,&["lsf".into(),format!("{remote}/manifests"),"--files-only".into(),"--max-depth".into(),"1".into()],remaining(),paused)?;
+    let list=String::from_utf8(list).map_err(|_|"Invalid media listing")?;
+    let remote_names:std::collections::HashSet<_>=list.lines().filter(|s|manifest_name(s)).map(str::to_owned).collect();
+    if remote_names.len()>10000{return Err("Too many remote media manifests".into());}
+    let incoming=child_dir(&c.cache,".krysta-incoming")?;
+    // Download each manifest into a private staging folder. Its hash is the
+    // filename, and each object's hash and size are independently checked.
+    for name in &remote_names{
+        if paused()||remaining().is_zero(){return Err("Media transfer paused".into());}
+        let local=records.join(name);
+        let stage=child_dir(&incoming,&uuid::Uuid::new_v4().to_string())?;
+        let result:Result<(),String>=(||{
+            let staged=stage.join(name);
+            let source=if local.exists(){local.clone()}else{
+                copy_file(&c,&format!("{remote}/manifests/{name}"),&path_string(&staged)?,remaining(),paused)?;
+                staged.clone()
+            };
+            let data=media_manifest(&source,id)?;
+            for f in &data.files{
+                let dest=objects.join(&f.sha256);
+                if !dest.exists(){
+                    let tmp=stage.join(&f.sha256);
+                    copy_file(&c,&format!("{remote}/objects/{}",f.sha256),&path_string(&tmp)?,remaining(),paused)?;
+                    verify_media_file(&tmp,f,paused)?;
+                    if dest.exists(){verify_media_file(&dest,f,paused)?;}else{fs::rename(&tmp,&dest).map_err(|e|e.to_string())?;}
+                }
+                verify_media_file(&dest,f,paused)?;
+            }
+            if !local.exists(){fs::rename(&staged,&local).map_err(|e|e.to_string())?;}
+            Ok(())
+        })();
+        let _=fs::remove_dir_all(&stage);
+        result?;
+    }
+    // Upload locally generated media, blobs first. No upload of a file whose
+    // manifest was not validated and no deletion of remote versions.
+    let mut uploaded=0;
+    for item in fs::read_dir(&records).map_err(|e|e.to_string())?{
+        let item=item.map_err(|e|e.to_string())?;
+        let name=item.file_name().to_string_lossy().into_owned();
+        if !manifest_name(&name)||remote_names.contains(&name){continue;}
+        if paused()||remaining().is_zero()||uploaded>=128{return Err("Media batch limit or pause".into());}
+        let data=media_manifest(&item.path(),id)?;
+        let mut seen=std::collections::HashSet::new();
+        for f in &data.files{
+            if !seen.insert(&f.sha256){continue;}
+            let src=objects.join(&f.sha256);
+            verify_media_file(&src,f,paused)?;
+            copy_file(&c,&path_string(&src)?,&format!("{remote}/objects/{}",f.sha256),remaining(),paused)?;
+        }
+        copy_file(&c,&path_string(&item.path())?,&format!("{remote}/manifests/{name}"),remaining(),paused)?;
+        uploaded+=1;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
