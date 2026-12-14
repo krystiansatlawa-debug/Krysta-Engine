@@ -2281,7 +2281,10 @@
     "krysta_cloud_busy": "Sync paused",
     "krysta_cloud_note": "Backups run before launch and after exit. Automatic restoration only to an empty manually selected folder from one verified snapshot. Local files take priority. The download button exports a snapshot (including legacy manifests) to a separate empty folder. Folder status does not confirm internet upload.",
     "krysta_cloud_restored": "Saves restored",
-    "krysta_cloud_recovery_done": "Verified backup exported to recovery folder"
+    "krysta_cloud_recovery_done": "Verified backup exported to recovery folder",
+    "krysta_cloud_media_on": "Enable achievement, screenshot and local artwork backups",
+    "krysta_cloud_media_off": "Disable achievement, screenshot and local artwork backups",
+    "krysta_cloud_sync_now": "Sync now"
   },
   "notifications": {
     "download_complete": "Download complete",

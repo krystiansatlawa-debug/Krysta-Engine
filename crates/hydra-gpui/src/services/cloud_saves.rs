@@ -86,6 +86,7 @@ pub fn init() {
             .map_err(|error| error.0)
     }));
     hydra_launch::watcher::add_lifecycle_hook(on_lifecycle);
+    super::krysta_cloud::start_worker();
 }
 
 /// The game is running: a watched session, an emulator or recompilation
@@ -192,7 +193,7 @@ fn on_lifecycle(event: Lifecycle, key: &str, _game: &serde_json::Map<String, Val
         if let Some(ctx) = hydra_cloud_save::ctx::try_ctx()
             && hydra_cloud_save::krysta_folder::enabled(&ctx.db, &id)
         {
-            super::krysta_cloud::sync(&ctx, &id);
+            super::krysta_cloud::enqueue(&ctx, &id);
         } else if let Some(ctx) = hydra_cloud_save::ctx::try_ctx()
             && automatic::mode(&ctx, &id) == Mode::V2
         {
@@ -212,6 +213,10 @@ pub fn sync_environment_changed(shop: &str, object_id: &str) {
         return;
     };
     let id = GameId::new(shop, object_id);
+    if hydra_cloud_save::krysta_folder::enabled(&ctx.db,&id){
+        super::krysta_cloud::enqueue(&ctx,&id);
+        return;
+    }
     std::thread::spawn(move || {
         let outcome = automatic::run_detailed(
             &ctx,

@@ -22,7 +22,13 @@ pub fn set_root(db:&Db,path:Option<PathBuf>)->Result<(),String>{
         None=>db.delete(ROOT).map_err(|e|e.to_string()),
     }
 }
-pub fn settings(db:&Db,id:&GameId)->Settings{db.get_in(GAMES,&id.level_key()).unwrap_or_default()}
+pub fn settings(db:&Db,id:&GameId)->Settings{
+    db.get_in(GAMES,&id.level_key()).unwrap_or_else(|| Settings{
+        enabled:false,
+        manual:db.get_in::<String>("krysta-custom-save-folders-v1",&id.level_key())
+            .map(PathBuf::from).filter(|p|directory(p).is_ok_and(|p|!broad(&p))),
+    })
+}
 pub fn enabled(db:&Db,id:&GameId)->bool{root(db).is_some()&&settings(db,id).enabled}
 pub fn set_settings(db:&Db,id:&GameId,value:Settings)->Result<(),String>{
     let _guard=LOCK.lock().map_err(|_|"Storage busy")?;
@@ -76,7 +82,7 @@ fn inputs(ctx:&Ctx,id:&GameId,settings:&Settings,root:&Path)->Result<Vec<Input>,
     let mut out=Vec::new();
     if let Some(path)=&settings.manual {
         let base=directory(path)?;
-        if broad(&base)||overlap(&base,root){return Err("Unsafe or overlapping save folder".into());}
+        if broad(&base)||overlap(&base,root)||ctx.user_data.canonicalize().is_ok_and(|p|overlap(&base,&p)){return Err("Unsafe or overlapping save folder".into());}
         walk(&base,&base,&mut out,0)?;
     }else{
         // Use the native rules first; union official Ludusavi metadata using
@@ -86,6 +92,13 @@ fn inputs(ctx:&Ctx,id:&GameId,settings:&Settings,root:&Path)->Result<Vec<Input>,
             let cache=ctx.user_data.join("krysta-ludusavi-official");
             if let Ok(extra)=crate::save_files::local_save_files_with_source(ctx,id,
                 Some("https://raw.githubusercontent.com/mtkennerly/ludusavi-manifest/refs/heads/data/data/manifest.yaml".into()),&cache) {
+                files.extend(extra);
+            }
+        }
+        if matches!(id.shop.as_str(),"steam"|"epic"|"custom") && !paused_discovery(ctx,id) {
+            let cache=ctx.user_data.join("krysta-ludusavi-secondary");
+            if let Ok(extra)=crate::save_files::local_save_files_with_source(ctx,id,
+                Some("https://raw.githubusercontent.com/DogancanYr/ludusavi-piracy-manifest/main/Piracy-manifest.yaml".into()),&cache) {
                 files.extend(extra);
             }
         }
@@ -170,16 +183,18 @@ pub fn backup(ctx:&Ctx,id:&GameId,paused:&dyn Fn()->bool)->Result<&'static str,S
     let dest=game_dir.join(&digest);
     let manifest=Manifest{format:1,game:id.level_key(),digest:digest.clone(),files};
     let anchor_key=hash(&format!("{}:{}",root.to_string_lossy(),id.level_key()));
-    let known:Option<String>=ctx.db.get_in(HEAD,&anchor_key);
+    let mut known:Vec<String>=ctx.db.get_in(HEAD,&anchor_key).unwrap_or_else(||ctx.db.get_in::<String>(HEAD,&anchor_key).into_iter().collect());
     if dest.exists(){
         verify(&dest,&manifest,paused)?;
-        ctx.db.put_in(HEAD,&anchor_key,&digest).map_err(|e|e.to_string())?;
+        if !known.contains(&digest){known.push(digest.clone());}
+        if known.len()>10000{known.remove(0);}
+        ctx.db.put_in(HEAD,&anchor_key,&known).map_err(|e|e.to_string())?;
         return Ok("unchanged");
     }
     // A previous local head is not necessarily a remote head. Preserve all
     // versions; only signal a conflict for a snapshot not seen by this PC.
     let different=fs::read_dir(&game_dir).map_err(|e|e.to_string())?.filter_map(Result::ok)
-        .any(|e|{let s=e.file_name().to_string_lossy().into_owned();valid_digest(&s)&&known.as_deref()!=Some(s.as_str())});
+        .any(|e|{let s=e.file_name().to_string_lossy().into_owned();valid_digest(&s)&&!known.contains(&s)});
     let stage=game_dir.join(format!(".stage-{}",uuid::Uuid::new_v4()));
     fs::create_dir(&stage).map_err(|e|e.to_string())?;
     let result=(||{
@@ -195,7 +210,9 @@ pub fn backup(ctx:&Ctx,id:&GameId,paused:&dyn Fn()->bool)->Result<&'static str,S
     })();
     if stage.exists(){let _=fs::remove_dir_all(&stage);}
     result?;
-    ctx.db.put_in(HEAD,&anchor_key,&digest).map_err(|e|e.to_string())?;
+    if !known.contains(&digest){known.push(digest.clone());}
+        if known.len()>10000{known.remove(0);}
+        ctx.db.put_in(HEAD,&anchor_key,&known).map_err(|e|e.to_string())?;
     Ok(if different{"conflict"}else{"saved"})
 }
 
@@ -265,7 +282,7 @@ pub fn restore_before_launch(ctx:&Ctx,id:&GameId,paused:&dyn Fn()->bool)->Result
     let Some(base)=settings(&ctx.db,id).manual else{return Ok(false);};
     let base=directory(&base)?;
     let root=directory(&root(&ctx.db).ok_or("No storage folder")?)?;
-    if broad(&base)||overlap(&base,&root)||overlap(&base,&ctx.user_data)||fs::read_dir(&base).map_err(|e|e.to_string())?.next().is_some(){return Ok(false);}
+    if broad(&base)||overlap(&base,&root)||ctx.user_data.canonicalize().is_ok_and(|p|overlap(&base,&p))||fs::read_dir(&base).map_err(|e|e.to_string())?.next().is_some(){return Ok(false);}
     let Ok(game)=existing_game_dir(&ctx.db,id) else{return Ok(false);};
     let snapshots:Vec<_>=fs::read_dir(&game).map_err(|e|e.to_string())?.filter_map(Result::ok)
         .filter(|e|valid_digest(&e.file_name().to_string_lossy())).take(2).collect();
@@ -287,7 +304,7 @@ pub fn export_snapshot(ctx:&Ctx,id:&GameId,manifest_path:&Path,target:&Path,paus
     if manifest_path.file_name().and_then(|s|s.to_str())!=Some("manifest.json"){return Err("Choose a manifest".into());}
     let source=directory(manifest_path.parent().ok_or("Invalid manifest")?)?;
     let target=directory(target)?;
-    if broad(&target)||overlap(&target,&source)||overlap(&target,&ctx.user_data)||fs::read_dir(&target).map_err(|e|e.to_string())?.next().is_some(){return Err("Choose a separate empty recovery folder".into());}
+    if broad(&target)||overlap(&target,&source)||ctx.user_data.canonicalize().is_ok_and(|p|overlap(&target,&p))||fs::read_dir(&target).map_err(|e|e.to_string())?.next().is_some(){return Err("Choose a separate empty recovery folder".into());}
     let info=fs::symlink_metadata(manifest_path).map_err(|e|e.to_string())?;
     if !info.is_file()||info.len()>16*1024*1024{return Err("Invalid manifest".into());}
     let mut bytes=Vec::new();
@@ -324,6 +341,87 @@ pub fn export_snapshot(ctx:&Ctx,id:&GameId,manifest_path:&Path,target:&Path,paus
         Ok(())
     })();
     if result.is_err(){let _=fs::remove_dir_all(&stage);}
+    result
+}
+
+
+const MEDIA:&str="krysta-folder-cloud-media-v1";
+const PENDING:&str="krysta-folder-cloud-pending-v1";
+pub fn media_enabled(db:&Db)->bool{db.get(MEDIA).unwrap_or(false)}
+pub fn set_media(db:&Db,value:bool)->Result<(),String>{db.put(MEDIA,&value).map_err(|e|e.to_string())}
+#[derive(Clone,Debug,Serialize,Deserialize)]
+pub struct Pending {pub attempts:u32,pub due:i64}
+pub fn queue(db:&Db,id:&GameId){
+    if enabled(db,id)&&db.get_in::<Pending>(PENDING,&id.level_key()).is_none(){
+        let _=db.put_in(PENDING,&id.level_key(),&Pending{attempts:0,due:0});
+    }
+}
+pub fn pending(db:&Db)->Vec<(String,Pending)>{db.entries(PENDING).unwrap_or_default()}
+pub fn finish_pending(db:&Db,key:&str){let _=db.delete_in(PENDING,key);}
+pub fn defer_pending(db:&Db,key:&str,mut pending:Pending){
+    pending.attempts=pending.attempts.saturating_add(1);
+    if pending.attempts>=8{finish_pending(db,key);return;}
+    pending.due=chrono::Utc::now().timestamp_millis()+15000i64*(1i64<<pending.attempts.min(8));
+    let _=db.put_in(PENDING,key,&pending);
+}
+/// Only explicitly selected media, never account credentials or the full DB.
+/// Each blob is addressed by its content and kept separately from save data.
+pub fn backup_media(ctx:&Ctx,id:&GameId,assets:&[(String,PathBuf)],metadata:&serde_json::Value,paused:&dyn Fn()->bool)->Result<(),String>{
+    let _guard=LOCK.try_lock().map_err(|_|"Storage busy")?;
+    if !enabled(&ctx.db,id)||!media_enabled(&ctx.db){return Ok(());}
+    if paused()||ctx.game_running(id){return Err("Sync paused".into());}
+    let root=directory(&root(&ctx.db).ok_or("No storage folder")?)?;
+    let store=child_dir(&root,"Krysta Cloud 1.0.77")?;
+    let game=child_dir(&store,&hash(&id.level_key()))?;
+    let media=child_dir(&game,"media")?;
+    let objects=child_dir(&media,"objects")?;
+    let records=child_dir(&media,"manifests")?;
+    let mut files=Vec::new();let mut total=0u64;let mut seen=HashSet::new();
+    if assets.len()>MAX_FILES{return Err("Too many media files".into());}
+    for (kind,path) in assets{
+        if !matches!(kind.as_str(),"screenshots"|"souvenirs"|"cover"|"hero"|"logo"|"icon"){continue;}
+        let meta=fs::symlink_metadata(path).map_err(|e|e.to_string())?;
+        if !meta.is_file()||meta.file_type().is_symlink(){continue;}
+        let real=path.canonicalize().map_err(|e|e.to_string())?;
+        if real.starts_with(&root){continue;}
+        let name=path.file_name().and_then(|n|n.to_str()).unwrap_or_default();
+        if !valid_relative(name)||name.contains('/')||!seen.insert((kind.clone(),real.clone())){continue;}
+        let (size,digest)=copy_hash(&real,None,MAX_BYTES-total,paused)?;total+=size;
+        let dest=objects.join(&digest);
+        if !dest.exists(){
+            let tmp=objects.join(format!(".stage-{}",uuid::Uuid::new_v4()));
+            let result=(||{
+                let (n,d)=copy_hash(&real,Some(&tmp),size,paused)?;
+                if n!=size||d!=digest{return Err("Media changed during copy".into());}
+                // Hard link is not suitable for many synced file systems; an
+                // already existing digest is verified before it is trusted.
+                match fs::rename(&tmp,&dest){Ok(())=>Ok(()),Err(_) if dest.exists()=>Ok(()),Err(e)=>Err(e.to_string())}
+            })();
+            if tmp.exists(){let _=fs::remove_file(tmp);}
+            result?;
+        }
+        let (n,d)=copy_hash(&dest,None,size,paused)?;
+        if n!=size||d!=digest{return Err("Media integrity failure".into());}
+        files.push(serde_json::json!({"category":kind,"name":name,"size":size,"sha256":digest}));
+    }
+    files.sort_by_key(|v|v.to_string());
+    let bytes=serde_json::to_vec(&serde_json::json!({"format":1,"game":id.level_key(),"files":files,"metadata":metadata})).map_err(|e|e.to_string())?;
+    if bytes.len()>16*1024*1024{return Err("Media manifest too large".into());}
+    let digest=format!("{:x}",Sha256::digest(&bytes));
+    let dest=records.join(format!("{digest}.json"));
+    if dest.exists(){
+        let m=fs::symlink_metadata(&dest).map_err(|e|e.to_string())?;
+        if !m.is_file()||m.len()!=bytes.len() as u64||fs::read(&dest).map_err(|e|e.to_string())?!=bytes{return Err("Media manifest mismatch".into());}
+        return Ok(());
+    }
+    let tmp=records.join(format!(".stage-{}",uuid::Uuid::new_v4()));
+    let result=(||{
+        let mut f=fs::OpenOptions::new().create_new(true).write(true).open(&tmp).map_err(|e|e.to_string())?;
+        f.write_all(&bytes).and_then(|_|f.sync_all()).map_err(|e|e.to_string())?;
+        if paused(){return Err("Sync paused".into());}
+        fs::rename(&tmp,&dest).map_err(|e|e.to_string())
+    })();
+    if tmp.exists(){let _=fs::remove_file(tmp);}
     result
 }
 

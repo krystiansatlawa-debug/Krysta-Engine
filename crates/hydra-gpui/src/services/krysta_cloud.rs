@@ -3,6 +3,73 @@ use gpui::{AnyElement,App,Context,IntoElement,ParentElement,Styled,div,px,prelud
 use hydra_cloud_save::{ctx::Ctx,krysta_folder as cloud,model::GameId};
 use crate::{app::{self,tr},components::{button,ButtonTheme},theme::{self,hex},ui_thread};
 
+
+fn backup_assets(ctx:&Ctx,id:&GameId)->Result<(),String>{
+    if !cloud::media_enabled(&ctx.db){return Ok(());}
+    let mut assets=Vec::new();
+    for s in crate::screenshots::local_screenshots_for_game(&id.shop,&id.object_id){
+        assets.push(("screenshots".into(),std::path::PathBuf::from(s.path)));
+    }
+    if let Ok(owner)=ctx.user_id(){
+        let key=id.level_key();
+        let db=&ctx.db;
+        for (_,asset) in db.entries::<hydra_core::souvenir_worker::LocalAsset>(hydra_db::keys::LOCAL_SOUVENIR_ASSETS).unwrap_or_default(){
+            if asset.owner_id==owner&&asset.game_key==key{
+                let p=std::path::PathBuf::from(asset.screenshot_path);
+                if p.is_file(){assets.push(("souvenirs".into(),p));}
+            }
+        }
+        for (_,asset) in db.entries::<hydra_core::souvenir_worker::Pending>(hydra_db::keys::PENDING_GROUPED_ACHIEVEMENT_SOUVENIRS).unwrap_or_default(){
+            if asset.owner_id==owner&&asset.game_key==key{
+                let p=std::path::PathBuf::from(asset.screenshot_path);
+                if p.is_file(){assets.push(("souvenirs".into(),p));}
+            }
+        }
+    }
+    let record=ctx.cloud_save_game(id).unwrap_or_default();
+    for (kind,field) in [("cover","customCoverImageUrl"),("hero","customHeroImageUrl"),("logo","customLogoImageUrl"),("icon","customIconUrl")]{
+        if let Some(path)=record.get(field).and_then(serde_json::Value::as_str).and_then(|s|s.strip_prefix("local:")){
+            let p=std::path::PathBuf::from(path);
+            if p.is_absolute()&&p.is_file(){assets.push((kind.into(),p));}
+        }
+    }
+    let mut unlocked:Vec<_>=hydra_core::achievement_store::memory().unlocked(&id.shop,&id.object_id).iter().map(|a|a.to_json()).collect();
+    unlocked.sort_by_key(|a|a.to_string());
+    let metadata=serde_json::json!({"achievements":unlocked});
+    cloud::backup_media(ctx,id,&assets,&metadata,&||!super::games::running_keys().is_empty())
+}
+pub fn enqueue(ctx:&Ctx,id:&GameId){cloud::queue(&ctx.db,id);}
+pub fn start_worker(){
+    static START:std::sync::Once=std::sync::Once::new();
+    START.call_once(||{
+        std::thread::Builder::new().name("krysta-cloud-queue".into()).spawn(||{
+            loop{
+                std::thread::sleep(std::time::Duration::from_secs(15));
+                if !super::games::running_keys().is_empty(){continue;}
+                let Some(ctx)=hydra_cloud_save::ctx::try_ctx()else{continue;};
+                if cloud::root(&ctx.db).is_none(){continue;}
+                let now=chrono::Utc::now().timestamp_millis();
+                let mut pending=cloud::pending(&ctx.db);
+                pending.sort_by_key(|(_,p)|p.due);
+                let Some((key,p))=pending.into_iter().find(|(_,p)|p.due<=now)else{continue;};
+                let Some((shop,object))=key.split_once(':')else{cloud::finish_pending(&ctx.db,&key);continue;};
+                let id=GameId::new(shop,object);
+                if !cloud::enabled(&ctx.db,&id){cloud::finish_pending(&ctx.db,&key);continue;}
+                if hydra_core::test_mode::block("Krysta queued backup"){continue;}
+                let result=cloud::backup(&ctx,&id,&||!super::games::running_keys().is_empty());
+                let (status,retry)=match result{
+                    Ok("busy")=>("busy",true),
+                    Ok(status)=>{let media=backup_assets(&ctx,&id);(status,media.is_err())},
+                    Err(e)=>{log::warn!("Krysta queued backup: {e}");let _=backup_assets(&ctx,&id);("error",true)}
+                };
+                cloud::set_status(&ctx.db,&id,status);
+                if retry{cloud::defer_pending(&ctx.db,&key,p);}else{cloud::finish_pending(&ctx.db,&key);}
+                ui_thread::invoke(|cx|{crate::shell::reload_library(cx);});
+            }
+        }).ok();
+    });
+}
+
 pub fn before_launch(ctx:&Ctx,id:&GameId){
     if hydra_core::test_mode::block("Krysta folder recovery"){return;}
     let paused=|| !super::games::running_keys().is_empty();
@@ -18,6 +85,7 @@ pub fn sync(ctx:&Ctx,id:&GameId){
     let result=cloud::backup(ctx,id,&paused);
     let status=match result{Ok(s)=>s,Err(e)=>{log::warn!("Krysta backup: {e}");"error"}};
     cloud::set_status(&ctx.db,id,status);
+    if status=="busy"||status=="error"{enqueue(ctx,id);}
     ui_thread::invoke(|cx|{crate::shell::reload_library(cx);});
 }
 pub fn settings_panel(cx:&mut Context<crate::pages::settings::SettingsPage>)->AnyElement{
@@ -42,6 +110,15 @@ pub fn settings_panel(cx:&mut Context<crate::pages::settings::SettingsPage>)->An
             let db=app::db();let entity=cx.entity().downgrade();
             ui_thread::spawn_local(cx,move||cloud::set_root(&db,None),move|_,cx|{let _=entity.update(cx,|_,cx|cx.notify());});
         })))
+        .child(button("krysta-cloud-media",ButtonTheme::Outline).disabled(root.is_none())
+            .label(tr(if cloud::media_enabled(&db){"settings.krysta_cloud_media_off"}else{"settings.krysta_cloud_media_on"}))
+            .on_click(cx.listener(|_,_,_,cx|{
+                let db=app::db();let entity=cx.entity().downgrade();
+                ui_thread::spawn_local(cx,move||cloud::set_media(&db,!cloud::media_enabled(&db)),move|r,cx|{
+                    if r.is_err(){crate::components::toast::error(tr("settings.krysta_cloud_error"),cx);}
+                    let _=entity.update(cx,|_,cx|cx.notify());
+                });
+            })))
         .child(div().text_size(px(theme::SMALL_SIZE)).text_color(hex(theme::MUTED)).child(tr("settings.krysta_cloud_note")))
         .into_any_element()
 }
@@ -53,7 +130,7 @@ pub fn game_controls(shop:&str,id:&str,cx:&mut Context<crate::game::GamePage>)->
     if cloud::root(&db).is_none(){return div().into_any_element();}
     let settings=cloud::settings(&db,&game);
     let status=cloud::status(&db,&game);
-    let toggle=game.clone();let manual=game.clone();let recover=game.clone();
+    let toggle=game.clone();let manual=game.clone();let recover=game.clone();let now=game.clone();
     div().flex().items_center().gap(px(4.))
         .child(button("krysta-cloud-toggle",ButtonTheme::Outline).small(true)
             .label(if settings.enabled{tr(status_label(&status))}else{tr("settings.krysta_cloud_auto")})
@@ -63,6 +140,11 @@ pub fn game_controls(shop:&str,id:&str,cx:&mut Context<crate::game::GamePage>)->
                     if r.is_err(){crate::components::toast::error(tr("settings.krysta_cloud_error"),cx);}
                     let _=entity.update(cx,|_,cx|cx.notify());
                 });
+            })))
+        .child(button("krysta-cloud-sync-now",ButtonTheme::Outline).small(true).disabled(!settings.enabled)
+            .label(tr("settings.krysta_cloud_sync_now")).on_click(cx.listener(move|_,_,_,cx|{
+                if let Some(ctx)=hydra_cloud_save::ctx::try_ctx(){enqueue(&ctx,&now);cloud::set_status(&ctx.db,&now,"pending");}
+                cx.notify();
             })))
         .child(button("krysta-cloud-manual",ButtonTheme::Outline).small(true).glyph("folder",16.).on_click(cx.listener(move|_,_,_,cx|{
             let db=app::db();let id=manual.clone();let entity=cx.entity().downgrade();
