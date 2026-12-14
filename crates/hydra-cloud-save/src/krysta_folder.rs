@@ -167,6 +167,7 @@ pub fn backup(ctx:&Ctx,id:&GameId,paused:&dyn Fn()->bool)->Result<&'static str,S
     if paused()||ctx.game_running(id){return Ok("busy");}
     if !enabled(&ctx.db,id){return Ok("pending");}
     let root=directory(&root(&ctx.db).ok_or("No storage folder")?)?;
+    if broad(&root)||ctx.user_data.canonicalize().is_ok_and(|p|overlap(&root,&p)){return Err("Choose a dedicated storage folder outside Krysta user data".into());}
     let config=settings(&ctx.db,id);
     let game=ctx.cloud_save_game(id).ok_or("Game missing")?;
     if game.get("isDeleted").and_then(serde_json::Value::as_bool)==Some(true){return Err("Game removed".into());}
@@ -197,7 +198,7 @@ pub fn backup(ctx:&Ctx,id:&GameId,paused:&dyn Fn()->bool)->Result<&'static str,S
         .any(|e|{let s=e.file_name().to_string_lossy().into_owned();valid_digest(&s)&&!known.contains(&s)});
     let stage=game_dir.join(format!(".stage-{}",uuid::Uuid::new_v4()));
     fs::create_dir(&stage).map_err(|e|e.to_string())?;
-    let result=(||{
+    let result:Result<(),String>=(||{
         for (input,f) in inputs.iter().zip(&manifest.files){
             let (size,digest)=copy_hash(&input.path,Some(&stage.join(hash(&f.key))),f.size,paused)?;
             if size!=f.size||digest!=f.sha256{return Err("Save changed during copy".into());}
@@ -254,7 +255,7 @@ fn restore_empty(base:&Path,source:&Path,manifest:&Manifest,paused:&dyn Fn()->bo
     let parent=base.parent().ok_or("Missing parent")?;
     let stage=parent.join(format!(".krysta-restore-{}",uuid::Uuid::new_v4()));
     fs::create_dir(&stage).map_err(|e|e.to_string())?;
-    let result=(||{
+    let result:Result<(),String>=(||{
         for f in &manifest.files{
             let rel=f.key.strip_prefix("manual/").ok_or("Automatic paths cannot be restored without bindings")?;
             if !valid_relative(rel){return Err("Unsafe relative path".into());}
@@ -282,6 +283,7 @@ pub fn restore_before_launch(ctx:&Ctx,id:&GameId,paused:&dyn Fn()->bool)->Result
     let Some(base)=settings(&ctx.db,id).manual else{return Ok(false);};
     let base=directory(&base)?;
     let root=directory(&root(&ctx.db).ok_or("No storage folder")?)?;
+    if broad(&root)||ctx.user_data.canonicalize().is_ok_and(|p|overlap(&root,&p)){return Err("Choose a dedicated storage folder outside Krysta user data".into());}
     if broad(&base)||overlap(&base,&root)||ctx.user_data.canonicalize().is_ok_and(|p|overlap(&base,&p))||fs::read_dir(&base).map_err(|e|e.to_string())?.next().is_some(){return Ok(false);}
     let Ok(game)=existing_game_dir(&ctx.db,id) else{return Ok(false);};
     let snapshots:Vec<_>=fs::read_dir(&game).map_err(|e|e.to_string())?.filter_map(Result::ok)
@@ -313,7 +315,7 @@ pub fn export_snapshot(ctx:&Ctx,id:&GameId,manifest_path:&Path,target:&Path,paus
     let json:serde_json::Value=serde_json::from_slice(&bytes).map_err(|_|"Invalid manifest")?;
     let stage=target.join(format!("Krysta-Recovery-{}",uuid::Uuid::new_v4()));
     fs::create_dir(&stage).map_err(|e|e.to_string())?;
-    let result=(||{
+    let result:Result<(),String>=(||{
         if json.get("format").and_then(serde_json::Value::as_u64)==Some(1){
             let manifest=read_manifest(&source,id)?;
             for f in &manifest.files{
@@ -371,6 +373,7 @@ pub fn backup_media(ctx:&Ctx,id:&GameId,assets:&[(String,PathBuf)],metadata:&ser
     if !enabled(&ctx.db,id)||!media_enabled(&ctx.db){return Ok(());}
     if paused()||ctx.game_running(id){return Err("Sync paused".into());}
     let root=directory(&root(&ctx.db).ok_or("No storage folder")?)?;
+    if broad(&root)||ctx.user_data.canonicalize().is_ok_and(|p|overlap(&root,&p)){return Err("Choose a dedicated storage folder outside Krysta user data".into());}
     let store=child_dir(&root,"Krysta Cloud 1.0.77")?;
     let game=child_dir(&store,&hash(&id.level_key()))?;
     let media=child_dir(&game,"media")?;
@@ -390,7 +393,7 @@ pub fn backup_media(ctx:&Ctx,id:&GameId,assets:&[(String,PathBuf)],metadata:&ser
         let dest=objects.join(&digest);
         if !dest.exists(){
             let tmp=objects.join(format!(".stage-{}",uuid::Uuid::new_v4()));
-            let result=(||{
+            let result:Result<(),String>=(||{
                 let (n,d)=copy_hash(&real,Some(&tmp),size,paused)?;
                 if n!=size||d!=digest{return Err("Media changed during copy".into());}
                 // Hard link is not suitable for many synced file systems; an
@@ -415,7 +418,7 @@ pub fn backup_media(ctx:&Ctx,id:&GameId,assets:&[(String,PathBuf)],metadata:&ser
         return Ok(());
     }
     let tmp=records.join(format!(".stage-{}",uuid::Uuid::new_v4()));
-    let result=(||{
+    let result:Result<(),String>=(||{
         let mut f=fs::OpenOptions::new().create_new(true).write(true).open(&tmp).map_err(|e|e.to_string())?;
         f.write_all(&bytes).and_then(|_|f.sync_all()).map_err(|e|e.to_string())?;
         if paused(){return Err("Sync paused".into());}
@@ -430,4 +433,6 @@ mod tests{
     use super::*;
     #[test]fn safe_relative_names(){assert!(valid_relative("slot/save.dat"));for s in ["../save","/save","C:/save","slot//save","slot\\save"]{assert!(!valid_relative(s));}}
     #[test]fn hash_stable(){assert_eq!(hash("a").len(),64);assert_ne!(hash("a"),hash("b"));}
+    #[test]fn reserved_names_rejected(){for name in ["CON","slot/NUL.txt","file.","slot /a","a:b","a?b"]{assert!(!valid_relative(name));}}
+    #[test]fn snapshot_id_validation(){assert!(valid_digest(&hash("save")));assert!(!valid_digest(&"A".repeat(64)));assert!(!valid_digest("../snapshot"));}
 }
