@@ -31,6 +31,10 @@ pub struct LocalSaveFile {
 }
 
 pub fn local_save_files(ctx: &Ctx, game: &GameId) -> Result<Vec<LocalSaveFile>> {
+    local_save_files_with_source(ctx, game, None, &ctx.user_data)
+}
+
+pub fn local_save_files_with_source(ctx: &Ctx, game: &GameId, source_url: Option<String>, cache_dir: &std::path::Path) -> Result<Vec<LocalSaveFile>> {
     let context = context::game_context(ctx, game, None)?;
     let record_text = |key: &str| {
         context
@@ -47,8 +51,8 @@ pub fn local_save_files(ctx: &Ctx, game: &GameId) -> Result<Vec<LocalSaveFile>> 
             object_id: game.object_id.clone(),
             title: record_text("title"),
             remote_id: record_text("remoteId"),
-            user_data_path: ctx.user_data.to_string_lossy().into_owned(),
-            source_url: None,
+            user_data_path: cache_dir.to_string_lossy().into_owned(),
+            source_url,
             platform: path_context.platform.clone(),
             home_dir: path_context.home_dir.clone(),
             documents_dir: path_context.documents_dir.clone(),
@@ -59,7 +63,7 @@ pub fn local_save_files(ctx: &Ctx, game: &GameId) -> Result<Vec<LocalSaveFile>> 
             environment_id: context.environment_id.clone(),
             hash_cache: Vec::new(),
             extra_rules: None,
-            recompilation_rules: None,
+            recompilation_rules: crate::recompilation::save_rules(path_context, path_context.executable_path.as_deref()),
         },
     ))?;
     let store_users: HashMap<String, String> = variants

@@ -1,6 +1,5 @@
-//! Independent, opt-in folder backup for Krysta. Never restores or deletes
-//! user saves, never changes Hydra subscription checks. Existing 1.0.76
-//! snapshots remain untouched.
+//! Independent, opt-in folder backup for Krysta. Recovery never overwrites
+//! a nonempty save folder. Existing 1.0.76 snapshots remain untouched.
 use crate::{ctx::Ctx, model::GameId};
 use hydra_db::Db;
 use serde::{Deserialize,Serialize};
@@ -9,6 +8,7 @@ use std::{collections::{BTreeMap,HashSet},fs,io::{Read,Write},path::{Path,PathBu
 const ROOT:&str="krysta-folder-cloud-root-v1";
 const GAMES:&str="krysta-folder-cloud-games-v1";
 const STATUS:&str="krysta-folder-cloud-status-v1";
+const HEAD:&str="krysta-folder-cloud-head-v1";
 const MAX_FILES:usize=10000;
 const MAX_BYTES:u64=32*1024*1024*1024;
 static LOCK:Mutex<()>=Mutex::new(());
@@ -44,8 +44,11 @@ fn broad(p:&Path)->bool{
 fn overlap(a:&Path,b:&Path)->bool{a.starts_with(b)||b.starts_with(a)}
 fn hash(s:&str)->String{format!("{:x}",Sha256::digest(s.as_bytes()))}
 fn valid_relative(s:&str)->bool{
-    !s.is_empty()&&!s.contains('\\')&&!s.contains(':')&&!s.chars().any(char::is_control)
-        &&s.split('/').all(|c|!c.is_empty()&&c!="."&&c!="..")
+    !s.is_empty()&&s.len()<=4096&&!s.contains('\\')&&!s.contains(':')&&!s.chars().any(char::is_control)
+        &&s.split('/').all(|c|!c.is_empty()&&c!="."&&c!=".."&&!c.ends_with(['.',' '])
+            &&!c.contains(['<','>','"','|','?','*'])
+            && !matches!(c.split('.').next().unwrap_or("").to_ascii_uppercase().as_str(),
+                "CON"|"PRN"|"AUX"|"NUL"|"COM1"|"COM2"|"COM3"|"COM4"|"COM5"|"COM6"|"COM7"|"COM8"|"COM9"|"LPT1"|"LPT2"|"LPT3"|"LPT4"|"LPT5"|"LPT6"|"LPT7"|"LPT8"|"LPT9"))
 }
 #[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
 struct File { key:String, size:u64, sha256:String }
@@ -68,6 +71,7 @@ fn walk(base:&Path,dir:&Path,out:&mut Vec<Input>,depth:usize)->Result<(),String>
     }
     Ok(())
 }
+fn paused_discovery(ctx:&Ctx,id:&GameId)->bool{ctx.game_running(id)}
 fn inputs(ctx:&Ctx,id:&GameId,settings:&Settings,root:&Path)->Result<Vec<Input>,String>{
     let mut out=Vec::new();
     if let Some(path)=&settings.manual {
@@ -75,8 +79,20 @@ fn inputs(ctx:&Ctx,id:&GameId,settings:&Settings,root:&Path)->Result<Vec<Input>,
         if broad(&base)||overlap(&base,root){return Err("Unsafe or overlapping save folder".into());}
         walk(&base,&base,&mut out,0)?;
     }else{
-        let files=crate::save_files::local_save_files(ctx,id).map_err(|e|e.to_string())?;
+        // Use the native rules first; union official Ludusavi metadata using
+        // a separate cache so the two manifests cannot replace one another.
+        let mut files=crate::save_files::local_save_files(ctx,id).unwrap_or_default();
+        if matches!(id.shop.as_str(),"steam"|"epic"|"custom") && !paused_discovery(ctx,id) {
+            let cache=ctx.user_data.join("krysta-ludusavi-official");
+            if let Ok(extra)=crate::save_files::local_save_files_with_source(ctx,id,
+                Some("https://raw.githubusercontent.com/mtkennerly/ludusavi-manifest/refs/heads/data/data/manifest.yaml".into()),&cache) {
+                files.extend(extra);
+            }
+        }
+        let mut paths=HashSet::new();
         for f in files{
+            let real=f.absolute_path.canonicalize().map_err(|e|e.to_string())?;
+            if !paths.insert(real) {continue;}
             let relative=f.relative_path.replace('\\',"/");
             if !valid_relative(&relative){return Err("Invalid discovered save name".into());}
             let variant=hash(&format!("{}:{}",f.raw_path,f.store_user_id.unwrap_or_default()));
@@ -153,11 +169,17 @@ pub fn backup(ctx:&Ctx,id:&GameId,paused:&dyn Fn()->bool)->Result<&'static str,S
     let game_dir=child_dir(&store,&hash(&id.level_key()))?;
     let dest=game_dir.join(&digest);
     let manifest=Manifest{format:1,game:id.level_key(),digest:digest.clone(),files};
-    if dest.exists(){verify(&dest,&manifest,paused)?;return Ok("unchanged");}
-    // Separate immutable versions: never overwrite remote data or assume a
-    // synced folder is the authoritative latest version.
+    let anchor_key=hash(&format!("{}:{}",root.to_string_lossy(),id.level_key()));
+    let known:Option<String>=ctx.db.get_in(HEAD,&anchor_key);
+    if dest.exists(){
+        verify(&dest,&manifest,paused)?;
+        ctx.db.put_in(HEAD,&anchor_key,&digest).map_err(|e|e.to_string())?;
+        return Ok("unchanged");
+    }
+    // A previous local head is not necessarily a remote head. Preserve all
+    // versions; only signal a conflict for a snapshot not seen by this PC.
     let different=fs::read_dir(&game_dir).map_err(|e|e.to_string())?.filter_map(Result::ok)
-        .any(|e|{let s=e.file_name().to_string_lossy().into_owned();s.len()==64&&s.bytes().all(|b|b.is_ascii_hexdigit())});
+        .any(|e|{let s=e.file_name().to_string_lossy().into_owned();valid_digest(&s)&&known.as_deref()!=Some(s.as_str())});
     let stage=game_dir.join(format!(".stage-{}",uuid::Uuid::new_v4()));
     fs::create_dir(&stage).map_err(|e|e.to_string())?;
     let result=(||{
@@ -173,8 +195,138 @@ pub fn backup(ctx:&Ctx,id:&GameId,paused:&dyn Fn()->bool)->Result<&'static str,S
     })();
     if stage.exists(){let _=fs::remove_dir_all(&stage);}
     result?;
+    ctx.db.put_in(HEAD,&anchor_key,&digest).map_err(|e|e.to_string())?;
     Ok(if different{"conflict"}else{"saved"})
 }
+
+fn valid_digest(s:&str)->bool{s.len()==64&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))}
+fn read_manifest(path:&Path,id:&GameId)->Result<Manifest,String>{
+    let path=directory(path)?;
+    let name=path.file_name().and_then(|s|s.to_str()).ok_or("Invalid snapshot name")?;
+    if !valid_digest(name){return Err("Invalid snapshot ID".into());}
+    let p=path.join("manifest.json");
+    let m=fs::symlink_metadata(&p).map_err(|e|e.to_string())?;
+    if !m.is_file()||m.len()>16*1024*1024{return Err("Invalid manifest".into());}
+    let mut bytes=Vec::new();
+    fs::File::open(p).map_err(|e|e.to_string())?.take(16*1024*1024+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+    if bytes.len()>16*1024*1024{return Err("Oversized manifest".into());}
+    let data:Manifest=serde_json::from_slice(&bytes).map_err(|_|"Invalid manifest")?;
+    if data.format!=1||data.game!=id.level_key()||data.digest!=name||data.files.is_empty()||data.files.len()>MAX_FILES{return Err("Wrong snapshot".into());}
+    let mut names=HashSet::new();let mut total=0u64;
+    for f in &data.files{
+        if !valid_relative(&f.key)||!valid_digest(&f.sha256)||!names.insert(f.key.to_lowercase()){return Err("Invalid file entry".into());}
+        total=total.checked_add(f.size).filter(|n|*n<=MAX_BYTES).ok_or("Snapshot too large")?;
+    }
+    if hash(&serde_json::to_string(&data.files).map_err(|e|e.to_string())?)!=data.digest{return Err("Manifest digest mismatch".into());}
+    Ok(data)
+}
+fn existing_game_dir(db:&Db,id:&GameId)->Result<PathBuf,String>{
+    let root=directory(&root(db).ok_or("No storage folder")?)?;
+    let store=directory(&root.join("Krysta Cloud 1.0.77"))?;
+    if store.parent()!=Some(root.as_path()){return Err("Unsafe store".into());}
+    let game=directory(&store.join(hash(&id.level_key())))?;
+    if game.parent()!=Some(store.as_path()){return Err("Unsafe game storage".into());}
+    Ok(game)
+}
+pub fn snapshot_directory(db:&Db,id:&GameId)->Option<PathBuf>{existing_game_dir(db,id).ok()}
+/// Reconstruct only into a verified empty, explicitly configured directory.
+/// No overwrites; if a copy fails, the original directory stays untouched.
+fn restore_empty(base:&Path,source:&Path,manifest:&Manifest,paused:&dyn Fn()->bool)->Result<(),String>{
+    let base=directory(base)?;
+    if broad(&base)||overlap(&base,source)||fs::read_dir(&base).map_err(|e|e.to_string())?.next().is_some(){return Err("Restore requires an empty save directory".into());}
+    let parent=base.parent().ok_or("Missing parent")?;
+    let stage=parent.join(format!(".krysta-restore-{}",uuid::Uuid::new_v4()));
+    fs::create_dir(&stage).map_err(|e|e.to_string())?;
+    let result=(||{
+        for f in &manifest.files{
+            let rel=f.key.strip_prefix("manual/").ok_or("Automatic paths cannot be restored without bindings")?;
+            if !valid_relative(rel){return Err("Unsafe relative path".into());}
+            let dst=stage.join(rel);
+            fs::create_dir_all(dst.parent().ok_or("Invalid destination")?).map_err(|e|e.to_string())?;
+            let (size,digest)=copy_hash(&source.join(hash(&f.key)),Some(&dst),f.size,paused)?;
+            if size!=f.size||digest!=f.sha256{return Err("Snapshot integrity failure".into());}
+        }
+        if paused()||directory(&base)?!=base||fs::read_dir(&base).map_err(|e|e.to_string())?.next().is_some(){return Err("Restore cancelled: local state changed".into());}
+        let recovery=parent.join(format!(".krysta-empty-{}",uuid::Uuid::new_v4()));
+        fs::rename(&base,&recovery).map_err(|e|e.to_string())?;
+        match fs::rename(&stage,&base){
+            Ok(())=>{let _=fs::remove_dir(&recovery);Ok(())}
+            Err(e)=>{if !base.exists(){let _=fs::rename(&recovery,&base);}Err(format!("Restore failed: {e}"))}
+        }
+    })();
+    if stage.exists(){let _=fs::remove_dir_all(&stage);}
+    result
+}
+/// Only a single available snapshot is unambiguous. Never choose by a
+/// cloud client's file timestamp. Never restore over any local save.
+pub fn restore_before_launch(ctx:&Ctx,id:&GameId,paused:&dyn Fn()->bool)->Result<bool,String>{
+    let Ok(_guard)=LOCK.try_lock() else{return Ok(false);};
+    if paused()||!enabled(&ctx.db,id)||ctx.game_running(id){return Ok(false);}
+    let Some(base)=settings(&ctx.db,id).manual else{return Ok(false);};
+    let base=directory(&base)?;
+    let root=directory(&root(&ctx.db).ok_or("No storage folder")?)?;
+    if broad(&base)||overlap(&base,&root)||overlap(&base,&ctx.user_data)||fs::read_dir(&base).map_err(|e|e.to_string())?.next().is_some(){return Ok(false);}
+    let Ok(game)=existing_game_dir(&ctx.db,id) else{return Ok(false);};
+    let snapshots:Vec<_>=fs::read_dir(&game).map_err(|e|e.to_string())?.filter_map(Result::ok)
+        .filter(|e|valid_digest(&e.file_name().to_string_lossy())).take(2).collect();
+    if snapshots.len()!=1{return Ok(false);}
+    let path=directory(&snapshots[0].path())?;
+    if path.parent()!=Some(game.as_path()){return Err("Unsafe snapshot".into());}
+    let manifest=read_manifest(&path,id)?;
+    if manifest.files.iter().any(|f|!f.key.starts_with("manual/")){return Ok(false);}
+    restore_empty(&base,&path,&manifest,paused)?;
+    Ok(true)
+}
+/// Explicit recovery to an empty folder: keep original game paths untouched.
+/// A legacy manifest contains absolute paths from another machine: export
+/// its verified payload with numbered names and a mapping, never trust those
+/// paths as destinations.
+pub fn export_snapshot(ctx:&Ctx,id:&GameId,manifest_path:&Path,target:&Path,paused:&dyn Fn()->bool)->Result<(),String>{
+    let _guard=LOCK.try_lock().map_err(|_|"Storage busy")?;
+    if paused()||ctx.game_running(id){return Err("Close games first".into());}
+    if manifest_path.file_name().and_then(|s|s.to_str())!=Some("manifest.json"){return Err("Choose a manifest".into());}
+    let source=directory(manifest_path.parent().ok_or("Invalid manifest")?)?;
+    let target=directory(target)?;
+    if broad(&target)||overlap(&target,&source)||overlap(&target,&ctx.user_data)||fs::read_dir(&target).map_err(|e|e.to_string())?.next().is_some(){return Err("Choose a separate empty recovery folder".into());}
+    let info=fs::symlink_metadata(manifest_path).map_err(|e|e.to_string())?;
+    if !info.is_file()||info.len()>16*1024*1024{return Err("Invalid manifest".into());}
+    let mut bytes=Vec::new();
+    fs::File::open(manifest_path).map_err(|e|e.to_string())?.take(16*1024*1024+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+    if bytes.len()>16*1024*1024{return Err("Oversized manifest".into());}
+    let json:serde_json::Value=serde_json::from_slice(&bytes).map_err(|_|"Invalid manifest")?;
+    let stage=target.join(format!("Krysta-Recovery-{}",uuid::Uuid::new_v4()));
+    fs::create_dir(&stage).map_err(|e|e.to_string())?;
+    let result=(||{
+        if json.get("format").and_then(serde_json::Value::as_u64)==Some(1){
+            let manifest=read_manifest(&source,id)?;
+            for f in &manifest.files{
+                let dst=stage.join(&f.key);
+                fs::create_dir_all(dst.parent().ok_or("Invalid destination")?).map_err(|e|e.to_string())?;
+                let (size,digest)=copy_hash(&source.join(hash(&f.key)),Some(&dst),f.size,paused)?;
+                if size!=f.size||digest!=f.sha256{return Err("Snapshot integrity failure".into());}
+            }
+        }else{
+            let files=json.get("files").and_then(serde_json::Value::as_array).ok_or("Unsupported legacy manifest")?;
+            if files.is_empty()||files.len()>MAX_FILES{return Err("Invalid legacy file count".into());}
+            let mut used=HashSet::new();let mut total=0u64;
+            for f in files{
+                let name=f.get("name").and_then(serde_json::Value::as_str).ok_or("Missing legacy payload")?;
+                let size=f.get("size").and_then(serde_json::Value::as_u64).ok_or("Missing size")?;
+                let digest=f.get("sha256").and_then(serde_json::Value::as_str).ok_or("Missing checksum")?;
+                if name.is_empty()||name.len()>10||!name.bytes().all(|b|b.is_ascii_digit())||!used.insert(name)||!valid_digest(digest){return Err("Invalid legacy payload".into());}
+                total=total.checked_add(size).filter(|n|*n<=MAX_BYTES).ok_or("Legacy snapshot too large")?;
+                let (actual,check)=copy_hash(&source.join(name),Some(&stage.join(name)),size,paused)?;
+                if actual!=size||check!=digest{return Err("Legacy snapshot integrity failure".into());}
+            }
+        }
+        fs::OpenOptions::new().create_new(true).write(true).open(stage.join("manifest.json"))
+            .and_then(|mut f|{f.write_all(&bytes)?;f.sync_all()}).map_err(|e|e.to_string())?;
+        Ok(())
+    })();
+    if result.is_err(){let _=fs::remove_dir_all(&stage);}
+    result
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;

@@ -247,7 +247,7 @@ pub fn gate_launch(
     if hydra_cloud_save::krysta_folder::enabled(&ctx.db, &id) {
         // Private folder mode is independent of Hydra subscription. Never run
         // both providers' automatic restore/upload for the same game.
-        super::krysta_cloud::sync(&ctx, &id);
+        super::krysta_cloud::before_launch(&ctx, &id);
         launch();
         return true;
     }

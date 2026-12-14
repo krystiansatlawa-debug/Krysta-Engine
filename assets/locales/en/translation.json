@@ -2279,7 +2279,9 @@
     "krysta_cloud_conflict": "Different backups – local copy preserved",
     "krysta_cloud_error": "Backup incomplete",
     "krysta_cloud_busy": "Sync paused",
-    "krysta_cloud_note": "Backups run before launch and after exit when no game is running. Automatic restore is not implemented; source files are never modified. Folder status does not confirm internet upload."
+    "krysta_cloud_note": "Backups run before launch and after exit. Automatic restoration only to an empty manually selected folder from one verified snapshot. Local files take priority. The download button exports a snapshot (including legacy manifests) to a separate empty folder. Folder status does not confirm internet upload.",
+    "krysta_cloud_restored": "Saves restored",
+    "krysta_cloud_recovery_done": "Verified backup exported to recovery folder"
   },
   "notifications": {
     "download_complete": "Download complete",

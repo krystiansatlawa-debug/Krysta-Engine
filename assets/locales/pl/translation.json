@@ -1650,7 +1650,9 @@
     "krysta_cloud_conflict": "Różne kopie – zachowano lokalną",
     "krysta_cloud_error": "Kopia nieukończona",
     "krysta_cloud_busy": "Synchronizacja wstrzymana",
-    "krysta_cloud_note": "Kopie są zapisywane przed uruchomieniem i po zamknięciu gry, gdy żadna gra nie działa. Brak automatycznego przywracania; pliki źródłowe nie są zmieniane. Status folderu nie potwierdza przesłania do internetu."
+    "krysta_cloud_note": "Kopie przed uruchomieniem i po zamknięciu gry. Automatyczne przywracanie tylko do pustego ręcznie wybranego folderu i z jednej zweryfikowanej kopii. Lokalne pliki mają pierwszeństwo. Przycisk pobierania eksportuje kopię (także starszy manifest) do osobnego pustego folderu. Status folderu nie potwierdza przesłania do internetu.",
+    "krysta_cloud_restored": "Odtworzono zapisy",
+    "krysta_cloud_recovery_done": "Wyeksportowano sprawdzoną kopię do folderu odzyskiwania"
   },
   "notifications": {
     "download_complete": "Pobieranie ukończone",
