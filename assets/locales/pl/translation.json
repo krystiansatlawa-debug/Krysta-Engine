@@ -1670,7 +1670,7 @@
     "krysta_recording": "Nagrania i zrzuty",
     "krysta_recording_enable": "Włącz rejestrator F9",
     "krysta_recording_disable": "Wyłącz rejestrator F9",
-    "krysta_recording_hint": "F9 rozpoczyna i kończy nagranie aktywnej gry. Nagrywanie testowe NVENC, bez dźwięku. Zmiana aktywnego okna kończy sesję.",
+    "krysta_recording_hint": "F9 rozpoczyna i kończy nagranie aktywnej gry. Nagrywanie testowe NVENC z opcjonalnym dźwiękiem gry. Zmiana aktywnego okna kończy sesję.",
     "krysta_recording_idle": "Gotowy",
     "krysta_recording_active": "Nagrywanie / zapisywanie",
     "krysta_recording_error": "Nagrywanie nieudane – sprawdź enkoder i pakiet",
@@ -1688,7 +1688,10 @@
     "krysta_recording_loading": "Wczytywanie nagrania…",
     "krysta_recording_select": "Wybierz nagranie z listy",
     "krysta_recording_pause": "Pauza",
-    "krysta_recording_play": "Odtwórz"
+    "krysta_recording_play": "Odtwórz",
+    "krysta_recording_audio_hint": "Eksperymentalne przechwytywanie dźwięku procesu gry i jego procesów potomnych, bez mikrofonu. W razie błędu zapisze sam obraz. Domyślnie wyłączone.",
+    "krysta_recording_audio_enable": "Włącz dźwięk gry",
+    "krysta_recording_audio_disable": "Wyłącz dźwięk gry"
   },
   "notifications": {
     "download_complete": "Pobieranie ukończone",

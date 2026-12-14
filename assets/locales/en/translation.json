@@ -2299,7 +2299,7 @@
     "krysta_recording": "Recordings and screenshots",
     "krysta_recording_enable": "Enable F9 recorder",
     "krysta_recording_disable": "Disable F9 recorder",
-    "krysta_recording_hint": "F9 starts and stops recording the active game. Experimental NVENC recording without audio. Changing foreground window ends the session.",
+    "krysta_recording_hint": "F9 starts and stops recording the active game. Experimental NVENC recording with optional game audio. Changing foreground window ends the session.",
     "krysta_recording_idle": "Ready",
     "krysta_recording_active": "Recording / saving",
     "krysta_recording_error": "Recording failed – check encoder and package",
@@ -2317,7 +2317,10 @@
     "krysta_recording_loading": "Loading recording…",
     "krysta_recording_select": "Select a recording from the list",
     "krysta_recording_pause": "Pause",
-    "krysta_recording_play": "Play"
+    "krysta_recording_play": "Play",
+    "krysta_recording_audio_hint": "Experimental audio capture from the game process tree only, no microphone. Video-only recording on failure. Disabled by default.",
+    "krysta_recording_audio_enable": "Enable game audio",
+    "krysta_recording_audio_disable": "Disable game audio"
   },
   "notifications": {
     "download_complete": "Download complete",
