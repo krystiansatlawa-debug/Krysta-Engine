@@ -3,6 +3,8 @@
 pub mod api;
 pub mod auth;
 pub mod session;
+#[cfg(windows)]
+pub mod vault;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[cfg(test)]
