@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod api;
+pub mod auth;
 pub mod session;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
