@@ -1,0 +1,54 @@
+use std::time::Duration;
+use url::Url;
+
+pub const DEFAULT_API: &str = "https://hydra-api-us-east-1.losbroxas.org";
+
+pub struct HydraClient {
+    base: Url,
+    http: reqwest::Client,
+}
+
+impl HydraClient {
+    pub fn new(base: &str) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        let base = Url::parse(&format!("{}/", base.trim().trim_end_matches('/')))?;
+        if base.scheme() != "https" || base.host_str().is_none() || !base.username().is_empty() || base.password().is_some() || base.query().is_some() || base.fragment().is_some() {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "Invalid HTTPS API base").into());
+        }
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent(concat!("Krysta/", env!("CARGO_PKG_VERSION")))
+            .build()?;
+        Ok(Self { base, http })
+    }
+
+    pub async fn get<T: serde::de::DeserializeOwned>(&self, segments: &[&str], token: Option<&str>) -> Result<T, Box<dyn std::error::Error + Send + Sync>> {
+        let mut url = self.base.clone();
+        {
+            let mut path = url.path_segments_mut().map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "Invalid base path"))?;
+            path.pop_if_empty();
+            for segment in segments {
+                if segment.is_empty() || *segment == "." || *segment == ".." {
+                    return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "Invalid path segment").into());
+                }
+                path.push(segment);
+            }
+        }
+        let mut request = self.http.get(url);
+        if let Some(token) = token { request = request.bearer_auth(token); }
+        Ok(request.send().await?.error_for_status()?.json().await?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rejects_plain_http() {
+        assert!(HydraClient::new("http://example.org").is_err());
+    }
+    #[test]
+    fn accepts_default_https() {
+        assert!(HydraClient::new(DEFAULT_API).is_ok());
+    }
+}
