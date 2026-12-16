@@ -1,0 +1,24 @@
+name: Krysta Rust rebuild
+on:
+  push:
+    branches: [rebuild/v1.0.77-rust]
+    paths:
+      - 'krysta-rust/**'
+      - '.github/workflows/krysta-rust-rebuild.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: krysta-rust
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo test --all-targets
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo build --release
