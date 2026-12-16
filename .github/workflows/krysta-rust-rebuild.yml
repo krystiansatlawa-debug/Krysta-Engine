@@ -1,10 +1,5 @@
 name: Krysta Rust rebuild
 on:
-  push:
-    branches: [rebuild/v1.0.77-rust]
-    paths:
-      - 'krysta-rust/**'
-      - '.github/workflows/krysta-rust-rebuild.yml'
   workflow_dispatch:
 permissions:
   contents: read
