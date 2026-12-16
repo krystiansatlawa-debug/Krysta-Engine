@@ -1,0 +1,8 @@
+[package]
+name = "krysta-engine"
+version = "1.0.77"
+edition = "2024"
+
+[workspace]
+
+[dependencies]
