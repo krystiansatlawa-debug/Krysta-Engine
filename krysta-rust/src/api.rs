@@ -8,7 +8,35 @@ pub struct HydraClient {
     http: reqwest::Client,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RefreshedToken {
+    pub access_token: String,
+    pub expires_in: u64,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RefreshRequest<'a> {
+    refresh_token: &'a str,
+}
+
 impl HydraClient {
+    pub async fn refresh_token(&self, refresh_token: &str) -> Result<RefreshedToken, Box<dyn std::error::Error + Send + Sync>> {
+        if refresh_token.trim().is_empty() {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "Missing refresh token").into());
+        }
+        let url = self.base.join("auth/refresh")?;
+        let response: RefreshedToken = self.http.post(url)
+            .timeout(Duration::from_secs(20))
+            .json(&RefreshRequest { refresh_token })
+            .send().await?.error_for_status()?.json().await?;
+        if response.access_token.is_empty() || response.expires_in == 0 {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "Invalid token response").into());
+        }
+        Ok(response)
+    }
+
     pub fn new(base: &str) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let base = Url::parse(&format!("{}/", base.trim().trim_end_matches('/')))?;
         if base.scheme() != "https" || base.host_str().is_none() || !base.username().is_empty() || base.password().is_some() || base.query().is_some() || base.fragment().is_some() {
