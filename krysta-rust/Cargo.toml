@@ -12,3 +12,6 @@ url = "2"
 
 base64 = "0.22"
 serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
