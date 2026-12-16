@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - migration/v1.0.77-clean
+      - fix/v1.0.77-hydra-api
     paths:
       - '.github/workflows/krysta-windows-test.yml'
   workflow_dispatch:
