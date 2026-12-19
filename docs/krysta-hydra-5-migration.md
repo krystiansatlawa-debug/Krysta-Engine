@@ -112,3 +112,16 @@ Nie przeniesiono automatycznej synchronizacji, odnawiania tokenu ani importu sta
 Dodano ręczne nagrywanie okna gry do MP4 w 10 klatkach na sekundę, do 10 minut. Nagranie pomija klatki po utracie fokusu gry. Można wyświetlić folder nagrań i zapisać wybrany fragment do nowego pliku. Dźwięk nie jest nagrywany. Przechwytywanie zależy od obsługi okien przez system.
 
 Test kodowania i przycinania oraz kontrola kompilacji interfejsu przeszły na Linuxie. Nagrywanie rzeczywistej gry na Windows wymaga testu.
+
+## Odczyt osiągnięć kont
+
+Dodano ręczne logowanie w oknach Rockstar i Ubisoft oraz odczyt osiągnięć
+w widoku gry. Rockstar rozpoznaje wybrane tytuły Steam po ID. Ubisoft
+wymaga jednoznacznego dopasowania nazwy do biblioteki konta. Odczyt
+korzysta z sesji okna logowania. Tokenów nie zapisuje się w bazie Krysty.
+
+To podgląd osiągnięć, bez automatycznego importu biblioteki Ubisoft,
+odświeżania sesji w tle i scalania z historią osiągnięć Hydra. Dostępność
+prywatnych interfejsów dostawców i działanie logowania wymagają testów
+na rzeczywistych kontach. Kontrola kompilacji interfejsu i jego testów
+przeszła na Linuxie.

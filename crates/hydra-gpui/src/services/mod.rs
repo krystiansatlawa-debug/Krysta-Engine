@@ -84,3 +84,6 @@ pub mod tray_menu;
 pub mod webview_host;
 #[cfg(windows)]
 pub mod webview_runtime;
+
+pub mod krysta_rockstar;
+pub mod krysta_ubisoft;

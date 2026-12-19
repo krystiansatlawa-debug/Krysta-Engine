@@ -6,6 +6,8 @@ mod content;
 mod patch_history;
 mod local_backup;
 mod recording;
+mod rockstar;
+mod ubisoft;
 pub(crate) mod data;
 pub(crate) mod desc_clip;
 mod download_flow;
@@ -470,6 +472,10 @@ pub struct GamePage {
     opened_at: Instant,
     logged: [bool; 3],
     // ---- data
+    ubisoft_result: Option<Result<Vec<String>, String>>,
+    ubisoft_busy: bool,
+    rockstar_result: Option<Result<Vec<String>, String>>,
+    rockstar_busy: bool,
     recording_files: Option<Vec<String>>,
     recording_start: gpui::Entity<gpui_elements::editable_text::EditableTextState>,
     recording_end: gpui::Entity<gpui_elements::editable_text::EditableTextState>,
@@ -806,6 +812,10 @@ impl GamePage {
             tx,
             opened_at,
             logged: [false; 3],
+            ubisoft_result: None,
+            ubisoft_busy: false,
+            rockstar_result: None,
+            rockstar_busy: false,
             recording_files: None,
             recording_start,
             recording_end,

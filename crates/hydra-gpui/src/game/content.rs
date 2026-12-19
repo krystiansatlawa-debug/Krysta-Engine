@@ -207,6 +207,8 @@ impl GamePage {
         let patches = self.render_krysta_patches(cx);
         let backup = self.render_krysta_backup(cx);
         let recording = self.render_krysta_recording(cx);
+        let rockstar = self.render_krysta_rockstar(cx);
+        let ubisoft = self.render_krysta_ubisoft(cx);
         let reviews_anchor = self.reviews_anchor.clone();
         let prompt = self.render_review_prompt(column, now, cx);
         let _ = content_w;
@@ -231,6 +233,8 @@ impl GamePage {
             .children(prompt)
             .child(div().w(px(column)).child(gallery))
             .child(div().w(px(column)).children(description))
+            .children(rockstar.map(|p| div().w(px(column)).child(p)))
+            .children(ubisoft.map(|p| div().w(px(column)).child(p)))
             .child(div().w(px(column)).child(recording))
             .child(div().w(px(column)).child(backup))
             .children(patches.map(|p| div().w(px(column)).child(p)))
