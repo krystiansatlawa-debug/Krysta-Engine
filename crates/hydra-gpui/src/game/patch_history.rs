@@ -1,0 +1,151 @@
+//! On-demand Steam patch announcements. These are news, not install status.
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use gpui::{
+    Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, div, prelude::*, px,
+};
+use hydra_core::krysta_patches::{self, Patch};
+
+use super::GamePage;
+use crate::theme::{self, hex, white};
+
+impl GamePage {
+    fn refresh_krysta_patches(&mut self, cx: &mut Context<Self>) {
+        if self.patch_loading || self.route.shop != "steam" {
+            return;
+        }
+        let id = self.route.object_id.clone();
+        if id.is_empty() || id.len() > 10 || !id.bytes().all(|c| c.is_ascii_digit()) {
+            return;
+        }
+        let db = crate::app::db();
+        let cache_key = format!("krysta-patch-history:{id}");
+        let cached: Vec<Patch> = db.get(&cache_key).unwrap_or_default();
+        self.patch_history = Some(cached.clone());
+        self.patch_attempted = true;
+        self.patch_loading = true;
+        self.patch_error = false;
+        cx.notify();
+
+        let (tx, rx) = futures::channel::oneshot::channel();
+        std::thread::spawn(move || {
+            let result = krysta_patches::fetch(&hydra_store::http_client(), &id).map(|feed| {
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or_default();
+                let patches = krysta_patches::merge(cached, &feed, now);
+                if let Err(error) = db.put(&cache_key, &patches) {
+                    log::warn!("Failed to save Krysta patch history: {error}");
+                }
+                let _ = db.put(&format!("krysta-patch-checked:{id}"), &now);
+                patches
+            });
+            let _ = tx.send(result);
+        });
+        cx.spawn(async move |page, cx| {
+            let result = rx.await;
+            let _ = page.update(cx, |page, cx| {
+                page.patch_loading = false;
+                match result {
+                    Ok(Ok(patches)) => page.patch_history = Some(patches),
+                    _ => page.patch_error = true,
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn render_krysta_patches(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        if self.route.shop != "steam"
+            || self.route.object_id.is_empty()
+            || self.route.object_id.len() > 10
+            || !self.route.object_id.bytes().all(|c| c.is_ascii_digit())
+        {
+            return None;
+        }
+        if !self.patch_attempted {
+            self.patch_attempted = true;
+            let db = crate::app::db();
+            let key = format!("krysta-patch-checked:{}", self.route.object_id);
+            let now = SystemTime::now().duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64).unwrap_or_default();
+            let checked: i64 = db.get(&key).unwrap_or_default();
+            if checked <= 0 || now < checked || now.saturating_sub(checked) >= 21600 {
+                self.refresh_krysta_patches(cx);
+            } else {
+                let cache_key = format!("krysta-patch-history:{}", self.route.object_id);
+                self.patch_history = Some(db.get(&cache_key).unwrap_or_default());
+            }
+        }
+        let id = self.route.object_id.clone();
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .p(px(16.))
+            .rounded(px(8.))
+            .bg(hex(theme::BACKGROUND))
+            .border_1()
+            .border_color(white(0.08))
+            .child(
+                div()
+                    .text_size(px(20.))
+                    .font_weight(FontWeight::BOLD)
+                    .child(self.tr("krysta_patches.title")),
+            )
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .child(self.tr("krysta_patches.note")),
+            )
+            .child(
+                div()
+                    .id("krysta-patches-refresh")
+                    .cursor_pointer()
+                    .text_color(hex(theme::BODY))
+                    .py(px(6.))
+                    .on_click(cx.listener(|page, _, _, cx| page.refresh_krysta_patches(cx)))
+                    .child(if self.patch_loading {
+                        self.tr("krysta_patches.loading")
+                    } else {
+                        self.tr("krysta_patches.refresh")
+                    }),
+            );
+        if self.patch_error {
+            panel = panel.child(div().child(self.tr("krysta_patches.error")));
+        }
+        if let Some(patches) = &self.patch_history {
+            if patches.is_empty() && !self.patch_loading && !self.patch_error {
+                panel = panel.child(div().child(self.tr("krysta_patches.empty")));
+            }
+            for patch in patches.iter().take(20) {
+                let url = format!(
+                    "https://steamcommunity.com/games/{id}/announcements/detail/{}",
+                    patch.id
+                );
+                let date = chrono::DateTime::from_timestamp(patch.published, 0)
+                    .map(|d| d.format("%Y-%m-%d").to_string())
+                    .unwrap_or_default();
+                panel = panel.child(
+                    div()
+                        .id(gpui::SharedString::from(format!(
+                            "krysta-patch-{}",
+                            patch.id
+                        )))
+                        .cursor_pointer()
+                        .py(px(4.))
+                        .text_color(hex(theme::BODY))
+                        .on_click(move |_, _, _| crate::services::checkout::open_external(&url))
+                        .child(format!("{date} · {}", patch.title)),
+                );
+            }
+        }
+        Some(panel)
+    }
+}

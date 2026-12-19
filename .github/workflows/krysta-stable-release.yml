@@ -1,0 +1,51 @@
+name: Publish Krysta 5.0.2 stable
+
+on:
+  push:
+    branches:
+      - migration/krysta-hydra-5.0.2
+    paths:
+      - .github/workflows/krysta-stable-release.yml
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish:
+    if: github.repository == 'krystiansatlawa-debug/Krysta-Engine'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Verify and publish the tested Windows package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BUILD_RUN: "50479141870"
+          RC_RUN: "50483127223"
+          SHA: 73d2e8d1216d9ee2acbb5d31241f15bc2adc42e0
+          RC: krysta-v5.0.2-rc.3
+          TAG: krysta-v5.0.2
+        run: |
+          set -euo pipefail
+          for run in "$BUILD_RUN" "$RC_RUN"; do
+            gh api "repos/$GH_REPO/actions/runs/$run" > "$RUNNER_TEMP/run.json"
+            jq -e --arg sha "$SHA" 'if .id == 50479141870 then .head_sha == $sha else true end | . and true' "$RUNNER_TEMP/run.json" >/dev/null
+            jq -e '.status == "completed" and .conclusion == "success"' "$RUNNER_TEMP/run.json" >/dev/null
+          done
+          gh release view "$RC" --json isDraft,isPrerelease,targetCommitish > "$RUNNER_TEMP/rc.json"
+          jq -e --arg sha "$SHA" '(.isDraft | not) and .isPrerelease and .targetCommitish == $sha' "$RUNNER_TEMP/rc.json" >/dev/null
+          if gh api "repos/$GH_REPO/git/ref/tags/$TAG" > /dev/null 2>"$RUNNER_TEMP/tag-error"; then
+            echo "Stable tag already exists"; exit 1
+          fi
+          grep -q 'HTTP 404' "$RUNNER_TEMP/tag-error" || { cat "$RUNNER_TEMP/tag-error"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/release/dist"
+          cd "$RUNNER_TEMP/release"
+          gh release download "$RC" --pattern '*.zip' --dir dist
+          gh release download "$RC" --pattern SHA256SUMS.txt --dir .
+          sha256sum -c SHA256SUMS.txt
+          shopt -s nullglob
+          packages=(dist/*.zip)
+          [ "${#packages[@]}" -eq 1 ]
+          gh release create "$TAG" "${packages[@]}" SHA256SUMS.txt \
+            --target "$SHA" --title "Krysta 5.0.2" \
+            --notes "Windows x64 portable release. Automated Linux and Windows workspace tests and Windows package checks passed. Real-account sign-in and migration of legacy data have not been verified. Automatic updates are disabled until a dedicated Krysta feed is configured."
