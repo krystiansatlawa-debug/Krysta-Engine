@@ -77,3 +77,7 @@ zapisów w tle. Te zmiany są już w bazie 5.0.2.
 Priorytet portowania to funkcje unikalne dla Krysty i rzeczywisty import
 danych. Obecność podobnego modułu Hydry nie potwierdza jeszcze zgodności
 z istniejącymi danymi użytkownika.
+
+## Historia patchy
+
+Dodano ręczne pobieranie i lokalną historię ogłoszeń Steam w widoku gry. Dwa testy modułu przeszły w izolowanym projekcie Cargo. Pełna kompilacja interfejsu nadal wymaga weryfikacji. Automatyczne monitorowanie wersji i kopia przed aktualizacją pozostają do przeniesienia.

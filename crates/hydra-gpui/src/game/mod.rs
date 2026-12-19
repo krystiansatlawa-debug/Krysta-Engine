@@ -3,6 +3,7 @@
 mod actions;
 mod assets;
 mod content;
+mod patch_history;
 pub(crate) mod data;
 pub(crate) mod desc_clip;
 mod download_flow;
@@ -467,6 +468,9 @@ pub struct GamePage {
     opened_at: Instant,
     logged: [bool; 3],
     // ---- data
+    patch_history: Option<Vec<hydra_core::krysta_patches::Patch>>,
+    patch_loading: bool,
+    patch_error: bool,
     details_done: bool,
     details: Option<steam::AppDetails>,
     title: SharedString,
@@ -768,6 +772,9 @@ impl GamePage {
             tx,
             opened_at,
             logged: [false; 3],
+            patch_history: None,
+            patch_loading: false,
+            patch_error: false,
             details_done: false,
             details: None,
             title,

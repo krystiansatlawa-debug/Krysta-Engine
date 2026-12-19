@@ -4033,5 +4033,13 @@
     "share_description": "Story, Feed and Wide versions, ready for social media.",
     "cta": "See your Recap",
     "later": "Maybe later"
+  },
+  "krysta_patches": {
+    "title": "Patch history",
+    "note": "Steam announcements do not indicate whether your installation needs an update.",
+    "refresh": "Check announcements",
+    "loading": "Checking…",
+    "error": "Could not fetch announcements. Saved history is still available.",
+    "empty": "No patch announcements found."
   }
 }

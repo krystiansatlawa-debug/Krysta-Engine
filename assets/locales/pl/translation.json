@@ -2012,5 +2012,13 @@
     "share_description": "Wersje Story, Feed i Wide, gotowe do social mediów.",
     "cta": "Zobacz mój Recap",
     "later": "Może później"
+  },
+  "krysta_patches": {
+    "title": "Historia patchy",
+    "note": "Ogłoszenia Steam nie potwierdzają dostępności aktualizacji lokalnej instalacji.",
+    "refresh": "Sprawdź ogłoszenia",
+    "loading": "Sprawdzanie…",
+    "error": "Nie udało się pobrać ogłoszeń. Zachowana historia jest nadal dostępna.",
+    "empty": "Nie znaleziono ogłoszeń o patchach."
   }
 }
