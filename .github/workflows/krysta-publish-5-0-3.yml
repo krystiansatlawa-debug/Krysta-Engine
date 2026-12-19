@@ -1,0 +1,33 @@
+name: Publish Krysta 5.0.3
+on:
+  push:
+    branches: [migration/krysta-hydra-5.0.2]
+    paths: [.github/workflows/krysta-publish-5-0-3.yml]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Verify tested candidate and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: "50495157184"
+          SHA: "1d4c9944542bbda1e90e36ee81f0991b5632f51a"
+          CANDIDATE: "krysta-v5.0.3-rc.4"
+          TAG: "krysta-v5.0.3"
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/actions/runs/$RUN" --jq .head_sha)" = "$SHA"
+          test "$(gh api "repos/$GH_REPO/actions/runs/$RUN" --jq .conclusion)" = success
+          test "$(gh release view "$CANDIDATE" --json targetCommitish --jq .targetCommitish)" = "$SHA"
+          mkdir dist
+          gh release download "$CANDIDATE" --dir dist
+          sha256sum -c dist/SHA256SUMS.txt
+          test "$(find dist -name 'Krysta-5.0.3-*-windows-x64.zip' | wc -l)" -eq 1
+          (cd dist && sha256sum *.zip > SHA256SUMS.txt)
+          gh release create "$TAG" dist/*.zip dist/SHA256SUMS.txt --target "$SHA" \
+            --title "Krysta 5.0.3" \
+            --notes "Fixes API URL configuration and adds optional recovery of the previous Krysta library. Sign-in uses Hydra online services and requires a new sign-in. Automated Windows workspace tests and packaging passed. Real-account sign-in and migration on your installation still require verification. Some legacy features remain partially migrated."
