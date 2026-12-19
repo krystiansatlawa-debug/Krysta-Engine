@@ -2054,6 +2054,18 @@
     "close": "Zamknij okno logowania",
     "unlocked": "Odblokowane osiągnięcia"
   },
+  "krysta_auth": {
+    "title": "Logowanie przez Hydrę",
+    "description": "Krysta korzysta obecnie z usług sieciowych Hydry do logowania i funkcji online. Zalogujesz się na auth.hydralauncher.gg. Dane konta trafią do usług Hydry.",
+    "continue": "Przejdź do Hydry",
+    "cancel": "Anuluj",
+    "recover_title": "Odzyskaj bibliotekę Krysty",
+    "recover_description": "Znaleziono starszą bibliotekę Krysty. Skopiować gry i okładki do tej instalacji? Obecne wpisy i oryginalne pliki pozostaną bez zmian. Najpierw zamknij starą Krystę.",
+    "recover": "Skopiuj bibliotekę",
+    "later": "Później",
+    "recovered": "Odzyskiwanie biblioteki zakończone",
+    "failed": "Nie udało się odzyskać biblioteki"
+  },
   "krysta_recording": {
     "title": "Nagrywanie Krysty",
     "note": "Obraz gry bez dźwięku, 10 kl./s, do 10 minut. Po uruchomieniu przełącz się do gry.",

@@ -4075,6 +4075,18 @@
     "close": "Close sign-in window",
     "unlocked": "Unlocked achievements"
   },
+  "krysta_auth": {
+    "title": "Sign in with Hydra",
+    "description": "Krysta currently uses Hydra online services for sign-in and cloud features. You will sign in at auth.hydralauncher.gg. Your account data will be sent to Hydra services.",
+    "continue": "Continue to Hydra",
+    "cancel": "Cancel",
+    "recover_title": "Recover Krysta library",
+    "recover_description": "An older Krysta library was found. Copy its games and artwork into this installation? Existing entries and the original files will be kept. Close the old Krysta first.",
+    "recover": "Copy library",
+    "later": "Later",
+    "recovered": "Library recovery finished",
+    "failed": "Library recovery failed"
+  },
   "krysta_recording": {
     "title": "Krysta recording",
     "note": "Game video without audio, 10 fps, up to 10 minutes. Switch to the game after starting.",

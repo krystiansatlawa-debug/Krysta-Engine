@@ -91,6 +91,25 @@ impl Render for AuthView {
 /// Opens the auth window on `page`: `lng`, plus a fresh token for the
 /// account pages.
 pub fn open(page: Page, cx: &mut App) {
+    let base = hydra_core::config::auth_url();
+    let hydra_auth = reqwest::Url::parse(&base).ok().is_some_and(|url|
+        url.scheme() == "https" && url.host_str() == Some("auth.hydralauncher.gg"));
+    if page == Page::SignIn && hydra_auth {
+        use crate::components::modal::{self, Confirm};
+        modal::confirm(Confirm::new(
+            tr("krysta_auth.title"),
+            tr("krysta_auth.description"),
+            tr("krysta_auth.continue"),
+            tr("krysta_auth.cancel"),
+            false,
+            |_, cx| open_configured(Page::SignIn, cx),
+        ), cx);
+        return;
+    }
+    open_configured(page, cx);
+}
+
+fn open_configured(page: Page, cx: &mut App) {
     #[cfg(target_os = "linux")]
     if super::auth_gtk::is_open() {
         super::auth_gtk::present();

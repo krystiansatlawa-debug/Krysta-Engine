@@ -411,6 +411,7 @@ fn main() {
             services::game_menu::init(cx);
             services::features::load(cx);
             app::start_session(cx);
+            ui_thread::invoke(services::krysta_recovery::offer);
             services::gamification::install(cx);
             components::gamification::level_up::install(cx);
             components::gamification::level_up::dev_hook(cx);

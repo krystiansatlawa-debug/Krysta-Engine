@@ -78,3 +78,82 @@ pub fn open_or_import(
         },
     ))
 }
+
+/// Recover a library into an already-created empty native database. The source
+/// is copied before opening it, and existing native entries are never replaced.
+pub fn recover_library(native: &Db, electron: &Path) -> Result<usize> {
+    let source = electron.join("hydra-db");
+    if !source.join("CURRENT").is_file() {
+        return Err(Error("Nie znaleziono starej bazy Krysty".into()));
+    }
+    let scratch = native.path().parent().ok_or_else(|| Error("Brak katalogu danych".into()))?
+        .join(format!(".krysta-recovery-{}", std::process::id()));
+    std::fs::create_dir(&scratch).map_err(|e| Error(format!("{}: {e}", scratch.display())))?;
+    let result = (|| {
+        let copy = scratch.join("db");
+        copy_dir_without_lock(&source, &copy)?;
+        let old = Db::open(&copy)?;
+        let games: Vec<(String, serde_json::Value)> = old.entries(keys::GAMES)?;
+        let mut restored = 0;
+        for (key, game) in games {
+            if game.get("isDeleted").and_then(|v| v.as_bool()) == Some(true)
+                || game.get("shop").and_then(|v| v.as_str()).is_none()
+                || game.get("objectId").and_then(|v| v.as_str()).is_none()
+                || native.get_in::<serde_json::Value>(keys::GAMES, &key).is_some()
+            {
+                continue;
+            }
+            let catalogue_key = game.get("catalogueGame").and_then(|c| {
+                Some(keys::game(c.get("shop")?.as_str()?, c.get("objectId")?.as_str()?))
+            }).unwrap_or_else(|| key.clone());
+            for (table, entry_key) in [
+                (keys::GAME_SHOP_ASSETS, catalogue_key.as_str()),
+                (keys::DOWNLOADS, key.as_str()),
+                (keys::ARTWORK_SELECTION, key.as_str()),
+            ] {
+                if native.get_in::<serde_json::Value>(table, entry_key).is_none() {
+                    if let Some(value) = old.get_in::<serde_json::Value>(table, entry_key) {
+                        native.put_in(table, entry_key, &value)?;
+                    }
+                }
+            }
+            native.put_in(keys::GAMES, &key, &game)?;
+            restored += 1;
+        }
+        Ok(restored)
+    })();
+    let _ = std::fs::remove_dir_all(&scratch);
+    result
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn recovery_preserves_native_and_source() {
+        let root = std::env::temp_dir().join(format!(
+            "krysta-recovery-test-{}", std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let source = root.join("old");
+        let old = Db::open(source.join("hydra-db")).unwrap();
+        let game = json!({"shop":"steam", "objectId":"123"});
+        old.put_in(keys::GAMES, "steam:123", &game).unwrap();
+        old.put_in(keys::GAME_SHOP_ASSETS, "steam:123", &json!({"title":"Original"})).unwrap();
+        old.put_in(keys::DOWNLOADS, "steam:123", &json!({"path":"games"})).unwrap();
+        drop(old);
+        let native = Db::open(root.join("new").join("hydra-db")).unwrap();
+        assert_eq!(recover_library(&native, &source).unwrap(), 1);
+        assert!(native.get_in::<serde_json::Value>(keys::DOWNLOADS, "steam:123").is_some());
+        native.put_in(keys::GAMES, "steam:123", &json!({"custom":true})).unwrap();
+        assert_eq!(recover_library(&native, &source).unwrap(), 0);
+        assert_eq!(native.get_in::<serde_json::Value>(keys::GAMES, "steam:123").unwrap(), json!({"custom":true}));
+        drop(native);
+        let old = Db::open(source.join("hydra-db")).unwrap();
+        assert_eq!(old.get_in::<serde_json::Value>(keys::GAMES, "steam:123").unwrap(), game);
+        drop(old);
+        let _ = std::fs::remove_dir_all(root);
+    }
+}

@@ -254,7 +254,14 @@ impl HydraApi {
 
     /// Reads the stored `auth` session again (after sign-in wrote it).
     pub fn reload_auth(&self) {
-        let stored: Option<Value> = self.db.get(keys::AUTH);
+        // Old Electron sessions do not identify their issuing server. Never
+        // send an unbound token to a newly configured backend.
+        let issuer: Option<String> = self.db.get("krysta-auth-api");
+        let stored: Option<Value> = if issuer.as_deref() == Some(self.base.as_str()) {
+            self.db.get(keys::AUTH)
+        } else {
+            None
+        };
         let field = |name: &str| stored.as_ref().and_then(|a| a.get(name)).cloned();
         let auth = UserAuth {
             auth_token: field("accessToken")
@@ -306,6 +313,7 @@ impl HydraApi {
                 "tokenExpirationTimestamp": expiration,
             }),
         );
+        let _ = self.db.put("krysta-auth-api", &self.base);
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.reload_auth();
     }
@@ -328,6 +336,7 @@ impl HydraApi {
             *auth = UserAuth::default();
         }
         let _ = self.db.delete(keys::AUTH);
+        let _ = self.db.delete("krysta-auth-api");
         let _ = self.db.delete(keys::USER);
     }
 

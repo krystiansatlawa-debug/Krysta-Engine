@@ -87,3 +87,5 @@ pub mod webview_runtime;
 
 pub mod krysta_rockstar;
 pub mod krysta_ubisoft;
+
+pub mod krysta_recovery;
