@@ -281,3 +281,6 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 }
+
+#[path = "krysta_webdav.rs"]
+pub mod webdav;

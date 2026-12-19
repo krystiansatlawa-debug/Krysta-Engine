@@ -4053,6 +4053,12 @@
     "empty": "No backups for this game.",
     "restore": "Restore",
     "confirm": "Confirm restore",
-    "restore_note": "Close the game. Restore replaces recognized saves after creating a safety backup. Missing files require manual recovery."
+    "restore_note": "Close the game. Restore replaces recognized saves after creating a safety backup. Missing files require manual recovery.",
+    "webdav": "Synology / WebDAV",
+    "webdav_note": "Enter an existing HTTPS WebDAV folder, username and password. Credentials stay in this session. Create and list backups first. Download requires the backup UUID.",
+    "webdav_user": "Username",
+    "webdav_password": "Password",
+    "webdav_download": "Download backup by UUID",
+    "webdav_upload": "Upload backup"
   }
 }

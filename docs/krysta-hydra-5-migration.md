@@ -85,7 +85,7 @@ Dodano ręczne pobieranie i lokalną historię ogłoszeń Steam w widoku gry. Dw
 
 Dodano ręczne tworzenie kopii wykrytych zapisów w widoku gry oraz próbę kopii przed rozpoczęciem aktualizacji Epic w launcherze. Błąd kopii jest zgłaszany, aktualizacja może być kontynuowana. Wznowienie aktualizacji nie tworzy kolejnej kopii. Aktualizacje uruchamiane poza launcherem nie są przechwytywane.
 
-Kopie trafiają do katalogu danych aplikacji w KrystaBackups. Manifest zawiera oryginalne ścieżki i sumy SHA-256. Kopiowanie sprawdza zgodność z wykrytym stanem plików. Google Drive, Synology, nagrania i synchronizacja kont Ubisoft/Rockstar pozostają do wykonania. Należy sprawdzić wykrywanie zapisów i działanie aktualizacji na Windows.
+Kopie trafiają do katalogu danych aplikacji w KrystaBackups. Manifest zawiera oryginalne ścieżki i sumy SHA-256. Kopiowanie sprawdza zgodność z wykrytym stanem plików. Google Drive, nagrania i synchronizacja kont Ubisoft/Rockstar pozostają do wykonania. Należy sprawdzić wykrywanie zapisów i działanie aktualizacji na Windows.
 
 Weryfikacja na Linuxie objęła testy modułów EXE, historii patchy i kopiowania oraz cargo check -p hydra-gpui. Kontrola kompilacji nie zastępuje testów uruchomieniowych.
 
@@ -94,3 +94,9 @@ Weryfikacja na Linuxie objęła testy modułów EXE, historii patchy i kopiowani
 Dodano listę kopii i przywracanie po potwierdzeniu. Przed zmianami powstaje nowa kopia bezpieczeństwa. Przywracanie obejmuje wyłącznie ścieżki ponownie rozpoznane przez mechanizm wykrywania zapisów. Brakujące pliki wymagają ręcznego odzyskania. W razie błędu podczas podmiany część plików może być już zmieniona. Komunikat wskazuje kopię bezpieczeństwa.
 
 Testy walidacji ścieżek i kopiowania przeszły. Kontrola kompilacji interfejsu przeszła na Linuxie. Przywracanie w rzeczywistej grze i na Windows wymaga testów.
+
+## Synology przez WebDAV
+
+Dodano ręczne wysyłanie lokalnych kopii i pobieranie kopii po UUID do lokalnej listy. Użytkownik podaje adres istniejącego folderu HTTPS WebDAV oraz dane konta w widoku gry. Hasło pozostaje w pamięci sesji. Przekierowania są wyłączone. Pliki są sprawdzane sumą SHA-256, a manifest jest wysyłany na końcu. Nie ma automatycznej synchronizacji ani importu starych kopii Electron. Nieudany transfer może pozostawić niekompletny folder na NAS, który trzeba usunąć ręcznie.
+
+Kontrola kompilacji interfejsu i test walidacji adresów przeszły na Linuxie. Połączenia z rzeczywistym Synology nie testowano.

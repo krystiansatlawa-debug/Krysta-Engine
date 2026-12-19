@@ -2032,6 +2032,12 @@
     "empty": "Brak kopii tej gry.",
     "restore": "Przywróć",
     "confirm": "Potwierdź przywracanie",
-    "restore_note": "Zamknij grę. Przywracanie zastąpi rozpoznane zapisy i najpierw utworzy kopię bezpieczeństwa. Brakujące pliki wymagają ręcznego odzyskania."
+    "restore_note": "Zamknij grę. Przywracanie zastąpi rozpoznane zapisy i najpierw utworzy kopię bezpieczeństwa. Brakujące pliki wymagają ręcznego odzyskania.",
+    "webdav": "Synology / WebDAV",
+    "webdav_note": "Podaj adres istniejącego folderu HTTPS WebDAV, konto i hasło. Dane logowania pozostają w tej sesji. Najpierw utwórz i wyświetl kopie. Pobieranie wymaga UUID kopii.",
+    "webdav_user": "Użytkownik",
+    "webdav_password": "Hasło",
+    "webdav_download": "Pobierz kopię po UUID",
+    "webdav_upload": "Wyślij kopię"
   }
 }

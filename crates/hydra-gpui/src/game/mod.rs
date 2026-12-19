@@ -469,6 +469,13 @@ pub struct GamePage {
     opened_at: Instant,
     logged: [bool; 3],
     // ---- data
+    webdav_open: bool,
+    webdav_endpoint: gpui::Entity<gpui_elements::editable_text::EditableTextState>,
+    webdav_user: gpui::Entity<gpui_elements::editable_text::EditableTextState>,
+    webdav_password: gpui::Entity<gpui_elements::editable_text::EditableTextState>,
+    webdav_id: gpui::Entity<gpui_elements::editable_text::EditableTextState>,
+    webdav_result: Option<Result<String, String>>,
+    _webdav_sub: gpui::Subscription,
     local_backup_list: Option<Vec<hydra_cloud_save::krysta_backup::BackupInfo>>,
     local_backup_confirm: Option<String>,
     local_backup_busy: bool,
@@ -769,6 +776,11 @@ impl GamePage {
             .map(|e| e.game.title().to_string())
             .unwrap_or_else(|| route.title.clone())
             .into();
+        let webdav_endpoint = crate::components::text_field::text_state(cx);
+        let webdav_user = crate::components::text_field::text_state(cx);
+        let webdav_password = crate::components::text_field::text_state(cx);
+        let webdav_id = crate::components::text_field::text_state(cx);
+        let webdav_sub = cx.subscribe(&webdav_password, |_: &mut GamePage, _, _: &gpui_elements::editable_text::TextChanged, cx| cx.notify());
         GamePage {
             images: media::PageImages::new(loader, itx),
             api,
@@ -777,6 +789,13 @@ impl GamePage {
             tx,
             opened_at,
             logged: [false; 3],
+            webdav_open: false,
+            webdav_endpoint,
+            webdav_user,
+            webdav_password,
+            webdav_id,
+            webdav_result: None,
+            _webdav_sub: webdav_sub,
             local_backup_list: None,
             local_backup_confirm: None,
             local_backup_busy: false,
