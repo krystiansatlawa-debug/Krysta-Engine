@@ -2045,5 +2045,20 @@
     "google_connect": "Zaloguj przez Google",
     "google_download": "Pobierz kopię po UUID",
     "google_connected": "Połączono z Google Drive"
+  },
+  "krysta_recording": {
+    "title": "Nagrywanie Krysty",
+    "note": "Obraz gry bez dźwięku, 10 kl./s, do 10 minut. Po uruchomieniu przełącz się do gry.",
+    "start": "Rozpocznij nagrywanie",
+    "stop": "Zatrzymaj nagrywanie",
+    "other": "Nagrywanie innej gry trwa.",
+    "saved": "Zapisano nagranie w",
+    "failed": "Nie udało się nagrać.",
+    "list": "Pokaż nagrania",
+    "empty": "Brak nagrań.",
+    "from": "Od sekundy",
+    "to": "Do sekundy",
+    "trim": "Eksportuj fragment",
+    "open": "Pokaż plik"
   }
 }

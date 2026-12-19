@@ -106,3 +106,9 @@ Kontrola kompilacji interfejsu i test walidacji adresów przeszły na Linuxie. P
 Dodano ręczne wysyłanie i pobieranie kopii przez Google Drive appDataFolder. Logowanie korzysta z OAuth Desktop, lokalnego callbacku i PKCE. Wymaga pliku JSON klienta Google Cloud. Token jest przechowywany tylko w sesji. Manifest trafia na Drive po plikach, a pobrane dane są sprawdzane przez SHA-256.
 
 Nie przeniesiono automatycznej synchronizacji, odnawiania tokenu ani importu starych kopii Electron. Nie wykonano testu na rzeczywistym koncie Google. Kontrola kompilacji i test walidacji callbacku przeszły na Linuxie.
+
+## Nagrywanie gry
+
+Dodano ręczne nagrywanie okna gry do MP4 w 10 klatkach na sekundę, do 10 minut. Nagranie pomija klatki po utracie fokusu gry. Można wyświetlić folder nagrań i zapisać wybrany fragment do nowego pliku. Dźwięk nie jest nagrywany. Przechwytywanie zależy od obsługi okien przez system.
+
+Test kodowania i przycinania oraz kontrola kompilacji interfejsu przeszły na Linuxie. Nagrywanie rzeczywistej gry na Windows wymaga testu.

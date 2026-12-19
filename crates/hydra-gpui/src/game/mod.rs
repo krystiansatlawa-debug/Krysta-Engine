@@ -5,6 +5,7 @@ mod assets;
 mod content;
 mod patch_history;
 mod local_backup;
+mod recording;
 pub(crate) mod data;
 pub(crate) mod desc_clip;
 mod download_flow;
@@ -469,6 +470,11 @@ pub struct GamePage {
     opened_at: Instant,
     logged: [bool; 3],
     // ---- data
+    recording_files: Option<Vec<String>>,
+    recording_start: gpui::Entity<gpui_elements::editable_text::EditableTextState>,
+    recording_end: gpui::Entity<gpui_elements::editable_text::EditableTextState>,
+    recording_edit_busy: bool,
+    recording_edit_result: Option<Result<String, String>>,
     google_open: bool,
     google_config: gpui::Entity<gpui_elements::editable_text::EditableTextState>,
     google_id: gpui::Entity<gpui_elements::editable_text::EditableTextState>,
@@ -781,6 +787,10 @@ impl GamePage {
             .map(|e| e.game.title().to_string())
             .unwrap_or_else(|| route.title.clone())
             .into();
+        let recording_start = crate::components::text_field::text_state(cx);
+        let recording_end = crate::components::text_field::text_state(cx);
+        recording_start.update(cx, |f,cx| f.emplace("0",cx));
+        recording_end.update(cx, |f,cx| f.emplace("10",cx));
         let google_config = crate::components::text_field::text_state(cx);
         let google_id = crate::components::text_field::text_state(cx);
         let webdav_endpoint = crate::components::text_field::text_state(cx);
@@ -796,6 +806,11 @@ impl GamePage {
             tx,
             opened_at,
             logged: [false; 3],
+            recording_files: None,
+            recording_start,
+            recording_end,
+            recording_edit_busy: false,
+            recording_edit_result: None,
             google_open: false,
             google_config,
             google_id,

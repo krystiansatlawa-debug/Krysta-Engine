@@ -22,10 +22,10 @@
 // caller.
 #![allow(dead_code, unused_imports)]
 
-mod capture;
+pub(crate) mod capture;
 mod feature;
 pub(crate) mod feedback;
-mod foreground;
+pub(crate) mod foreground;
 mod input;
 mod notifier;
 mod removal;

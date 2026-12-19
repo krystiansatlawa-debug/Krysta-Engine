@@ -4066,5 +4066,20 @@
     "google_connect": "Sign in with Google",
     "google_download": "Download backup by UUID",
     "google_connected": "Connected to Google Drive"
+  },
+  "krysta_recording": {
+    "title": "Krysta recording",
+    "note": "Game video without audio, 10 fps, up to 10 minutes. Switch to the game after starting.",
+    "start": "Start recording",
+    "stop": "Stop recording",
+    "other": "Another game is recording.",
+    "saved": "Recording saved to",
+    "failed": "Recording failed.",
+    "list": "List recordings",
+    "empty": "No recordings.",
+    "from": "Start second",
+    "to": "End second",
+    "trim": "Export clip",
+    "open": "Show file"
   }
 }
