@@ -284,3 +284,6 @@ mod tests {
 
 #[path = "krysta_webdav.rs"]
 pub mod webdav;
+
+#[path = "krysta_google.rs"]
+pub mod google;

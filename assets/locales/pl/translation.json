@@ -2038,6 +2038,12 @@
     "webdav_user": "Użytkownik",
     "webdav_password": "Hasło",
     "webdav_download": "Pobierz kopię po UUID",
-    "webdav_upload": "Wyślij kopię"
+    "webdav_upload": "Wyślij kopię",
+    "google": "Google Drive",
+    "google_note": "Podaj ścieżkę do pliku JSON klienta OAuth typu Desktop app. Po zalogowaniu otwórz listę kopii. Token pozostaje w tej sesji.",
+    "google_config": "Ścieżka do JSON OAuth",
+    "google_connect": "Zaloguj przez Google",
+    "google_download": "Pobierz kopię po UUID",
+    "google_connected": "Połączono z Google Drive"
   }
 }

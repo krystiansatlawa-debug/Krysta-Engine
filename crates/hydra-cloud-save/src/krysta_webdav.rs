@@ -30,7 +30,7 @@ fn base_url(raw: &str) -> Result<Url, String> {
     }
     Ok(url)
 }
-fn uuid(id: &str) -> Result<String, String> {
+pub(super) fn uuid(id: &str) -> Result<String, String> {
     let parsed = uuid::Uuid::parse_str(id).map_err(|_| "Nieprawidłowy identyfikator kopii")?;
     if parsed.to_string() != id {
         return Err("Nieprawidłowy identyfikator kopii".into());
@@ -65,7 +65,7 @@ fn checked(response: Result<Response, reqwest::Error>) -> Result<Response, Strin
     }
     Ok(response)
 }
-fn validate(manifest: &Manifest, game: &GameId) -> Result<(), String> {
+pub(super) fn validate(manifest: &Manifest, game: &GameId) -> Result<(), String> {
     if &manifest.game != game || manifest.files.is_empty() || manifest.files.len() > 10000 {
         return Err("Nieprawidłowa kopia gry".into());
     }
@@ -80,7 +80,7 @@ fn validate(manifest: &Manifest, game: &GameId) -> Result<(), String> {
     }
     Ok(())
 }
-fn stream_verify(
+pub(super) fn stream_verify(
     mut response: Response,
     expected: &str,
     size: u64,
@@ -106,7 +106,7 @@ fn stream_verify(
     }
     Ok(())
 }
-fn file_hash(path: &Path) -> Result<(String, u64), String> {
+pub(super) fn file_hash(path: &Path) -> Result<(String, u64), String> {
     let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
     if !meta.file_type().is_file() || meta.len() > MAX_FILE {
         return Err("Nieprawidłowy plik kopii".into());

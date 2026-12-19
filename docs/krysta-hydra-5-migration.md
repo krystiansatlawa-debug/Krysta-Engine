@@ -85,7 +85,7 @@ Dodano ręczne pobieranie i lokalną historię ogłoszeń Steam w widoku gry. Dw
 
 Dodano ręczne tworzenie kopii wykrytych zapisów w widoku gry oraz próbę kopii przed rozpoczęciem aktualizacji Epic w launcherze. Błąd kopii jest zgłaszany, aktualizacja może być kontynuowana. Wznowienie aktualizacji nie tworzy kolejnej kopii. Aktualizacje uruchamiane poza launcherem nie są przechwytywane.
 
-Kopie trafiają do katalogu danych aplikacji w KrystaBackups. Manifest zawiera oryginalne ścieżki i sumy SHA-256. Kopiowanie sprawdza zgodność z wykrytym stanem plików. Google Drive, nagrania i synchronizacja kont Ubisoft/Rockstar pozostają do wykonania. Należy sprawdzić wykrywanie zapisów i działanie aktualizacji na Windows.
+Kopie trafiają do katalogu danych aplikacji w KrystaBackups. Manifest zawiera oryginalne ścieżki i sumy SHA-256. Kopiowanie sprawdza zgodność z wykrytym stanem plików. Nagrania i synchronizacja kont Ubisoft/Rockstar pozostają do wykonania. Należy sprawdzić wykrywanie zapisów i działanie aktualizacji na Windows.
 
 Weryfikacja na Linuxie objęła testy modułów EXE, historii patchy i kopiowania oraz cargo check -p hydra-gpui. Kontrola kompilacji nie zastępuje testów uruchomieniowych.
 
@@ -100,3 +100,9 @@ Testy walidacji ścieżek i kopiowania przeszły. Kontrola kompilacji interfejsu
 Dodano ręczne wysyłanie lokalnych kopii i pobieranie kopii po UUID do lokalnej listy. Użytkownik podaje adres istniejącego folderu HTTPS WebDAV oraz dane konta w widoku gry. Hasło pozostaje w pamięci sesji. Przekierowania są wyłączone. Pliki są sprawdzane sumą SHA-256, a manifest jest wysyłany na końcu. Nie ma automatycznej synchronizacji ani importu starych kopii Electron. Nieudany transfer może pozostawić niekompletny folder na NAS, który trzeba usunąć ręcznie.
 
 Kontrola kompilacji interfejsu i test walidacji adresów przeszły na Linuxie. Połączenia z rzeczywistym Synology nie testowano.
+
+## Google Drive
+
+Dodano ręczne wysyłanie i pobieranie kopii przez Google Drive appDataFolder. Logowanie korzysta z OAuth Desktop, lokalnego callbacku i PKCE. Wymaga pliku JSON klienta Google Cloud. Token jest przechowywany tylko w sesji. Manifest trafia na Drive po plikach, a pobrane dane są sprawdzane przez SHA-256.
+
+Nie przeniesiono automatycznej synchronizacji, odnawiania tokenu ani importu starych kopii Electron. Nie wykonano testu na rzeczywistym koncie Google. Kontrola kompilacji i test walidacji callbacku przeszły na Linuxie.

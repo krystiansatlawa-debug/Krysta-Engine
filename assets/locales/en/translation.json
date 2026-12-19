@@ -4059,6 +4059,12 @@
     "webdav_user": "Username",
     "webdav_password": "Password",
     "webdav_download": "Download backup by UUID",
-    "webdav_upload": "Upload backup"
+    "webdav_upload": "Upload backup",
+    "google": "Google Drive",
+    "google_note": "Enter the path to a Desktop app OAuth JSON file. After signing in, list backups. The token stays in this session.",
+    "google_config": "OAuth JSON path",
+    "google_connect": "Sign in with Google",
+    "google_download": "Download backup by UUID",
+    "google_connected": "Connected to Google Drive"
   }
 }

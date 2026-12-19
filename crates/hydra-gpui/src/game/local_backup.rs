@@ -101,6 +101,99 @@ impl GamePage {
         .detach();
     }
 
+    fn toggle_google(&mut self, cx: &mut Context<Self>) {
+        if self.local_backup_busy {
+            return;
+        }
+        self.google_open = !self.google_open;
+        if !self.google_open {
+            self.google_token = None;
+            self.google_result = None;
+        }
+        cx.notify();
+    }
+
+    fn connect_google(&mut self, cx: &mut Context<Self>) {
+        if self.local_backup_busy {
+            return;
+        }
+        let path = self.google_config.read(cx).as_str().to_string();
+        let attempt = match krysta_backup::google::start(&path) {
+            Ok(attempt) => attempt,
+            Err(error) => {
+                self.google_result = Some(Err(error));
+                cx.notify();
+                return;
+            }
+        };
+        crate::services::checkout::open_external(&attempt.url);
+        self.local_backup_busy = true;
+        self.google_result = None;
+        self.google_token = None;
+        cx.notify();
+        let (tx, rx) = futures::channel::oneshot::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(krysta_backup::google::finish(attempt));
+        });
+        cx.spawn(async move |page, cx| {
+            let result = rx.await.unwrap_or_else(|_| Err("OAuth failed".into()));
+            let _ = page.update(cx, |page, cx| {
+                page.local_backup_busy = false;
+                match result {
+                    Ok(token) => {
+                        page.google_token = Some(token);
+                        page.google_result =
+                            Some(Ok(page.tr("krysta_backup.google_connected").to_string()));
+                    }
+                    Err(error) => page.google_result = Some(Err(error)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn google_transfer(&mut self, upload: Option<String>, cx: &mut Context<Self>) {
+        if self.local_backup_busy {
+            return;
+        }
+        let Some(token) = self.google_token.clone() else {
+            return;
+        };
+        let id = upload
+            .clone()
+            .unwrap_or_else(|| self.google_id.read(cx).as_str().trim().to_string());
+        let game = GameId::new(&self.route.shop, &self.route.object_id);
+        self.local_backup_busy = true;
+        self.google_result = None;
+        cx.notify();
+        let (tx, rx) = futures::channel::oneshot::channel();
+        std::thread::spawn(move || {
+            let result = ctx::try_ctx()
+                .ok_or_else(|| "Cloud save service unavailable".to_string())
+                .and_then(|ctx| {
+                    if upload.is_some() {
+                        krysta_backup::google::upload(&ctx, &game, &id, &token)
+                    } else {
+                        krysta_backup::google::download(&ctx, &game, &id, &token)
+                    }
+                });
+            let _ = tx.send(result);
+        });
+        cx.spawn(async move |page, cx| {
+            let result = rx
+                .await
+                .unwrap_or_else(|_| Err("Google transfer failed".into()));
+            let _ = page.update(cx, |page, cx| {
+                page.local_backup_busy = false;
+                page.google_result = Some(result.map(|_| "Google Drive ✓".into()));
+                page.local_backup_list = None;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn webdav_transfer(&mut self, upload: Option<String>, cx: &mut Context<Self>) {
         if self.local_backup_busy {
             return;
@@ -213,6 +306,53 @@ impl GamePage {
         );
         panel = panel.child(
             div()
+                .id("krysta-google-toggle")
+                .cursor_pointer()
+                .py(px(6.))
+                .on_click(cx.listener(|page, _, _, cx| page.toggle_google(cx)))
+                .child(self.tr("krysta_backup.google")),
+        );
+        if self.google_open {
+            use crate::components::text_field::{FieldTheme, text_field};
+            panel = panel
+                .child(div().child(self.tr("krysta_backup.google_note")))
+                .child(text_field(
+                    "google-config",
+                    &self.google_config,
+                    self.tr("krysta_backup.google_config"),
+                    FieldTheme::Dark,
+                ))
+                .child(
+                    div()
+                        .id("google-connect")
+                        .cursor_pointer()
+                        .py(px(6.))
+                        .on_click(cx.listener(|page, _, _, cx| page.connect_google(cx)))
+                        .child(self.tr("krysta_backup.google_connect")),
+                )
+                .child(text_field(
+                    "google-id",
+                    &self.google_id,
+                    "UUID",
+                    FieldTheme::Dark,
+                ))
+                .child(
+                    div()
+                        .id("google-download")
+                        .cursor_pointer()
+                        .py(px(6.))
+                        .on_click(cx.listener(|page, _, _, cx| page.google_transfer(None, cx)))
+                        .child(self.tr("krysta_backup.google_download")),
+                );
+            if let Some(result) = &self.google_result {
+                panel = panel.child(div().child(match result {
+                    Ok(message) => message.clone(),
+                    Err(error) => format!("{} {error}", self.tr("krysta_backup.failed")),
+                }));
+            }
+        }
+        panel = panel.child(
+            div()
                 .id("krysta-webdav-toggle")
                 .cursor_pointer()
                 .py(px(6.))
@@ -269,6 +409,24 @@ impl GamePage {
                 panel = panel.child(div().child(self.tr("krysta_backup.empty")));
             }
             for backup in backups {
+                if self.google_open && self.google_token.is_some() {
+                    let id = backup.id.clone();
+                    panel = panel.child(
+                        div()
+                            .id(gpui::SharedString::from(format!("google-upload-{id}")))
+                            .cursor_pointer()
+                            .py(px(6.))
+                            .on_click(cx.listener(move |page, _, _, cx| {
+                                page.google_transfer(Some(id.clone()), cx)
+                            }))
+                            .child(format!(
+                                "{} {} · {}",
+                                self.tr("krysta_backup.webdav_upload"),
+                                backup.created_at,
+                                backup.id
+                            )),
+                    );
+                }
                 if self.webdav_open {
                     let upload_id = backup.id.clone();
                     panel = panel.child(
