@@ -44,3 +44,36 @@ Hydry 4.4.3. Tag upstream nie musi być obecny w repozytorium po klonowaniu.
 
 Nie publikować instalatora ani nie podłączać produkcyjnego kanału aktualizacji
 przed zakończeniem testów zgodności i importu danych.
+
+
+## Porównanie funkcji przed przenoszeniem
+
+Porównano kod Krysty z commitu 9a86d18 i oficjalny tag Hydra v5.0.2.
+Ocena dotyczy obecności implementacji, bez testów na kontach użytkownika.
+
+| Obszar | Hydra 5.0.2 | Decyzja dla Krysty |
+| --- | --- | --- |
+| Wykrywanie EXE | Katalog nazw, ranking, filtrowanie instalatorów i duplikatów | Użyć mechanizmu Hydry, zachować tylko sprawdzony fallback tytułu. |
+| Steam | Import biblioteki i osiągnięć, synchronizacja, logowanie | Użyć Hydry, sprawdzić przypadki regresji Krysty. |
+| Epic | Integracja konta, osiągnięć i instalacji | Użyć Hydry, zweryfikować ponawianie synchronizacji. |
+| Ubisoft | Konfiguracja metadanych i odczyt lokalnych osiągnięć | Synchronizacja konta Krysty wymaga osobnego porównania. |
+| Rockstar | Osiągnięcia wybranych gier przez lokalne mechanizmy | Nie dublować lokalnego odczytu. Połączenie konta z Krysty sprawdzić osobno. |
+| Zdjęcia osiągnięć | Souvenirs, lokalny zapis zdjęć i opcjonalna synchronizacja | Użyć Hydry, sprawdzić prywatność i import zdjęć Krysty. |
+| Nagrywanie wideo | Zrzuty i nakładka nie zapewniają funkcji nagrań Krysty | Przenieść nagrywanie i edycję klipów, jeśli mają pozostać. |
+| FPS | Nakładka Hydry pokazuje pomiary klatek; stary moduł FPS Krysty jest wyłączony | Nie przenosić PresentMon bez potrzeby. |
+| Zapisy | Hydra Cloud, lokalne ścieżki, konflikty i przywracanie | Użyć Hydry. Google Drive i Synology z Krysty wymagają osobnego portu, jeśli są używane. |
+| Postęp fabularny | Odczyt statystyk zapisów dla obsługiwanych gier | Nie przenosić wyłączonego automatycznego skanowania Krysty. Rozważyć zachowanie ręcznych kart. |
+| Aktualizacje gier | Wbudowane funkcje platform i aktualizator launchera | Historia patchy, monitor wersji i kopia przed aktualizacją Krysty wymagają osobnej oceny. |
+| Pady | Nawigacja, skróty zrzutów i Big Picture | Użyć Hydry. Osobno sprawdzić skróty nagrywania i przycisk Xbox Guide. |
+| Katalog i wygląd | Katalog, motywy, personalizacja i biblioteka | Użyć Hydry, zachować tylko wyróżniające ustawienia Krysty. |
+
+### Poprawki Hydry 5.0.2
+
+W porównaniu z 5.0.1 kod zawiera m.in. zmianę odczytu aktywnego konta
+Steam w Windows z rejestru, obsługę starszych sterowników AMD przy wyborze
+renderowania oraz zmiany obsługi procesów, instalacji Epic i pomiarów
+zapisów w tle. Te zmiany są już w bazie 5.0.2.
+
+Priorytet portowania to funkcje unikalne dla Krysty i rzeczywisty import
+danych. Obecność podobnego modułu Hydry nie potwierdza jeszcze zgodności
+z istniejącymi danymi użytkownika.
