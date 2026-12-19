@@ -4067,6 +4067,14 @@
     "google_download": "Download backup by UUID",
     "google_connected": "Connected to Google Drive"
   },
+  "krysta_accounts": {
+    "open_rockstar": "Open Rockstar sign-in",
+    "open_ubisoft": "Open Ubisoft sign-in",
+    "read": "Read achievements after signing in",
+    "busy": "Reading…",
+    "close": "Close sign-in window",
+    "unlocked": "Unlocked achievements"
+  },
   "krysta_recording": {
     "title": "Krysta recording",
     "note": "Game video without audio, 10 fps, up to 10 minutes. Switch to the game after starting.",

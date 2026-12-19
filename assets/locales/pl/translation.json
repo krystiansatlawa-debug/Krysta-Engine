@@ -2046,6 +2046,14 @@
     "google_download": "Pobierz kopię po UUID",
     "google_connected": "Połączono z Google Drive"
   },
+  "krysta_accounts": {
+    "open_rockstar": "Otwórz logowanie Rockstar",
+    "open_ubisoft": "Otwórz logowanie Ubisoft",
+    "read": "Odczytaj osiągnięcia po zalogowaniu",
+    "busy": "Odczytywanie…",
+    "close": "Zamknij okno logowania",
+    "unlocked": "Odblokowane osiągnięcia"
+  },
   "krysta_recording": {
     "title": "Nagrywanie Krysty",
     "note": "Obraz gry bez dźwięku, 10 kl./s, do 10 minut. Po uruchomieniu przełącz się do gry.",

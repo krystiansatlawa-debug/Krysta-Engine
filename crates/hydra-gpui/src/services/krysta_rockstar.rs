@@ -168,6 +168,18 @@ pub fn awards(
     parse_awards(&data)
 }
 
+fn valid_award_date(value: &str) -> bool {
+    let timestamp = chrono::DateTime::parse_from_rfc3339(value)
+        .map(|d| d.timestamp())
+        .ok()
+        .or_else(|| {
+            chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d")
+                .ok()
+                .map(|d| d.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp())
+        });
+    timestamp.is_some_and(|t| t > 0 && t <= chrono::Utc::now().timestamp() + 86400)
+}
+
 fn parse_awards(data: &serde_json::Value) -> Result<Vec<String>, String> {
     let entries = data
         .get("awardedAchievements")
@@ -197,7 +209,7 @@ fn parse_awards(data: &serde_json::Value) -> Result<Vec<String>, String> {
         if value
             .get("dateAchieved")
             .and_then(|v| v.as_str())
-            .is_some_and(|s| !s.trim().is_empty())
+            .is_some_and(valid_award_date)
         {
             ids.push(id.clone());
         }
@@ -222,6 +234,7 @@ mod tests {
         let value = serde_json::json!({"awardedAchievements": {
             "one": {"achieved": true, "dateAchieved": "2025-01-01"},
             "two": {"achieved": false, "dateAchieved": "2025-01-01"},
+            "four": {"achieved": true, "dateAchieved": "not-a-date"},
             "three": {"achieved": true}
         }});
         assert_eq!(parse_awards(&value).unwrap(), vec!["one"]);

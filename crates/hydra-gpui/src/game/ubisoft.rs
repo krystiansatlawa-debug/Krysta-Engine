@@ -73,7 +73,7 @@ impl GamePage {
                     .id("krysta-ubi-open")
                     .cursor_pointer()
                     .on_click(cx.listener(|page, _, _, cx| page.open_ubisoft(cx)))
-                    .child("Otwórz logowanie Ubisoft"),
+                    .child(self.tr("krysta_accounts.open_ubisoft")),
             )
             .child(
                 div()
@@ -81,9 +81,9 @@ impl GamePage {
                     .cursor_pointer()
                     .on_click(cx.listener(|page, _, _, cx| page.read_ubisoft(cx)))
                     .child(if self.ubisoft_busy {
-                        "Odczytywanie…"
+                        self.tr("krysta_accounts.busy")
                     } else {
-                        "Odczytaj osiągnięcia po zalogowaniu"
+                        self.tr("krysta_accounts.read")
                     }),
             )
             .child(
@@ -93,11 +93,15 @@ impl GamePage {
                     .on_click(cx.listener(|_, _, _, cx| {
                         ubisoft::close(cx);
                     }))
-                    .child("Zamknij okno logowania"),
+                    .child(self.tr("krysta_accounts.close")),
             );
         match &self.ubisoft_result {
             Some(Ok(items)) => {
-                panel = panel.child(format!("Odblokowane osiągnięcia Ubisoft: {}", items.len()));
+                panel = panel.child(format!(
+                    "{}: {}",
+                    self.tr("krysta_accounts.unlocked"),
+                    items.len()
+                ));
                 for item in items {
                     panel = panel.child(item.clone());
                 }

@@ -156,7 +156,9 @@ pub fn awards(ticket: String, session: String, title: String) -> Result<Vec<Stri
     let space = matches[0]
         .get("spaceId")
         .and_then(|v| v.as_str())
-        .filter(|s| s.len() == 36 && s.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
+        .filter(|s| {
+            uuid::Uuid::parse_str(s).is_ok_and(|id| id.to_string() == s.to_ascii_lowercase())
+        })
         .ok_or("Brak identyfikatora gry Ubisoft")?;
     let result = request(
         "GetAchievements",
@@ -177,7 +179,22 @@ pub fn awards(ticket: String, session: String, title: String) -> Result<Vec<Stri
         return Err("Niepełne osiągnięcia Ubisoft".into());
     }
     let mut items = Vec::new();
+    let mut ids = std::collections::HashSet::new();
     for node in nodes {
+        let id = node
+            .get("id")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .ok_or("Brak identyfikatora osiągnięcia Ubisoft")?;
+        if !ids.insert(id) {
+            return Err("Powtórzone osiągnięcie Ubisoft".into());
+        }
+        if node
+            .pointer("/viewer/meta/isCompleted")
+            .is_some_and(|v| !v.is_null() && !v.is_boolean())
+        {
+            return Err("Nieprawidłowy stan osiągnięcia Ubisoft".into());
+        }
         let name = node
             .get("title")
             .and_then(|v| v.as_str())

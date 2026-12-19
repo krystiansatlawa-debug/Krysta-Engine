@@ -153,6 +153,7 @@ pub fn finish(attempt: Attempt) -> Result<String, String> {
                 stream
                     .set_read_timeout(Some(Duration::from_secs(3)))
                     .map_err(|_| "Błąd połączenia lokalnego")?;
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
                 let mut buf = Vec::new();
                 // Read only the request line, with a strict size bound.
                 let _ = BufReader::new((&mut stream).take(8192)).read_until(b'\n', &mut buf);
@@ -168,7 +169,15 @@ pub fn finish(attempt: Attempt) -> Result<String, String> {
                     body.len(),
                     body
                 );
-                break result?;
+                match result {
+                    Ok(code) => break code,
+                    Err(error) if error == "Autoryzacja Google została odrzucona" => {
+                        return Err(error);
+                    }
+                    // Ignore unrelated local requests while waiting for the
+                    // browser's callback with the matching state.
+                    Err(_) => continue,
+                }
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 std::thread::sleep(Duration::from_millis(100))
@@ -394,6 +403,41 @@ pub fn download(ctx: &Ctx, game: &GameId, id: &str, token: &str) -> Result<(), S
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ignores_unrelated_local_requests_until_valid_denial() {
+        use std::net::TcpStream;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let attempt = Attempt {
+            listener,
+            client: Desktop {
+                client_id: "test".into(),
+                client_secret: "test".into(),
+            },
+            verifier: "test".into(),
+            state: "expected".into(),
+            redirect: format!("http://{addr}/oauth/callback"),
+            url: String::new(),
+        };
+        let sender = std::thread::spawn(move || {
+            for target in [
+                "/favicon.ico",
+                "/oauth/callback?state=wrong&code=x",
+                "/oauth/callback?state=expected&error=access_denied",
+            ] {
+                let mut stream = TcpStream::connect(addr).unwrap();
+                write!(stream, "GET {target} HTTP/1.1\r\nHost: {addr}\r\n\r\n").unwrap();
+                let mut response = Vec::new();
+                stream.read_to_end(&mut response).unwrap();
+            }
+        });
+        assert_eq!(
+            finish(attempt).unwrap_err(),
+            "Autoryzacja Google została odrzucona"
+        );
+        sender.join().unwrap();
+    }
     #[test]
     fn checks_callback_state_and_rejects_duplicates() {
         assert_eq!(

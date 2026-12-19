@@ -76,7 +76,7 @@ impl GamePage {
                     .id("krysta-rockstar-open")
                     .cursor_pointer()
                     .on_click(cx.listener(|page, _, _, cx| page.open_rockstar(cx)))
-                    .child("Otwórz logowanie Rockstar"),
+                    .child(self.tr("krysta_accounts.open_rockstar")),
             )
             .child(
                 div()
@@ -84,9 +84,9 @@ impl GamePage {
                     .cursor_pointer()
                     .on_click(cx.listener(|page, _, _, cx| page.read_rockstar(cx)))
                     .child(if self.rockstar_busy {
-                        "Odczytywanie…"
+                        self.tr("krysta_accounts.busy")
                     } else {
-                        "Odczytaj osiągnięcia po zalogowaniu"
+                        self.tr("krysta_accounts.read")
                     }),
             )
             .child(
@@ -96,11 +96,15 @@ impl GamePage {
                     .on_click(cx.listener(|_, _, _, cx| {
                         rockstar::close(cx);
                     }))
-                    .child("Zamknij okno logowania"),
+                    .child(self.tr("krysta_accounts.close")),
             );
         match &self.rockstar_result {
             Some(Ok(ids)) => {
-                panel = panel.child(format!("Odblokowane osiągnięcia Rockstar: {}", ids.len()));
+                panel = panel.child(format!(
+                    "{}: {}",
+                    self.tr("krysta_accounts.unlocked"),
+                    ids.len()
+                ));
                 for id in ids {
                     panel = panel.child(id.clone());
                 }
