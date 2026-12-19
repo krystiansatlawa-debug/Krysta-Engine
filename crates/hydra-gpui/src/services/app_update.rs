@@ -30,6 +30,10 @@ use hydra_update::{Config, Target};
 use crate::app;
 use crate::ui_thread;
 
+/// Krysta has no independent signed update feed yet. Never install Hydra
+/// releases into a Krysta installation.
+const KRYSTA_UPDATER_ENABLED: bool = false;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Phase {
     /// Up to date, still checking, or no feed: no indicator.
@@ -123,6 +127,9 @@ const CONFIRM_AFTER: Duration = Duration::from_secs(60);
 /// waiting install, which is rolled back once it failed too often. True
 /// when the old build was started instead: exit at once.
 pub fn on_start(user_data: &std::path::Path) -> bool {
+    if !KRYSTA_UPDATER_ENABLED {
+        return false;
+    }
     let current = hydra_core::config::app_version();
     let dir = UPDATER_DIR.get_or_init(|| user_data.join("updater"));
     hydra_update::health::on_start(dir, current) == hydra_update::health::Start::RolledBack
@@ -133,6 +140,9 @@ pub fn on_start(user_data: &std::path::Path) -> bool {
 /// down, it was killed) goes in now, and the new build starts with this
 /// start's arguments. True when it took over: exit at once.
 pub fn install_on_start(args: &[String]) -> bool {
+    if !KRYSTA_UPDATER_ENABLED {
+        return false;
+    }
     let Some(dir) = UPDATER_DIR.get() else {
         return false;
     };
@@ -217,6 +227,9 @@ fn send_reports(enabled: bool) {
 /// `--updated-from <pid>`: wait for the build that installed us to exit
 /// before taking the single-instance lock. Call first thing in `main`.
 pub fn wait_for_previous(args: &[String]) {
+    if !KRYSTA_UPDATER_ENABLED {
+        return;
+    }
     if hydra_update::apply::wait_for_previous(args, Duration::from_secs(60)) {
         eprintln!("hydra: started by the updater");
     }
@@ -229,6 +242,9 @@ pub fn init(cx: &mut App) {
         changed_at: Instant::now(),
     });
     cx.set_global(UpdateGlobal(entity));
+    if !KRYSTA_UPDATER_ENABLED {
+        return;
+    }
     if let Ok(state) = std::env::var("HYDRA_DEV_UPDATE_STATE") {
         dev_state(&state, cx);
         return;
@@ -375,6 +391,9 @@ fn recheck_pending() {
 /// The check for updates: the feed, then (when this copy can
 /// install itself) the download and staging.
 pub fn check(_cx: &mut App) {
+    if !KRYSTA_UPDATER_ENABLED {
+        return;
+    }
     let config = match Config::from_env() {
         Ok(config) => config,
         Err(e) => {
@@ -623,6 +642,9 @@ fn has_update() -> bool {
 /// Restarts into the update: quit; the install and the new start happen on
 /// the way out ([`on_exit`]).
 pub fn restart(cx: &mut App) {
+    if !KRYSTA_UPDATER_ENABLED {
+        return;
+    }
     if !has_update() {
         log::warn!("Auto-update: restart asked with nothing staged");
         return;
@@ -738,6 +760,9 @@ fn current_program() -> Option<PathBuf> {
 /// install the staged update, then start the new build when this was a
 /// restart.
 pub fn on_exit() {
+    if !KRYSTA_UPDATER_ENABLED {
+        return;
+    }
     // a clean quit: this build works
     if UPDATER_DIR.get().is_some() {
         confirm();

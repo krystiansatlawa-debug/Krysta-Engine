@@ -64,6 +64,9 @@ permissions:
 
 jobs:
   check:
+    # The upstream workflow uploads to Hydra's production infrastructure.
+    # It must never publish builds from the Krysta fork.
+    if: github.repository == 'hydralauncher/hydra'
     name: Check the version
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 5

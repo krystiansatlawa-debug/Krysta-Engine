@@ -132,3 +132,12 @@ Widok gry Steam sprawdza ogłoszenia przy otwarciu, jeśli ostatni udany
 odczyt ma co najmniej sześć godzin. Ręczne odświeżanie pozostaje dostępne.
 Mechanizm nie wykrywa wersji plików instalacji i nie działa w tle przy
 zamkniętym widoku gry.
+
+## Zabezpieczenia przed wydaniem
+
+Automatyczne aktualizacje są wyłączone do czasu przygotowania własnego
+podpisanego kanału Krysty. Upstreamowy workflow wydania Hydry nie może
+publikować z repozytorium Krysty. Zasoby wersji pliku Windows identyfikują
+aplikację jako Krysta. Ikona i pozostałe zasoby pakowania wymagają osobnej
+weryfikacji. Przed wydaniem nadal potrzebne są testy Windows, instalacji,
+logowania i migracji danych.
