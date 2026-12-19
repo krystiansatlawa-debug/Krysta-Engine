@@ -94,9 +94,10 @@ const copySidecarLibrariesOnWindows = async () => {
   }
 };
 
-// Yarn runs this postinstall alongside Electron's, which downloads the
-// runtime and then writes path.txt. Wait for it before loading the addon.
-const waitForElectron = async () => {
+// The root postinstall may run before Electron's download has completed.
+// Run Electron's own installer when its runtime is missing, so installation
+// does not depend on another lifecycle script making progress.
+const ensureElectronInstalled = async () => {
   if (
     process.env.ELECTRON_SKIP_BINARY_DOWNLOAD ||
     process.env.ELECTRON_OVERRIDE_DIST_PATH
@@ -104,26 +105,29 @@ const waitForElectron = async () => {
     return;
   }
 
-  const pathFile = path.join(
-    path.dirname(require.resolve("electron/package.json")),
-    "path.txt"
-  );
-  if (fs.existsSync(pathFile)) return;
+  const electronDir = path.dirname(require.resolve("electron/package.json"));
+  const pathFile = path.join(electronDir, "path.txt");
+  const runtimeExists = () => {
+    try {
+      const executable = fs.readFileSync(pathFile, "utf8").trim();
+      return Boolean(executable) && fs.existsSync(path.join(electronDir, "dist", executable));
+    } catch (error) {
+      if (error.code === "ENOENT") return false;
+      throw error;
+    }
+  };
 
-  const deadline = Date.now() + ELECTRON_INSTALL_TIMEOUT_MS;
-  await new Promise((resolve, reject) => {
-    const timer = setInterval(() => {
-      if (fs.existsSync(pathFile)) {
-        clearInterval(timer);
-        resolve();
-      } else if (Date.now() > deadline) {
-        clearInterval(timer);
-        reject(
-          new Error("Timed out waiting for Electron to finish installing")
-        );
-      }
-    }, 1000);
+  if (runtimeExists()) return;
+
+  console.log("Installing Electron runtime before native addon verification...");
+  await run(process.execPath, [path.join(electronDir, "install.js")], {
+    timeout: ELECTRON_INSTALL_TIMEOUT_MS,
+    windowsHide: true,
   });
+
+  if (!runtimeExists()) {
+    throw new Error("Electron installer finished without a usable runtime.");
+  }
 };
 
 const build = async () => {
@@ -187,7 +191,7 @@ const build = async () => {
 
   // Verify with the actual application runtime, not a potentially incompatible
   // system Node.js. Fail installation before the user opens the download UI.
-  await waitForElectron();
+  await ensureElectronInstalled();
   await run(
     require("electron"),
     [
