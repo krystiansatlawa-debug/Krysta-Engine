@@ -23,6 +23,7 @@ impl GamePage {
         let cache_key = format!("krysta-patch-history:{id}");
         let cached: Vec<Patch> = db.get(&cache_key).unwrap_or_default();
         self.patch_history = Some(cached.clone());
+        self.patch_attempted = true;
         self.patch_loading = true;
         self.patch_error = false;
         cx.notify();
@@ -38,6 +39,7 @@ impl GamePage {
                 if let Err(error) = db.put(&cache_key, &patches) {
                     log::warn!("Failed to save Krysta patch history: {error}");
                 }
+                let _ = db.put(&format!("krysta-patch-checked:{id}"), &now);
                 patches
             });
             let _ = tx.send(result);
@@ -66,6 +68,20 @@ impl GamePage {
             || !self.route.object_id.bytes().all(|c| c.is_ascii_digit())
         {
             return None;
+        }
+        if !self.patch_attempted {
+            self.patch_attempted = true;
+            let db = crate::app::db();
+            let key = format!("krysta-patch-checked:{}", self.route.object_id);
+            let now = SystemTime::now().duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64).unwrap_or_default();
+            let checked: i64 = db.get(&key).unwrap_or_default();
+            if checked <= 0 || now < checked || now.saturating_sub(checked) >= 21600 {
+                self.refresh_krysta_patches(cx);
+            } else {
+                let cache_key = format!("krysta-patch-history:{}", self.route.object_id);
+                self.patch_history = Some(db.get(&cache_key).unwrap_or_default());
+            }
         }
         let id = self.route.object_id.clone();
         let mut panel = div()

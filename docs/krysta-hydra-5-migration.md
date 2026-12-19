@@ -125,3 +125,10 @@ odświeżania sesji w tle i scalania z historią osiągnięć Hydra. Dostępnoś
 prywatnych interfejsów dostawców i działanie logowania wymagają testów
 na rzeczywistych kontach. Kontrola kompilacji interfejsu i jego testów
 przeszła na Linuxie.
+
+## Odświeżanie historii patchy
+
+Widok gry Steam sprawdza ogłoszenia przy otwarciu, jeśli ostatni udany
+odczyt ma co najmniej sześć godzin. Ręczne odświeżanie pozostaje dostępne.
+Mechanizm nie wykrywa wersji plików instalacji i nie działa w tle przy
+zamkniętym widoku gry.
