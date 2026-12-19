@@ -1,0 +1,80 @@
+name: Krysta Windows release candidate
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - migration/krysta-hydra-5.0.2
+    paths:
+      - .github/workflows/krysta-candidate.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: krysta-candidate-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: blacksmith-4vcpu-windows-2025
+    timeout-minutes: 240
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+      - uses: ./.github/actions/windows-deps
+      - name: Test workspace
+        run: |
+          . ./tools/env-windows.ps1
+          cargo test --workspace --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Install license tool
+        env:
+          SHA256: 9e2942533ef1c592c4a70bdb384cae1550a3f5fc9ae40379b6662e3d2f16fe02
+        run: |
+          $name = "cargo-about-0.9.3-x86_64-pc-windows-msvc"
+          $archive = Join-Path $env:RUNNER_TEMP "$name.tar.gz"
+          Invoke-WebRequest "https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/$name.tar.gz" -OutFile $archive
+          if ((Get-FileHash -Algorithm SHA256 $archive).Hash -ne $env:SHA256) { throw "License tool hash mismatch" }
+          & "$env:SystemRoot\System32\tar.exe" -xzf $archive -C $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Join-Path $env:RUNNER_TEMP $name >> $env:GITHUB_PATH
+      - name: Build and verify portable package
+        run: |
+          tools/package/package-windows.ps1 -OutDir "$env:GITHUB_WORKSPACE/dist"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $files = @(Get-ChildItem dist/Krysta-*-windows-x64.zip)
+          if ($files.Count -ne 1 -or $files[0].Length -eq 0) { throw "Missing or ambiguous package" }
+          Get-FileHash -Algorithm SHA256 $files[0].FullName | Format-List
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: krysta-windows
+          path: dist/Krysta-*-windows-x64.zip
+          if-no-files-found: error
+          compression-level: 0
+
+  draft:
+    needs: verify
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: krysta-windows
+          path: dist
+      - name: Create draft prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: krysta-v5.0.2-rc.${{ github.run_number }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          sha256sum dist/*.zip > dist/SHA256SUMS.txt
+          gh release create "$TAG" dist/*.zip dist/SHA256SUMS.txt \
+            --target "$SHA" --draft --prerelease --title "Krysta $TAG" \
+            --notes "Windows release candidate. Automated workspace tests and package checks passed. Real-account and installation testing remain outstanding."

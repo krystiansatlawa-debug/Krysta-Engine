@@ -590,9 +590,10 @@ jobs:
     needs: [windows, linux]
     # Pull requests from forks and Dependabot's get no secrets
     if: >-
-      github.event_name != 'pull_request' ||
+      github.repository == 'hydralauncher/hydra' &&
+      (github.event_name != 'pull_request' ||
       (github.event.pull_request.head.repo.full_name == github.repository &&
-      github.actor != 'dependabot[bot]')
+      github.actor != 'dependabot[bot]'))
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 15
     permissions:
@@ -630,7 +631,7 @@ jobs:
   prune:
     name: Keep only the newest packages
     needs: [changes, windows, linux]
-    if: ${{ !cancelled() && needs.changes.outputs.code == 'true' && github.workflow != 'Release (Hydra)' }}
+    if: ${{ github.repository == 'hydralauncher/hydra' && !cancelled() && needs.changes.outputs.code == 'true' && github.workflow != 'Release (Hydra)' }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 5
     permissions:

@@ -141,3 +141,11 @@ publikować z repozytorium Krysty. Zasoby wersji pliku Windows identyfikują
 aplikację jako Krysta. Ikona i pozostałe zasoby pakowania wymagają osobnej
 weryfikacji. Przed wydaniem nadal potrzebne są testy Windows, instalacji,
 logowania i migracji danych.
+
+## Kandydat wydania Windows
+
+Workflow Krysta Windows release candidate uruchamia testy workspace na
+Windows, buduje i sprawdza przenośną paczkę. Dopiero po powodzeniu tworzy
+szkic przedwydania GitHub z sumą SHA-256. Szkic wymaga sprawdzenia instalacji
+i logowania na rzeczywistych kontach przed publikacją. Workflow uruchamia
+się po zmianie własnego pliku na gałęzi migracji lub ręcznie z GitHub Actions.

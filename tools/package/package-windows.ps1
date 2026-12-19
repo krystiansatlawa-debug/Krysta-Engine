@@ -1,6 +1,6 @@
-# Release build of Hydra for Windows and its portable zip:
-#   Hydra-Neo-<version>-<commit>-windows-x64.zip
-#     Hydra\Hydra Neo.exe, the overlay hook DLL and Vulkan layer, the torrent bridge, the FFmpeg/dav1d DLLs,
+# Release build for Windows and its portable zip:
+#   Krysta-<version>-<commit>-windows-x64.zip
+#     Krysta\Krysta.exe, the overlay hook DLL and Vulkan layer, the torrent bridge, the FFmpeg/dav1d DLLs,
 #     the Visual C++ runtime, 7-Zip and Legendary (when prepared) beside it. check-dlls.py fails the run
 #     when a program in it needs a DLL that neither the package nor Windows has.
 #
@@ -128,13 +128,13 @@ $version = (Get-Content (Join-Path $repo "VERSION") -Raw).Trim()
 if (-not $version) { throw "no version in VERSION" }
 $commit = (& git -C $repo rev-parse --short HEAD 2>$null)
 $commit = if ($LASTEXITCODE -eq 0 -and $commit) { $commit.Trim() } else { "local" }
-$name = "Hydra-Neo-$version-$commit-windows-x64"
+$name = "Krysta-$version-$commit-windows-x64"
 $stage = Join-Path $OutDir $name
-$app = Join-Path $stage "Hydra"
+$app = Join-Path $stage "Krysta"
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Force $app | Out-Null
 
-Copy-Item $exe (Join-Path $app "Hydra Neo.exe")
+Copy-Item $exe (Join-Path $app "Krysta.exe")
 $overlayHook = Join-Path $TargetDir "$profileDir\hydra_overlay_hook.dll"
 if (-not (Test-Path $overlayHook)) { throw "no overlay hook at $overlayHook" }
 Copy-Item $overlayHook $app
@@ -230,7 +230,7 @@ $ffmpegNotice = @(
   "FFmpeg $ffmpegVersion is distributed under the GNU $ffmpegLicense, built by vcpkg's ffmpeg port (its build scripts and patches: $portSource).",
   "Source: https://ffmpeg.org/releases/ffmpeg-$ffmpegVersion.tar.xz",
   "License texts: ffmpeg-copyright.txt; dav1d (BSD-2-Clause), which FFmpeg uses for AV1: dav1d-copyright.txt.",
-  "The FFmpeg DLLs beside Hydra Neo.exe ($($ffmpegDlls -join ', ')) are dynamically linked and may be replaced with compatible builds."
+  "The FFmpeg DLLs beside Krysta.exe ($($ffmpegDlls -join ', ')) are dynamically linked and may be replaced with compatible builds."
 )
 [IO.File]::WriteAllText((Join-Path $licenses "FFmpeg-NOTICE.txt"), ($ffmpegNotice -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
 # the Rust crates' licenses (cargo-about with about.toml and about.hbs). CI
