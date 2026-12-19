@@ -469,6 +469,8 @@ pub struct GamePage {
     opened_at: Instant,
     logged: [bool; 3],
     // ---- data
+    local_backup_list: Option<Vec<hydra_cloud_save::krysta_backup::BackupInfo>>,
+    local_backup_confirm: Option<String>,
     local_backup_busy: bool,
     local_backup_result: Option<Result<String, String>>,
     patch_history: Option<Vec<hydra_core::krysta_patches::Patch>>,
@@ -775,6 +777,8 @@ impl GamePage {
             tx,
             opened_at,
             logged: [false; 3],
+            local_backup_list: None,
+            local_backup_confirm: None,
             local_backup_busy: false,
             local_backup_result: None,
             patch_history: None,

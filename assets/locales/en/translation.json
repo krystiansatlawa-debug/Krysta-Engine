@@ -4048,6 +4048,11 @@
     "create": "Create backup",
     "busy": "Creating backup…",
     "saved": "Saved to",
-    "failed": "Backup failed."
+    "failed": "Backup failed.",
+    "list": "List backups",
+    "empty": "No backups for this game.",
+    "restore": "Restore",
+    "confirm": "Confirm restore",
+    "restore_note": "Close the game. Restore replaces recognized saves after creating a safety backup. Missing files require manual recovery."
   }
 }

@@ -2027,6 +2027,11 @@
     "create": "Twórz kopię",
     "busy": "Tworzenie kopii…",
     "saved": "Zapisano w",
-    "failed": "Nie udało się utworzyć kopii."
+    "failed": "Nie udało się utworzyć kopii.",
+    "list": "Pokaż kopie do przywrócenia",
+    "empty": "Brak kopii tej gry.",
+    "restore": "Przywróć",
+    "confirm": "Potwierdź przywracanie",
+    "restore_note": "Zamknij grę. Przywracanie zastąpi rozpoznane zapisy i najpierw utworzy kopię bezpieczeństwa. Brakujące pliki wymagają ręcznego odzyskania."
   }
 }
