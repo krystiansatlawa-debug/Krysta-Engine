@@ -246,6 +246,7 @@ impl GamePage {
             return;
         };
         state.starting = true;
+        let backup_game = hydra_cloud_save::model::GameId::new("epic", &object_id);
         let payload = StartPayload {
             preparation_id: state.update.as_ref().and_then(|u| u.preparation_id.clone()),
             epic_object_id: object_id,
@@ -259,10 +260,28 @@ impl GamePage {
         let weak = cx.entity().downgrade();
         ui_thread::spawn(
             "epic-update-start",
-            move || downloads.start_update(&payload),
-            move |result, cx| {
+            move || {
+                let backup_error = if !resume {
+                    match hydra_cloud_save::ctx::try_ctx() {
+                        Some(ctx) => match hydra_cloud_save::krysta_backup::create(&ctx, &backup_game) {
+                            Ok(_) => None,
+                            Err(error) if error == "No saves found" => None,
+                            Err(error) => Some(error),
+                        },
+                        None => Some("Cloud save service unavailable".to_string()),
+                    }
+                } else { None };
+                (downloads.start_update(&payload), backup_error)
+            },
+            move |(result, backup_error), cx| {
                 let _ = weak.update(cx, |page, cx| {
                     page.download.epic_update.starting = false;
+                    if let Some(error) = backup_error {
+                        crate::components::toast::error_with(
+                            tr("krysta_backup.failed"), error,
+                            crate::components::toast::DEFAULT_MS, cx,
+                        );
+                    }
                     match result {
                         Ok(()) => crate::shell::reload_library(cx),
                         Err(error) => {

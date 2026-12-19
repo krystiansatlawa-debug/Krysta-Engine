@@ -4,6 +4,7 @@ mod actions;
 mod assets;
 mod content;
 mod patch_history;
+mod local_backup;
 pub(crate) mod data;
 pub(crate) mod desc_clip;
 mod download_flow;
@@ -468,6 +469,8 @@ pub struct GamePage {
     opened_at: Instant,
     logged: [bool; 3],
     // ---- data
+    local_backup_busy: bool,
+    local_backup_result: Option<Result<String, String>>,
     patch_history: Option<Vec<hydra_core::krysta_patches::Patch>>,
     patch_loading: bool,
     patch_error: bool,
@@ -772,6 +775,8 @@ impl GamePage {
             tx,
             opened_at,
             logged: [false; 3],
+            local_backup_busy: false,
+            local_backup_result: None,
             patch_history: None,
             patch_loading: false,
             patch_error: false,

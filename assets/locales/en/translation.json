@@ -4041,5 +4041,13 @@
     "loading": "Checking…",
     "error": "Could not fetch announcements. Saved history is still available.",
     "empty": "No patch announcements found."
+  },
+  "krysta_backup": {
+    "title": "Local save backup",
+    "note": "Create a backup after closing the game. Only discovered saves are included.",
+    "create": "Create backup",
+    "busy": "Creating backup…",
+    "saved": "Saved to",
+    "failed": "Backup failed."
   }
 }

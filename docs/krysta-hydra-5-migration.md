@@ -19,8 +19,7 @@ TypeScript Krysty wymagają osobnego przeniesienia i weryfikacji.
 - Przeniesiono zachowawczy fallback rozpoznawania EXE na podstawie tytułu.
   Wybór następuje wyłącznie wśród nazw znanych z katalogu i przy wyraźnej
   przewadze jednego kandydata.
-- Dwa izolowane testy algorytmu EXE przeszły. Pełny test Cargo zatrzymał się
-  na braku systemowej biblioteki dav1d >= 1.3.0 w środowisku testowym.
+- Dwa izolowane testy algorytmu EXE przeszły. Późniejsze testy modułów i kontrola kompilacji interfejsu przeszły na Linuxie.
 
 ## Do weryfikacji przed wydaniem
 
@@ -80,4 +79,12 @@ z istniejącymi danymi użytkownika.
 
 ## Historia patchy
 
-Dodano ręczne pobieranie i lokalną historię ogłoszeń Steam w widoku gry. Dwa testy modułu przeszły w izolowanym projekcie Cargo. Pełna kompilacja interfejsu nadal wymaga weryfikacji. Automatyczne monitorowanie wersji i kopia przed aktualizacją pozostają do przeniesienia.
+Dodano ręczne pobieranie i lokalną historię ogłoszeń Steam w widoku gry. Dwa testy modułu przeszły w projekcie Cargo. Automatyczne monitorowanie wersji pozostaje do przeniesienia.
+
+## Lokalne kopie zapisów
+
+Dodano ręczne tworzenie kopii wykrytych zapisów w widoku gry oraz próbę kopii przed rozpoczęciem aktualizacji Epic w launcherze. Błąd kopii jest zgłaszany, aktualizacja może być kontynuowana. Wznowienie aktualizacji nie tworzy kolejnej kopii. Aktualizacje uruchamiane poza launcherem nie są przechwytywane.
+
+Kopie trafiają do katalogu danych aplikacji w KrystaBackups. Manifest zawiera oryginalne ścieżki i sumy SHA-256. Kopiowanie sprawdza zgodność z wykrytym stanem plików. Przywracanie tych kopii z interfejsu, Google Drive, Synology, nagrania i synchronizacja kont Ubisoft/Rockstar pozostają do wykonania. Należy sprawdzić wykrywanie zapisów i działanie aktualizacji na Windows.
+
+Weryfikacja na Linuxie objęła testy modułów EXE, historii patchy i kopiowania oraz cargo check -p hydra-gpui. Kontrola kompilacji nie zastępuje testów uruchomieniowych.

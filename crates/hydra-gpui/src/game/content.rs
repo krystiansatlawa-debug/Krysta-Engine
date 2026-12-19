@@ -205,6 +205,7 @@ impl GamePage {
             None
         };
         let patches = self.render_krysta_patches(cx);
+        let backup = self.render_krysta_backup(cx);
         let reviews_anchor = self.reviews_anchor.clone();
         let prompt = self.render_review_prompt(column, now, cx);
         let _ = content_w;
@@ -229,6 +230,7 @@ impl GamePage {
             .children(prompt)
             .child(div().w(px(column)).child(gallery))
             .child(div().w(px(column)).children(description))
+            .child(div().w(px(column)).child(backup))
             .children(patches.map(|p| div().w(px(column)).child(p)))
             .children(similar.map(|s| div().w(px(column)).child(s)))
             .children(reviews.map(|r| track_bounds(div().w(px(column)).child(r), &reviews_anchor)))
