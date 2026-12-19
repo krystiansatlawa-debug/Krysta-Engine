@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   verify:
-    runs-on: blacksmith-4vcpu-windows-2025
+    runs-on: windows-2025
     timeout-minutes: 240
     defaults:
       run:
