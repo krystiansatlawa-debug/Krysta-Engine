@@ -177,10 +177,9 @@ mod tests {
 
 /// Steam's featured storefront, used for the catalogue's featured strip.
 pub fn featured(client: &reqwest::blocking::Client, polish: bool) -> Result<Vec<Game>, String> {
-    let url = "https://store.steampowered.com/api/featured/";
-    let response = client.get(url).query(&[
-        ("cc", "PL"), ("l", if polish { "polish" } else { "english" }),
-    ]).send().and_then(|r| r.error_for_status()).map_err(|e| e.to_string())?;
+    let language = if polish { "polish" } else { "english" };
+    let url = format!("https://store.steampowered.com/api/featured/?cc=PL&l={language}");
+    let response = client.get(url).send().and_then(|r| r.error_for_status()).map_err(|e| e.to_string())?;
     let mut raw = Vec::new();
     response.take(2_000_001).read_to_end(&mut raw).map_err(|e| e.to_string())?;
     if raw.len() > 2_000_000 { return Err("Steam response too large".into()); }
