@@ -1367,7 +1367,7 @@ impl Sidebar {
                     if !user_id.is_empty() {
                         cx.emit(NavEvent::Navigate(format!("/profile/{user_id}?tab=screenshots")));
                     }
-                })));
+                })))
             })
             .child(entry(
                 "settings",
