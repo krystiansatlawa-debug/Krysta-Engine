@@ -3,7 +3,6 @@ name: Krysta Windows UI test build
 on:
   push:
     branches: [migration/krysta-ui-windows-test]
-    paths: [.github/workflows/krysta-ui-windows-test.yml]
   workflow_dispatch:
 
 permissions:
