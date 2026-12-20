@@ -64,12 +64,13 @@ fn files(key: &str) -> Result<Vec<String>, String> {
         if let Some(id) = path.file_stem().and_then(|s| s.to_str())
             && recording_file(&dir, id).is_ok()
         {
-            ids.push(id.to_string());
+            // UUIDs are random; order the gallery by the clip's modification time.
+            let modified = entry.metadata().and_then(|meta| meta.modified()).ok();
+            ids.push((modified, id.to_string()));
         }
     }
-    ids.sort();
-    ids.reverse();
-    Ok(ids)
+    ids.sort_unstable_by(|a, b| b.cmp(a));
+    Ok(ids.into_iter().map(|(_, id)| id).collect())
 }
 fn record(key: &str, stop: &AtomicBool) -> Result<String, String> {
     let service = screenshots::service().ok_or("Usługa przechwytywania niedostępna")?;
@@ -150,6 +151,9 @@ fn record(key: &str, stop: &AtomicBool) -> Result<String, String> {
         Ok(final_path.display().to_string())
     })();
     if result.is_err() {
+        // On Windows an unfinished writer may hold the temporary MP4 open.
+        // Release it before trying to remove the failed recording.
+        drop(writer.take());
         let _ = std::fs::remove_file(&partial);
     }
     result

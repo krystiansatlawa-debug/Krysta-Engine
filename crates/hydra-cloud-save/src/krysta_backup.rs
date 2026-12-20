@@ -1,4 +1,4 @@
-//! Local, immutable copies of discovered saves. Originals are never modified.
+//! Local, immutable copies of discovered saves. Only explicit restores replace originals.
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -23,9 +23,9 @@ struct Manifest {
     files: Vec<Entry>,
 }
 
-fn copy_verified(
+fn read_verified(
     source: &Path,
-    destination: &Path,
+    output: &mut impl Write,
     expected_hash: &str,
     expected_size: u64,
 ) -> Result<(), String> {
@@ -34,11 +34,6 @@ fn copy_verified(
         return Err("Save changed or is not a regular file".into());
     }
     let mut input = File::open(source).map_err(|e| e.to_string())?;
-    let mut output = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(destination)
-        .map_err(|e| e.to_string())?;
     let mut hash = Sha256::new();
     let mut size = 0u64;
     let mut buf = [0u8; 65536];
@@ -54,11 +49,29 @@ fn copy_verified(
         hash.update(&buf[..n]);
         output.write_all(&buf[..n]).map_err(|e| e.to_string())?;
     }
-    output.sync_all().map_err(|e| e.to_string())?;
     if size != expected_size || format!("{:x}", hash.finalize()) != expected_hash {
         return Err("Save changed during backup".into());
     }
     Ok(())
+}
+
+fn copy_verified(
+    source: &Path,
+    destination: &Path,
+    expected_hash: &str,
+    expected_size: u64,
+) -> Result<(), String> {
+    let mut output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(destination)
+        .map_err(|e| e.to_string())?;
+    read_verified(source, &mut output, expected_hash, expected_size)?;
+    output.sync_all().map_err(|e| e.to_string())
+}
+
+fn verify_entry(path: &Path, entry: &Entry) -> Result<(), String> {
+    read_verified(path, &mut std::io::sink(), &entry.sha256, entry.size_bytes)
 }
 
 pub fn create(ctx: &Ctx, game: &GameId) -> Result<PathBuf, String> {
@@ -191,9 +204,71 @@ fn validate_targets<'a>(
     Ok(())
 }
 
+struct StagedRestore<'a> {
+    target: PathBuf,
+    replacement: PathBuf,
+    rollback: PathBuf,
+    original: &'a Entry,
+    desired: &'a Entry,
+}
+
+/// All new and original bytes must be staged before this function runs.
+/// If a later replacement fails, undo earlier ones in reverse order when
+/// doing so cannot overwrite a concurrently modified save.
+fn apply_staged(
+    staged: &[StagedRestore<'_>],
+    running: impl Fn() -> bool,
+    mut replace: impl FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> Result<(), String> {
+    let mut applied = Vec::new();
+    let result: Result<(), String> = (|| {
+        for entry in staged {
+            if running() {
+                return Err("Game started during restore".into());
+            }
+            verify_entry(&entry.target, entry.original)
+                .map_err(|e| format!("Save changed before restore: {}: {e}", entry.target.display()))?;
+            if running() {
+                return Err("Game started during restore".into());
+            }
+            replace(&entry.replacement, &entry.target)
+                .map_err(|e| format!("Restore failed: {}: {e}", entry.target.display()))?;
+            applied.push(entry);
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        let mut rollback_errors = Vec::new();
+        for entry in applied.into_iter().rev() {
+            let result = if running() {
+                Err("Game running; automatic rollback skipped".to_string())
+            } else {
+                verify_entry(&entry.target, entry.desired).and_then(|_| {
+                    if running() {
+                        return Err("Game running; automatic rollback skipped".into());
+                    }
+                    replace(&entry.rollback, &entry.target).map_err(|e| e.to_string())
+                })
+            };
+            if let Err(e) = result {
+                rollback_errors.push(format!("{}: {e}", entry.target.display()));
+            }
+        }
+        if rollback_errors.is_empty() {
+            return Err(error);
+        }
+        return Err(format!("{error}. Rollback incomplete: {}", rollback_errors.join("; ")));
+    }
+    Ok(())
+}
+
 /// Restore only paths that the current save discovery still identifies for this game.
-/// A fresh backup is created before replacing any existing files.
+/// A fresh, immutable backup is created before replacing any existing files.
+/// Failed replacements are rolled back when safe; the backup is always retained.
 pub fn restore(ctx: &Ctx, game: &GameId, id: &str) -> Result<PathBuf, String> {
+    // Prevent two simultaneous explicit restores from interleaving their writes.
+    static RESTORE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = RESTORE_LOCK.lock().map_err(|_| "Restore lock unavailable")?;
     if ctx.game_running(game) {
         return Err("Game is running".into());
     }
@@ -213,30 +288,36 @@ pub fn restore(ctx: &Ctx, game: &GameId, id: &str) -> Result<PathBuf, String> {
             .map(|s| s.absolute_path.as_str()),
     )?;
     let safety_backup = create(ctx, game)?;
+    let original_manifest = read_manifest(&safety_backup)
+        .map_err(|e| format!("{e}. Safety backup: {}", safety_backup.display()))?;
     let mut staged = Vec::new();
     let result: Result<PathBuf, String> = (|| {
         for entry in &manifest.files {
+            let original = original_manifest.files.iter()
+                .find(|f| f.original_path == entry.original_path)
+                .ok_or("Save no longer appears in the safety backup")?;
             let target = PathBuf::from(&entry.original_path);
             let parent = target.parent().ok_or("Invalid save path")?;
-            let temp = parent.join(format!(".krysta-{}.tmp", uuid::Uuid::new_v4()));
-            staged.push((temp.clone(), target));
+            let replacement = parent.join(format!(".krysta-{}.tmp", uuid::Uuid::new_v4()));
+            let rollback = parent.join(format!(".krysta-{}.rollback", uuid::Uuid::new_v4()));
+            staged.push(StagedRestore {
+                target: target.clone(), replacement: replacement.clone(),
+                rollback: rollback.clone(), original, desired: entry,
+            });
             copy_verified(
-                &dir.join(&entry.stored_file),
-                &temp,
-                &entry.sha256,
-                entry.size_bytes,
+                &dir.join(&entry.stored_file), &replacement, &entry.sha256, entry.size_bytes,
+            )?;
+            copy_verified(
+                &safety_backup.join(&original.stored_file), &rollback,
+                &original.sha256, original.size_bytes,
             )?;
         }
-        if ctx.game_running(game) {
-            return Err("Game started during restore".into());
-        }
-        for (temp, target) in &staged {
-            fs::rename(temp, target).map_err(|e| format!("Restore failed: {e}"))?;
-        }
+        apply_staged(&staged, || ctx.game_running(game), |from, to| fs::rename(from, to))?;
         Ok(safety_backup.clone())
     })();
-    for (temp, _) in staged {
-        let _ = fs::remove_file(temp);
+    for entry in staged {
+        let _ = fs::remove_file(entry.replacement);
+        let _ = fs::remove_file(entry.rollback);
     }
     result.map_err(|error| format!("{error}. Safety backup: {}", safety_backup.display()))
 }
@@ -266,6 +347,71 @@ mod tests {
         let mut bad = make(&["save"]);
         bad.files[0].stored_file = "../outside".into();
         assert!(validate_targets(&bad, ["save"].into_iter()).is_err());
+    }
+
+    fn test_entry(path: &Path, bytes: &[u8]) -> Entry {
+        Entry {
+            original_path: path.to_string_lossy().into_owned(),
+            stored_file: "00000000.save".into(),
+            sha256: format!("{:x}", Sha256::digest(bytes)),
+            size_bytes: bytes.len() as u64,
+        }
+    }
+
+    #[test]
+    fn failed_second_replacement_rolls_back_first() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir(&dir).unwrap();
+        let a = dir.join("a");
+        let b = dir.join("b");
+        let new_a = dir.join("new-a");
+        let new_b = dir.join("new-b");
+        let old_a = dir.join("old-a");
+        let old_b = dir.join("old-b");
+        for (path, data) in [
+            (&a, b"old"), (&b, b"old"), (&new_a, b"new"), (&new_b, b"new"),
+            (&old_a, b"old"), (&old_b, b"old"),
+        ] {
+            fs::write(path, data).unwrap();
+        }
+        let original_a = test_entry(&a, b"old");
+        let original_b = test_entry(&b, b"old");
+        let desired_a = test_entry(&a, b"new");
+        let desired_b = test_entry(&b, b"new");
+        let staged = [
+            StagedRestore { target: a.clone(), replacement: new_a, rollback: old_a, original: &original_a, desired: &desired_a },
+            StagedRestore { target: b.clone(), replacement: new_b.clone(), rollback: old_b, original: &original_b, desired: &desired_b },
+        ];
+        let result = apply_staged(&staged, || false, |from, to| {
+            if from == new_b.as_path() {
+                return Err(std::io::Error::other("simulated replacement failure"));
+            }
+            fs::rename(from, to)
+        });
+        assert!(result.unwrap_err().contains("simulated replacement failure"));
+        assert_eq!(fs::read(&a).unwrap(), b"old");
+        assert_eq!(fs::read(&b).unwrap(), b"old");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn changed_target_is_not_overwritten() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir(&dir).unwrap();
+        let target = dir.join("save");
+        let replacement = dir.join("new");
+        let rollback = dir.join("old");
+        fs::write(&target, b"external").unwrap();
+        fs::write(&replacement, b"new").unwrap();
+        fs::write(&rollback, b"old").unwrap();
+        let original = test_entry(&target, b"old");
+        let desired = test_entry(&target, b"new");
+        let staged = [StagedRestore {
+            target: target.clone(), replacement, rollback, original: &original, desired: &desired,
+        }];
+        assert!(apply_staged(&staged, || false, |from, to| fs::rename(from, to)).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"external");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -306,15 +452,59 @@ pub fn current_fingerprint(ctx: &Ctx, game: &GameId) -> Result<String, String> {
         (f.absolute_path.as_str(), f.hash.as_str(), f.size_bytes))))
 }
 
+fn manifest_fingerprint(manifest: &Manifest) -> String {
+    fingerprint(manifest.files.iter().map(|f|
+        (f.original_path.as_str(), f.sha256.as_str(), f.size_bytes)))
+}
+
 pub fn backup_fingerprint(dir: &Path) -> Result<String, String> {
-    let manifest = read_manifest(dir)?;
-    Ok(fingerprint(manifest.files.iter().map(|f|
-        (f.original_path.as_str(), f.sha256.as_str(), f.size_bytes))))
+    Ok(manifest_fingerprint(&read_manifest(dir)?))
+}
+
+/// A cached backup may have been deleted, truncated or edited since creation.
+/// Verify every stored file before treating it as a valid reusable snapshot.
+pub fn verified_backup_fingerprint(ctx: &Ctx, game: &GameId, id: &str) -> Result<String, String> {
+    let dir = backup_dir(ctx, id)?;
+    let manifest = read_manifest(&dir)?;
+    verify_backup_files(&dir, &manifest, game)?;
+    Ok(manifest_fingerprint(&manifest))
+}
+
+fn verify_backup_files(dir: &Path, manifest: &Manifest, game: &GameId) -> Result<(), String> {
+    if &manifest.game != game || manifest.files.is_empty() {
+        return Err("Backup does not match this game".into());
+    }
+    validate_targets(manifest, manifest.files.iter().map(|entry| entry.original_path.as_str()))?;
+    for entry in &manifest.files {
+        verify_entry(&dir.join(&entry.stored_file), entry)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod fingerprint_tests {
     use super::*;
+    #[test]
+    fn cached_backup_must_contain_verified_bytes() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir(&dir).unwrap();
+        let game = GameId::new("steam", "1");
+        let manifest = Manifest {
+            game: game.clone(), created_at: String::new(),
+            files: vec![Entry {
+                original_path: "save".into(), stored_file: "00000000.save".into(),
+                sha256: format!("{:x}", Sha256::digest(b"good")), size_bytes: 4,
+            }],
+        };
+        let path = dir.join("00000000.save");
+        assert!(verify_backup_files(&dir, &manifest, &game).is_err());
+        fs::write(&path, b"good").unwrap();
+        assert!(verify_backup_files(&dir, &manifest, &game).is_ok());
+        fs::write(&path, b"evil").unwrap();
+        assert!(verify_backup_files(&dir, &manifest, &game).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn fingerprint_ignores_order_but_detects_changes() {
         let a = fingerprint([("a", "1", 2), ("b", "2", 3)].into_iter());

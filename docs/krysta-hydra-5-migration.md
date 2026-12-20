@@ -1,6 +1,6 @@
 # Migracja Krysty do Hydra 5.0.2
 
-Stan: gałąź robocza, niegotowa do wydania. Podstawą jest oficjalny tag
+Poniżej historyczne notatki z migracji; aktualny stan testów i poprawek znajduje się na końcu dokumentu. Podstawą jest oficjalny tag
 `v5.0.2` (0439e44d7f803835edcdc9dcd047f61b3adf4c7d).
 Poprzedni kod Krysty pozostaje w historii rodzica tego commitu na `main`.
 
@@ -149,3 +149,14 @@ Windows, buduje i sprawdza przenośną paczkę. Dopiero po powodzeniu tworzy
 szkic przedwydania GitHub z sumą SHA-256. Szkic wymaga sprawdzenia instalacji
 i logowania na rzeczywistych kontach przed publikacją. Workflow uruchamia
 się po zmianie własnego pliku na gałęzi migracji lub ręcznie z GitHub Actions.
+
+## Wersja testowa 5.0.7 — poprawki niezawodności
+
+Gałąź `migration/krysta-ui-windows-test` jest przeznaczona do testów natywnej Krysty. Publiczne wydanie 5.0.6 i stara gałąź `main` pozostają bez zmian.
+
+- Automatyczne kopie sprawdzają integralność istniejącej kopii przed jej ponownym użyciem. Brak lub zmiana pliku w kopii powoduje utworzenie nowej kopii.
+- Zmiany ustawień automatycznych kopii i wybór dostawcy są synchronizowane z zapisem metadanych kopii. Trwający transfer sieciowy nie jest anulowany wstecz.
+- Odtwarzanie przygotowuje zweryfikowane nowe pliki oraz kopie do wycofania zmian przed podmianą. Gdy późniejsza podmiana się nie powiedzie, wcześniej zmienione pliki są przywracane, o ile gra nie działa i pliki nie zostały zmienione w międzyczasie. W razie niepełnego wycofania komunikat wskazuje trwałą kopię bezpieczeństwa. Operacja nie gwarantuje transakcyjności w przypadku awarii systemu, zaniku zasilania czy równoległego zapisu przez inny proces.
+- Galeria nagrań sortuje klipy według czasu modyfikacji zamiast losowego UUID, a nieudane nagranie zwalnia uchwyt kodera przed usunięciem pliku tymczasowego.
+
+Dodano testy regresji dla przerwanej podmiany, zmienionego pliku docelowego i uszkodzonej kopii. Testy workspace i pakowanie uruchamiane są przez Windows CI; nadal wymagane są testy rzeczywistych gier i kont. Automatyczny aktualizator nadal pozostaje wyłączony.

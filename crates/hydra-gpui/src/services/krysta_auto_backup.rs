@@ -44,7 +44,17 @@ pub fn enabled(game: &GameId) -> bool {
         .is_some_and(|s| s.enabled)
 }
 
+fn settings_lock() -> &'static Mutex<()> {
+    static SETTINGS_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    SETTINGS_LOCK.get_or_init(Default::default)
+}
+
 pub fn set_enabled(game: &GameId, enabled: bool) -> Result<(), String> {
+    let _guard = settings_lock().lock().unwrap_or_else(|e| e.into_inner());
+    write_enabled(game, enabled)
+}
+
+fn write_enabled(game: &GameId, enabled: bool) -> Result<(), String> {
     let ctx = ctx::try_ctx().ok_or("Cloud save service unavailable")?;
     let key = game.level_key();
     let mut setting: Setting = ctx.db.get_in(SETTINGS, &key).unwrap_or_default();
@@ -62,7 +72,8 @@ pub fn has_destination(game: &GameId) -> bool {
 
 /// Called only after an explicit user action. Credentials are never persisted.
 pub fn set_destination(game: &GameId, destination: Destination) -> Result<(), String> {
-    set_enabled(game, true)?;
+    let _guard = settings_lock().lock().unwrap_or_else(|e| e.into_inner());
+    write_enabled(game, true)?;
     sessions().lock().unwrap_or_else(|e| e.into_inner()).insert(
         game.clone(), Session { destination, uploaded: None },
     );
@@ -91,6 +102,7 @@ pub fn select_google(
     if managed_epic_sync {
         return Err("Najpierw wyłącz synchronizację zapisów w ustawieniach instalacji Epic.".into());
     }
+    let guard = settings_lock().lock().unwrap_or_else(|e| e.into_inner());
     let key = game.level_key();
     let mut setting: Setting = ctx.db.get_in(SETTINGS, &key).unwrap_or_default();
     setting.enabled = true;
@@ -103,6 +115,7 @@ pub fn select_google(
     sessions().lock().unwrap_or_else(|e| e.into_inner()).insert(
         game.clone(), Session { destination: Destination::Google(token), uploaded: None },
     );
+    drop(guard);
     (ctx.emit)(hydra_cloud_save::ctx::Event::AutomaticSyncModeChanged {
         game_id: game.clone(), mode: "disabled",
     });
@@ -112,13 +125,15 @@ pub fn select_google(
 pub fn select_hydra(game: &GameId) -> Result<(), String> {
     let ctx = ctx::try_ctx().ok_or("Cloud save service unavailable")?;
     hydra_cloud_save::automatic::validate_enable(&ctx, game).map_err(|e| e.to_string())?;
+    let guard = settings_lock().lock().unwrap_or_else(|e| e.into_inner());
     let key = game.level_key();
     let mut batch = hydra_db::Batch::default();
     batch.put_in("krystaCloudProvider", &key, &"hydra").map_err(|e| e.to_string())?;
     batch.put_in(hydra_db::keys::CLOUD_SAVE_AUTOMATIC_SYNC_SETTINGS, &key, &true)
         .map_err(|e| e.to_string())?;
     ctx.db.write(batch).map_err(|e| e.to_string())?;
-    clear_destination(game);
+    sessions().lock().unwrap_or_else(|e| e.into_inner()).remove(game);
+    drop(guard);
     (ctx.emit)(hydra_cloud_save::ctx::Event::AutomaticSyncModeChanged {
         game_id: game.clone(), mode: "v2",
     });
@@ -126,6 +141,7 @@ pub fn select_hydra(game: &GameId) -> Result<(), String> {
 }
 
 pub fn clear_destination(game: &GameId) {
+    let _guard = settings_lock().lock().unwrap_or_else(|e| e.into_inner());
     sessions().lock().unwrap_or_else(|e| e.into_inner()).remove(game);
 }
 
@@ -137,8 +153,8 @@ fn run(game: &GameId) -> Result<(), String> {
     let fingerprint = krysta_backup::current_fingerprint(&ctx, game)?;
     let id = if setting.fingerprint.as_ref() == Some(&fingerprint) {
         setting.backup_id.clone().filter(|id| {
-            uuid::Uuid::parse_str(id).is_ok()
-                && ctx.user_data.join("KrystaBackups").join(id).join("manifest.json").is_file()
+            krysta_backup::verified_backup_fingerprint(&ctx, game, id)
+                .is_ok_and(|actual| actual == fingerprint)
         })
     } else { None };
     let id = match id {
@@ -146,16 +162,22 @@ fn run(game: &GameId) -> Result<(), String> {
         None => {
             let path = krysta_backup::create(&ctx, game)?;
             let id = path.file_name().and_then(|n| n.to_str()).ok_or("Invalid backup path")?.to_owned();
-            setting.fingerprint = Some(krysta_backup::backup_fingerprint(&path)?);
+            let verified_fingerprint = krysta_backup::backup_fingerprint(&path)?;
+            // Read/modify/write under the same lock as the UI so a simultaneous
+            // enable/disable or provider change cannot be lost.
+            let _guard = settings_lock().lock().unwrap_or_else(|e| e.into_inner());
+            setting = ctx.db.get_in(SETTINGS, &key).unwrap_or_default();
+            setting.fingerprint = Some(verified_fingerprint);
             setting.backup_id = Some(id.clone());
-            // Preserve a setting change made while the snapshot was being created.
-            setting.enabled = ctx.db.get_in::<Setting>(SETTINGS, &key).is_some_and(|s| s.enabled);
             ctx.db.put_in(SETTINGS, &key, &setting).map_err(|e| e.to_string())?;
             id
         }
     };
-    if !enabled(game) { return Ok(()); }
-    let session = sessions().lock().unwrap_or_else(|e| e.into_inner()).get(game).cloned();
+    let session = {
+        let _guard = settings_lock().lock().unwrap_or_else(|e| e.into_inner());
+        if !enabled(game) { return Ok(()); }
+        sessions().lock().unwrap_or_else(|e| e.into_inner()).get(game).cloned()
+    };
     if let Some(session) = session {
         if session.uploaded.as_ref() == Some(&id) { return Ok(()); }
         match &session.destination {
