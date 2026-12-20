@@ -164,3 +164,72 @@ mod tests {
         assert_eq!(merge(vec![old.clone()], &[], 1700000100), vec![old]);
     }
 }
+
+/// Steam's local client state. This does not query the latest public depot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SteamState {
+    pub build_id: Option<String>,
+    pub update_required: bool,
+    pub download_percent: Option<u64>,
+}
+
+fn numeric_field(content: &str, key: &str) -> Option<u64> {
+    let value = crate::steam_apps::manifest_value(content, key)?;
+    if value.is_empty() || !value.bytes().all(|c| c.is_ascii_digit()) { return None; }
+    value.parse().ok()
+}
+
+fn parse_steam_state(content: &str, app_id: &str) -> Option<SteamState> {
+    if crate::steam_apps::manifest_value(content, "appid")?.as_str() != app_id {
+        return None;
+    }
+    let flags = numeric_field(content, "StateFlags")?;
+    let required = flags & 2 != 0;
+    let build_id = crate::steam_apps::manifest_value(content, "buildid")
+        .filter(|s| !s.is_empty() && s.len() <= 20 && s.bytes().all(|c| c.is_ascii_digit()));
+    let percent = if required {
+        numeric_field(content, "BytesToDownload").zip(numeric_field(content, "BytesDownloaded"))
+            .and_then(|(total, done)| (total > 0 && done <= total)
+                .then(|| ((done as u128 * 100) / total as u128) as u64))
+    } else { None };
+    Some(SteamState { build_id, update_required: required, download_percent: percent })
+}
+
+/// Read only manifests belonging to the requested app, in known Steam libraries.
+pub fn steam_state(app_id: &str, libraries: &[std::path::PathBuf]) -> Option<SteamState> {
+    use std::io::Read;
+    if app_id.is_empty() || app_id.len() > 10 || !app_id.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    for library in libraries {
+        let path = library.join("steamapps").join(format!("appmanifest_{app_id}.acf"));
+        let Ok(file) = std::fs::File::open(path) else { continue };
+        let mut content = String::new();
+        if file.take(1024 * 1024 + 1).read_to_string(&mut content).is_err()
+            || content.len() > 1024 * 1024 { continue; }
+        if let Some(state) = parse_steam_state(&content, app_id) { return Some(state); }
+    }
+    None
+}
+
+#[cfg(test)]
+mod steam_state_tests {
+    use super::*;
+    #[test]
+    fn reads_only_matching_manifest_and_valid_progress() {
+        let manifest = r#""appid" "123" "StateFlags" "6" "buildid" "987" "BytesToDownload" "100" "BytesDownloaded" "25""#;
+        let state = parse_steam_state(manifest, "123").unwrap();
+        assert!(state.update_required);
+        assert_eq!(state.build_id.as_deref(), Some("987"));
+        assert_eq!(state.download_percent, Some(25));
+        assert!(parse_steam_state(manifest, "456").is_none());
+        assert_eq!(parse_steam_state(&manifest.replace("25", "101"), "123").unwrap().download_percent, None);
+    }
+    #[test]
+    fn installed_build_is_not_an_update() {
+        let state = parse_steam_state(r#""appid" "1" "StateFlags" "4" "buildid" "42""#, "1").unwrap();
+        assert!(!state.update_required);
+        assert_eq!(state.download_percent, None);
+        assert!(parse_steam_state(r#""appid" "1" "StateFlags" "invalid""#, "1").is_none());
+    }
+}

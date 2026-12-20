@@ -133,6 +133,27 @@ impl GamePage {
                 }))
                 .child(self.tr(if watching { "krysta_patches.watch_off" } else { "krysta_patches.watch_on" })),
         );
+        if let Some(watch) = crate::services::krysta_patch_watch::snapshot(&crate::app::db(), &id)
+            .filter(|w| w.enabled)
+        {
+            let status = match watch.update_required {
+                Some(true) => "krysta_patches.update_required",
+                Some(false) => "krysta_patches.no_update_reported",
+                None => "krysta_patches.state_unknown",
+            };
+            panel = panel.child(div().child(self.tr(status)));
+            if let Some(build) = watch.build_id {
+                panel = panel.child(div().child(format!("{} {build}", self.tr("krysta_patches.installed_build"))));
+            }
+            if let Some(percent) = watch.download_percent {
+                panel = panel.child(div().child(format!("{percent}%")));
+            }
+            for change in watch.builds.iter().take(10) {
+                let date = chrono::DateTime::from_timestamp(change.detected_at, 0)
+                    .map(|d| d.format("%Y-%m-%d").to_string()).unwrap_or_default();
+                panel = panel.child(div().child(format!("{date} · {} → {}", change.from, change.to)));
+            }
+        }
         if self.patch_error {
             panel = panel.child(div().child(self.tr("krysta_patches.error")));
         }

@@ -4035,6 +4035,11 @@
     "later": "Maybe later"
   },
   "krysta_patches": {
+    "update_required": "Steam reports an update is required",
+    "no_update_reported": "Steam reports no update required",
+    "state_unknown": "Steam installation state is unknown",
+    "installed_build": "Last installed build",
+
     "watch_on": "Enable background monitoring",
     "watch_off": "Disable background monitoring",
     "new_patch": "New patch",

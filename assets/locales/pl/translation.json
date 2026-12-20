@@ -2014,6 +2014,11 @@
     "later": "Może później"
   },
   "krysta_patches": {
+    "update_required": "Steam zgłasza wymaganą aktualizację",
+    "no_update_reported": "Steam nie zgłasza wymaganej aktualizacji",
+    "state_unknown": "Stan instalacji Steam jest nieznany",
+    "installed_build": "Ostatnia zainstalowana kompilacja",
+
     "watch_on": "Włącz monitorowanie w tle",
     "watch_off": "Wyłącz monitorowanie w tle",
     "new_patch": "Nowy patch",

@@ -19,6 +19,39 @@ pub struct Watch {
     pub enabled: bool,
     pub checked: i64,
     pub seen: Vec<String>,
+    pub update_required: Option<bool>,
+    pub build_id: Option<String>,
+    pub download_percent: Option<u64>,
+    pub builds: Vec<BuildChange>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BuildChange {
+    pub from: String,
+    pub to: String,
+    pub detected_at: i64,
+}
+
+/// Record completed local build changes only when Steam no longer reports
+/// an update. A missing manifest must not be interpreted as up to date.
+fn apply_state(watch: &mut Watch, state: hydra_core::krysta_patches::SteamState, time: i64) -> bool {
+    let notify = state.update_required && watch.update_required != Some(true);
+    watch.update_required = Some(state.update_required);
+    watch.download_percent = state.download_percent;
+    if !state.update_required {
+        if let Some(build) = state.build_id {
+            if let Some(previous) = &watch.build_id {
+                if previous != &build {
+                    watch.builds.insert(0, BuildChange {
+                        from: previous.clone(), to: build.clone(), detected_at: time,
+                    });
+                    watch.builds.truncate(100);
+                }
+            }
+            watch.build_id = Some(build);
+        }
+    }
+    notify
 }
 
 fn valid_id(id: &str) -> bool {
@@ -50,6 +83,11 @@ fn apply(watch: &mut Watch, patches: &[Patch], time: i64) -> Option<String> {
     }
     watch.checked = time;
     fresh
+}
+
+pub fn snapshot(db: &Db, id: &str) -> Option<Watch> {
+    if !valid_id(id) { return None; }
+    db.get_in(WATCHES, id)
 }
 
 pub fn enabled(db: &Db, id: &str) -> bool {
@@ -109,30 +147,51 @@ pub fn init() {
             // Defer network activity while a tracked game is running.
             if crate::services::games::running_keys().is_empty() {
                 let watches = db.entries::<Watch>(WATCHES).unwrap_or_default();
+                let libraries = hydra_core::steam_apps::steam_location()
+                    .map(|p| hydra_core::steam_apps::library_folders(&p)).unwrap_or_default();
                 for (id, watch) in watches {
-                    if !valid_id(&id) || !due(&watch, now()) { continue; }
+                    if !watch.enabled || !valid_id(&id) { continue; }
                     if !crate::services::games::running_keys().is_empty() { break; }
-                    let Ok(feed) = krysta_patches::fetch(&hydra_store::http_client(), &id) else { continue };
+                    let state = hydra_core::krysta_patches::steam_state(&id, &libraries);
+                    let patches = if due(&watch, now()) {
+                        let result = krysta_patches::fetch(&hydra_store::http_client(), &id)
+                            .ok().map(|feed| krysta_patches::merge(Vec::new(), &feed, now()));
+                        std::thread::sleep(Duration::from_millis(500));
+                        result
+                    } else { None };
                     let time = now();
-                    let patches = krysta_patches::merge(Vec::new(), &feed, time);
                     let db = db.clone();
-                    ui_thread::invoke(move |cx| {
-                        // Re-read the choice after the request so disabling a watch takes effect.
+                    ui_thread::invoke(move |_| {
                         let Some(mut current) = db.get_in::<Watch>(WATCHES, &id) else { return };
-                        if !current.enabled || !due(&current, time) { return; }
-                        let fresh = apply(&mut current, &patches, time);
+                        if !current.enabled { return; }
+                        let update = match state {
+                            Some(s) => apply_state(&mut current, s, time),
+                            None => {
+                                current.update_required = None;
+                                current.download_percent = None;
+                                false
+                            }
+                        };
+                        let fresh = patches.and_then(|p| {
+                            if due(&current, time) { apply(&mut current, &p, time) } else { None }
+                        });
                         if db.put_in(WATCHES, &id, &current).is_err() { return; }
+                        let url = format!("https://store.steampowered.com/app/{id}/");
+                        if update {
+                            let description = crate::app::tr("krysta_patches.update_required").to_string();
+                            crate::services::notify::create_local(
+                                "KRYSTA_UPDATE", &current.title, &description, None, Some(&url),
+                            );
+                            crate::services::notify::show_silent(current.title.clone(), description);
+                        }
                         if let Some(title) = fresh {
                             let description = format!("{}: {title}", crate::app::tr("krysta_patches.new_patch"));
                             crate::services::notify::create_local(
-                                "KRYSTA_PATCH", &current.title, &description, None,
-                                Some(&format!("https://store.steampowered.com/app/{id}/")),
+                                "KRYSTA_PATCH", &current.title, &description, None, Some(&url),
                             );
                             crate::services::notify::show_silent(current.title, description);
                         }
-                        let _ = cx;
                     });
-                    std::thread::sleep(Duration::from_millis(500));
                 }
             }
             std::thread::sleep(Duration::from_secs(60));
@@ -143,6 +202,20 @@ pub fn init() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn local_builds_only_advance_after_update() {
+        let mut watch = Watch::default();
+        let state = |build: &str, required| hydra_core::krysta_patches::SteamState {
+            build_id: Some(build.into()), update_required: required, download_percent: None,
+        };
+        assert!(!apply_state(&mut watch, state("10", false), 1));
+        assert!(apply_state(&mut watch, state("10", true), 2));
+        assert!(!apply_state(&mut watch, state("11", true), 3));
+        assert_eq!(watch.build_id.as_deref(), Some("10"));
+        assert!(!apply_state(&mut watch, state("11", false), 4));
+        assert_eq!(watch.builds[0].from, "10");
+        assert_eq!(watch.builds[0].to, "11");
+    }
     #[test]
     fn baseline_and_new_announcements() {
         let mut watch = Watch { enabled: true, ..Watch::default() };
