@@ -86,6 +86,7 @@ pub fn init() {
             .map_err(|error| error.0)
     }));
     hydra_launch::watcher::add_lifecycle_hook(on_lifecycle);
+    super::krysta_auto_backup::init();
 }
 
 /// The game is running: a watched session, an emulator or recompilation

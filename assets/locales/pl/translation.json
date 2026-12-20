@@ -2031,6 +2031,15 @@
     "empty": "Nie znaleziono ogłoszeń o patchach."
   },
   "krysta_backup": {
+    "auto_note": "Po zamknięciu gry Krysta może tworzyć kopie zmienionych zapisów. Wysyłanie do Google lub WebDAV wymaga osobnego włączenia na bieżącą sesję. Przywracanie pozostaje ręczne.",
+    "auto_on": "Włącz automatyczne kopie lokalne",
+    "auto_off": "Wyłącz automatyczne kopie lokalne",
+    "auto_google": "Wysyłaj automatycznie do Google w tej sesji",
+    "auto_webdav": "Wysyłaj automatycznie do WebDAV w tej sesji",
+    "auto_cloud_stop": "Wyłącz automatyczne wysyłanie do chmury",
+    "auto_enabled": "Automatyczne wysyłanie włączone na tę sesję",
+    "auto_failed": "Automatyczna kopia zapisów nie powiodła się",
+
     "title": "Lokalna kopia zapisów",
     "note": "Utwórz kopię po zamknięciu gry. Kopia zawiera tylko wykryte zapisy.",
     "create": "Twórz kopię",

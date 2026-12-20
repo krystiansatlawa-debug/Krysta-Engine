@@ -1,0 +1,148 @@
+//! Opt-in local snapshots after play, with optional session-only uploads.
+//! Remote backups are immutable. Restores always require explicit confirmation.
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use hydra_cloud_save::{ctx, krysta_backup, model::GameId};
+use hydra_launch::watcher::Lifecycle;
+use serde::{Deserialize, Serialize};
+
+const SETTINGS: &str = "krystaAutoBackup";
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Setting {
+    enabled: bool,
+    fingerprint: Option<String>,
+    backup_id: Option<String>,
+}
+
+#[derive(Clone)]
+pub enum Destination {
+    Google(Arc<Mutex<krysta_backup::google::Session>>),
+    WebDav { endpoint: String, user: String, password: String },
+}
+
+#[derive(Clone)]
+struct Session {
+    destination: Destination,
+    uploaded: Option<String>,
+}
+
+fn sessions() -> &'static Mutex<HashMap<GameId, Session>> {
+    static SESSIONS: OnceLock<Mutex<HashMap<GameId, Session>>> = OnceLock::new();
+    SESSIONS.get_or_init(Default::default)
+}
+
+fn busy() -> &'static Mutex<HashSet<GameId>> {
+    static BUSY: OnceLock<Mutex<HashSet<GameId>>> = OnceLock::new();
+    BUSY.get_or_init(Default::default)
+}
+
+pub fn enabled(game: &GameId) -> bool {
+    ctx::try_ctx().and_then(|ctx| ctx.db.get_in::<Setting>(SETTINGS, &game.level_key()))
+        .is_some_and(|s| s.enabled)
+}
+
+pub fn set_enabled(game: &GameId, enabled: bool) -> Result<(), String> {
+    let ctx = ctx::try_ctx().ok_or("Cloud save service unavailable")?;
+    let key = game.level_key();
+    let mut setting: Setting = ctx.db.get_in(SETTINGS, &key).unwrap_or_default();
+    setting.enabled = enabled;
+    ctx.db.put_in(SETTINGS, &key, &setting).map_err(|e| e.to_string())?;
+    if !enabled {
+        sessions().lock().unwrap_or_else(|e| e.into_inner()).remove(game);
+    }
+    Ok(())
+}
+
+pub fn has_destination(game: &GameId) -> bool {
+    sessions().lock().unwrap_or_else(|e| e.into_inner()).contains_key(game)
+}
+
+/// Called only after an explicit user action. Credentials are never persisted.
+pub fn set_destination(game: &GameId, destination: Destination) -> Result<(), String> {
+    set_enabled(game, true)?;
+    sessions().lock().unwrap_or_else(|e| e.into_inner()).insert(
+        game.clone(), Session { destination, uploaded: None },
+    );
+    Ok(())
+}
+
+pub fn clear_destination(game: &GameId) {
+    sessions().lock().unwrap_or_else(|e| e.into_inner()).remove(game);
+}
+
+fn run(game: &GameId) -> Result<(), String> {
+    let ctx = ctx::try_ctx().ok_or("Cloud save service unavailable")?;
+    let key = game.level_key();
+    let mut setting: Setting = ctx.db.get_in(SETTINGS, &key).unwrap_or_default();
+    if !setting.enabled || ctx.game_running(game) { return Ok(()); }
+    let fingerprint = krysta_backup::current_fingerprint(&ctx, game)?;
+    let id = if setting.fingerprint.as_ref() == Some(&fingerprint) {
+        setting.backup_id.clone().filter(|id| {
+            uuid::Uuid::parse_str(id).is_ok()
+                && ctx.user_data.join("KrystaBackups").join(id).join("manifest.json").is_file()
+        })
+    } else { None };
+    let id = match id {
+        Some(id) => id,
+        None => {
+            let path = krysta_backup::create(&ctx, game)?;
+            let id = path.file_name().and_then(|n| n.to_str()).ok_or("Invalid backup path")?.to_owned();
+            setting.fingerprint = Some(krysta_backup::backup_fingerprint(&path)?);
+            setting.backup_id = Some(id.clone());
+            // Preserve a setting change made while the snapshot was being created.
+            setting.enabled = ctx.db.get_in::<Setting>(SETTINGS, &key).is_some_and(|s| s.enabled);
+            ctx.db.put_in(SETTINGS, &key, &setting).map_err(|e| e.to_string())?;
+            id
+        }
+    };
+    if !enabled(game) { return Ok(()); }
+    let session = sessions().lock().unwrap_or_else(|e| e.into_inner()).get(game).cloned();
+    if let Some(session) = session {
+        if session.uploaded.as_ref() == Some(&id) { return Ok(()); }
+        match &session.destination {
+            Destination::Google(token) => {
+                let access = token.lock().map_err(|_| "Google session unavailable")?.access_token()?;
+                krysta_backup::google::upload(&ctx, game, &id, &access)?;
+            }
+            Destination::WebDav { endpoint, user, password } => {
+                krysta_backup::webdav::upload(&ctx, game, &id, endpoint, user, password)?;
+            }
+        }
+        // Do not mark a replacement destination as uploaded.
+        let mut all = sessions().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(current) = all.get_mut(game) {
+            let same = match (&current.destination, &session.destination) {
+                (Destination::Google(a), Destination::Google(b)) => Arc::ptr_eq(a, b),
+                (Destination::WebDav { endpoint: a, user: b, password: c },
+                 Destination::WebDav { endpoint: x, user: y, password: z }) => a == x && b == y && c == z,
+                _ => false,
+            };
+            if same { current.uploaded = Some(id); }
+        }
+    }
+    Ok(())
+}
+
+pub fn init() {
+    hydra_launch::watcher::add_lifecycle_hook(|event, key, _| {
+        if event != Lifecycle::Closed { return; }
+        let Some((shop, id)) = key.split_once(':') else { return };
+        let game = GameId::new(shop, id);
+        if !enabled(&game) { return; }
+        if !busy().lock().unwrap_or_else(|e| e.into_inner()).insert(game.clone()) { return; }
+        std::thread::spawn(move || {
+            let result = run(&game);
+            busy().lock().unwrap_or_else(|e| e.into_inner()).remove(&game);
+            if let Err(error) = result {
+                log::warn!("Krysta automatic backup failed for {}: {error}", game.level_key());
+                crate::ui_thread::invoke(move |_| {
+                    let title = crate::app::tr("krysta_backup.auto_failed").to_string();
+                    crate::services::notify::create_local("KRYSTA_BACKUP", &title, &game.level_key(), None, None);
+                });
+            }
+        });
+    });
+}

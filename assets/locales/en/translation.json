@@ -4052,6 +4052,15 @@
     "empty": "No patch announcements found."
   },
   "krysta_backup": {
+    "auto_note": "Krysta can back up changed saves after closing a game. Google or WebDAV uploads require separate activation each session. Restoring remains manual.",
+    "auto_on": "Enable automatic local backups",
+    "auto_off": "Disable automatic local backups",
+    "auto_google": "Automatically upload to Google this session",
+    "auto_webdav": "Automatically upload to WebDAV this session",
+    "auto_cloud_stop": "Stop automatic cloud uploads",
+    "auto_enabled": "Automatic uploads enabled for this session",
+    "auto_failed": "Automatic save backup failed",
+
     "title": "Local save backup",
     "note": "Create a backup after closing the game. Only discovered saves are included.",
     "create": "Create backup",

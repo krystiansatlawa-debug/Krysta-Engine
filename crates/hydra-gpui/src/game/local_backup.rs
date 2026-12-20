@@ -263,6 +263,40 @@ impl GamePage {
         cx.notify();
     }
 
+    fn toggle_auto_backup(&mut self, cx: &mut Context<Self>) {
+        use crate::services::krysta_auto_backup as auto;
+        let game = GameId::new(&self.route.shop, &self.route.object_id);
+        let result = auto::set_enabled(&game, !auto::enabled(&game));
+        self.local_backup_result = result.err().map(Err);
+        cx.notify();
+    }
+
+    fn enable_google_auto(&mut self, cx: &mut Context<Self>) {
+        use crate::services::krysta_auto_backup as auto;
+        let Some(token) = self.google_token.clone() else { return };
+        let game = GameId::new(&self.route.shop, &self.route.object_id);
+        self.google_result = Some(auto::set_destination(&game, auto::Destination::Google(token))
+            .map(|_| self.tr("krysta_backup.auto_enabled").to_string()));
+        cx.notify();
+    }
+
+    fn enable_webdav_auto(&mut self, cx: &mut Context<Self>) {
+        use crate::services::krysta_auto_backup as auto;
+        let endpoint = self.webdav_endpoint.read(cx).as_str().trim().to_owned();
+        let user = self.webdav_user.read(cx).as_str().trim().to_owned();
+        let password = self.webdav_password.read(cx).as_str().to_owned();
+        let game = GameId::new(&self.route.shop, &self.route.object_id);
+        let result = (|| {
+            if user.is_empty() || password.is_empty() {
+                return Err("Podaj użytkownika i hasło WebDAV".to_owned());
+            }
+            krysta_backup::webdav::validate_endpoint(&endpoint)?;
+            auto::set_destination(&game, auto::Destination::WebDav { endpoint, user, password })
+        })();
+        self.webdav_result = Some(result.map(|_| self.tr("krysta_backup.auto_enabled").to_string()));
+        cx.notify();
+    }
+
     pub(super) fn render_krysta_backup(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let mut panel = div()
             .flex()
@@ -297,6 +331,22 @@ impl GamePage {
                         self.tr("krysta_backup.create")
                     }),
             );
+        let game = GameId::new(&self.route.shop, &self.route.object_id);
+        let auto_enabled = crate::services::krysta_auto_backup::enabled(&game);
+        panel = panel.child(div().child(self.tr("krysta_backup.auto_note"))).child(
+            div().id("krysta-auto-backup").cursor_pointer().py(px(6.))
+                .on_click(cx.listener(|page, _, _, cx| page.toggle_auto_backup(cx)))
+                .child(self.tr(if auto_enabled { "krysta_backup.auto_off" } else { "krysta_backup.auto_on" })),
+        );
+        if crate::services::krysta_auto_backup::has_destination(&game) {
+            panel = panel.child(div().id("krysta-auto-cloud-stop").cursor_pointer().py(px(6.))
+                .on_click(cx.listener(|page, _, _, cx| {
+                    let game = GameId::new(&page.route.shop, &page.route.object_id);
+                    crate::services::krysta_auto_backup::clear_destination(&game);
+                    cx.notify();
+                }))
+                .child(self.tr("krysta_backup.auto_cloud_stop")));
+        }
         panel = panel.child(
             div()
                 .id("krysta-list-backups")
@@ -345,6 +395,11 @@ impl GamePage {
                         .on_click(cx.listener(|page, _, _, cx| page.google_transfer(None, cx)))
                         .child(self.tr("krysta_backup.google_download")),
                 );
+            if self.google_token.is_some() {
+                panel = panel.child(div().id("google-auto-upload").cursor_pointer().py(px(6.))
+                    .on_click(cx.listener(|page, _, _, cx| page.enable_google_auto(cx)))
+                    .child(self.tr("krysta_backup.auto_google")));
+            }
             if let Some(result) = &self.google_result {
                 panel = panel.child(div().child(match result {
                     Ok(message) => message.clone(),
@@ -398,6 +453,9 @@ impl GamePage {
                         .on_click(cx.listener(|page, _, _, cx| page.webdav_transfer(None, cx)))
                         .child(self.tr("krysta_backup.webdav_download")),
                 );
+            panel = panel.child(div().id("webdav-auto-upload").cursor_pointer().py(px(6.))
+                .on_click(cx.listener(|page, _, _, cx| page.enable_webdav_auto(cx)))
+                .child(self.tr("krysta_backup.auto_webdav")));
             if let Some(result) = &self.webdav_result {
                 panel = panel.child(div().child(match result {
                     Ok(message) => message.clone(),

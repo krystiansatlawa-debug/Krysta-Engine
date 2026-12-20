@@ -14,6 +14,10 @@ use std::path::Path;
 const MAX_MANIFEST: u64 = 16 * 1024 * 1024;
 const MAX_FILE: u64 = 8 * 1024 * 1024 * 1024;
 
+pub fn validate_endpoint(raw: &str) -> Result<(), String> {
+    base_url(raw).map(|_| ())
+}
+
 fn base_url(raw: &str) -> Result<Url, String> {
     let mut url = Url::parse(raw.trim()).map_err(|_| "Nieprawidłowy adres WebDAV")?;
     if url.scheme() != "https"

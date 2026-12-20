@@ -287,3 +287,38 @@ pub mod webdav;
 
 #[path = "krysta_google.rs"]
 pub mod google;
+
+/// Stable content identity for an automatic backup, independent of file order
+/// and backup creation time.
+fn fingerprint<'a>(files: impl Iterator<Item = (&'a str, &'a str, u64)>) -> String {
+    let mut files: Vec<_> = files.collect();
+    files.sort_unstable();
+    let data = serde_json::to_vec(&files).unwrap_or_default();
+    format!("{:x}", Sha256::digest(data))
+}
+
+pub fn current_fingerprint(ctx: &Ctx, game: &GameId) -> Result<String, String> {
+    if ctx.game_running(game) { return Err("Game is running".into()); }
+    let context = context::game_context(ctx, game, None).map_err(|e| e.to_string())?;
+    let snap = snapshot::build(ctx, game, &context, None, &[], None).map_err(|e| e.to_string())?;
+    if snap.source_files.is_empty() { return Err("No saves found".into()); }
+    Ok(fingerprint(snap.source_files.iter().map(|f|
+        (f.absolute_path.as_str(), f.hash.as_str(), f.size_bytes))))
+}
+
+pub fn backup_fingerprint(dir: &Path) -> Result<String, String> {
+    let manifest = read_manifest(dir)?;
+    Ok(fingerprint(manifest.files.iter().map(|f|
+        (f.original_path.as_str(), f.sha256.as_str(), f.size_bytes))))
+}
+
+#[cfg(test)]
+mod fingerprint_tests {
+    use super::*;
+    #[test]
+    fn fingerprint_ignores_order_but_detects_changes() {
+        let a = fingerprint([("a", "1", 2), ("b", "2", 3)].into_iter());
+        assert_eq!(a, fingerprint([("b", "2", 3), ("a", "1", 2)].into_iter()));
+        assert_ne!(a, fingerprint([("a", "3", 2), ("b", "2", 3)].into_iter()));
+    }
+}

@@ -70,7 +70,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: krysta-v5.0.5-rc.${{ github.run_number }}
+          TAG: krysta-v5.0.6-rc.${{ github.run_number }}
           SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
