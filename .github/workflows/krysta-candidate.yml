@@ -78,3 +78,5 @@ jobs:
           gh release create "$TAG" dist/*.zip dist/SHA256SUMS.txt \
             --target "$SHA" --draft --prerelease --title "Krysta $TAG" \
             --notes "Windows release candidate. Automated workspace tests and package checks passed. Real-account and installation testing remain outstanding."
+
+# Rebuild after enabling serde for Windows patch watches.
