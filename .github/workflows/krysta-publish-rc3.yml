@@ -1,0 +1,32 @@
+name: Publish verified Krysta RC 3
+
+on:
+  push:
+    branches:
+      - migration/krysta-hydra-5.0.2
+    paths:
+      - .github/workflows/krysta-publish-rc3.yml
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Verify the tested build and publish its prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: "50479141870"
+          SHA: 73d2e8d1216d9ee2acbb5d31241f15bc2adc42e0
+          TAG: krysta-v5.0.2-rc.3
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/actions/runs/$RUN" > run.json
+          jq -e --arg sha "$SHA" '.head_sha == $sha and .status == "completed" and .conclusion == "success"' run.json >/dev/null
+          gh release view "$TAG" --json isDraft,targetCommitish,assets > release.json
+          jq -e --arg sha "$SHA" '.isDraft and .targetCommitish == $sha and ([.assets[].name] | any(endswith(".zip"))) and ([.assets[].name] | index("SHA256SUMS.txt") != null)' release.json >/dev/null
+          gh release edit "$TAG" --draft=false --prerelease \
+            --notes "Windows x64 release candidate. Workspace tests and portable package checks passed on Windows and Linux. Real-account sign-in and installation migration still need manual verification. Automatic updates are disabled pending a dedicated Krysta feed."

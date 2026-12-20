@@ -1,0 +1,33 @@
+name: Publish Krysta 5.0.5
+on:
+  push:
+    branches: [migration/krysta-hydra-5.0.2]
+    paths: [.github/workflows/krysta-publish-5-0-5.yml]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Verify tested candidate and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: "50596716186"
+          SHA: "f14c5a8ac2c7e36eda94f6e47d969b6c7b397c86"
+          CANDIDATE: "krysta-v5.0.5-rc.7"
+          TAG: "krysta-v5.0.5"
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/actions/runs/$RUN" --jq .head_sha)" = "$SHA"
+          test "$(gh api "repos/$GH_REPO/actions/runs/$RUN" --jq .conclusion)" = success
+          test "$(gh release view "$CANDIDATE" --json targetCommitish --jq .targetCommitish)" = "$SHA"
+          mkdir dist
+          gh release download "$CANDIDATE" --dir dist
+          sha256sum -c dist/SHA256SUMS.txt
+          test "$(find dist -name 'Krysta-5.0.5-*-windows-x64.zip' | wc -l)" -eq 1
+          (cd dist && sha256sum *.zip > SHA256SUMS.txt)
+          gh release create "$TAG" dist/*.zip dist/SHA256SUMS.txt --target "$SHA" \
+            --title "Krysta 5.0.5" \
+            --notes "Adds local Steam update status, installed build history and update notifications for watched games. Steam client manifest state is used; this does not query the latest public depot. Automated Windows workspace tests and packaging passed. Real-account sign-in and migration on your installation still require verification. Some legacy features remain partially migrated."
