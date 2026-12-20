@@ -89,3 +89,5 @@ pub mod krysta_rockstar;
 pub mod krysta_ubisoft;
 
 pub mod krysta_recovery;
+
+pub mod krysta_patch_watch;

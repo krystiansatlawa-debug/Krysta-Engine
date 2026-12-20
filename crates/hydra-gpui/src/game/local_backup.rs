@@ -141,7 +141,7 @@ impl GamePage {
                 page.local_backup_busy = false;
                 match result {
                     Ok(token) => {
-                        page.google_token = Some(token);
+                        page.google_token = Some(std::sync::Arc::new(std::sync::Mutex::new(token)));
                         page.google_result =
                             Some(Ok(page.tr("krysta_backup.google_connected").to_string()));
                     }
@@ -169,15 +169,16 @@ impl GamePage {
         cx.notify();
         let (tx, rx) = futures::channel::oneshot::channel();
         std::thread::spawn(move || {
-            let result = ctx::try_ctx()
-                .ok_or_else(|| "Cloud save service unavailable".to_string())
-                .and_then(|ctx| {
-                    if upload.is_some() {
-                        krysta_backup::google::upload(&ctx, &game, &id, &token)
-                    } else {
-                        krysta_backup::google::download(&ctx, &game, &id, &token)
-                    }
-                });
+            let result = (|| {
+                let access = token.lock().map_err(|_| "Błąd sesji Google".to_string())?
+                    .access_token()?;
+                let ctx = ctx::try_ctx().ok_or_else(|| "Cloud save service unavailable".to_string())?;
+                if upload.is_some() {
+                    krysta_backup::google::upload(&ctx, &game, &id, &access)
+                } else {
+                    krysta_backup::google::download(&ctx, &game, &id, &access)
+                }
+            })();
             let _ = tx.send(result);
         });
         cx.spawn(async move |page, cx| {

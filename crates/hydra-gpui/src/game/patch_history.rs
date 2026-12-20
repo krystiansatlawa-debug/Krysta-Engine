@@ -117,6 +117,22 @@ impl GamePage {
                         self.tr("krysta_patches.refresh")
                     }),
             );
+        let watching = crate::services::krysta_patch_watch::enabled(&crate::app::db(), &id);
+        let watch_id = id.clone();
+        let title = self.title.to_string();
+        panel = panel.child(
+            div().id("krysta-patches-watch").cursor_pointer().py(px(6.))
+                .text_color(hex(theme::BODY))
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    let db = crate::app::db();
+                    let old = crate::services::krysta_patch_watch::enabled(&db, &watch_id);
+                    if let Err(error) = crate::services::krysta_patch_watch::set_enabled(&db, &watch_id, &title, !old) {
+                        log::warn!("Could not save patch watch: {error}");
+                    }
+                    cx.notify();
+                }))
+                .child(self.tr(if watching { "krysta_patches.watch_off" } else { "krysta_patches.watch_on" })),
+        );
         if self.patch_error {
             panel = panel.child(div().child(self.tr("krysta_patches.error")));
         }

@@ -484,7 +484,7 @@ pub struct GamePage {
     google_open: bool,
     google_config: gpui::Entity<gpui_elements::editable_text::EditableTextState>,
     google_id: gpui::Entity<gpui_elements::editable_text::EditableTextState>,
-    google_token: Option<String>,
+    google_token: Option<std::sync::Arc<std::sync::Mutex<hydra_cloud_save::krysta_backup::google::Session>>>,
     google_result: Option<Result<String, String>>,
     webdav_open: bool,
     webdav_endpoint: gpui::Entity<gpui_elements::editable_text::EditableTextState>,

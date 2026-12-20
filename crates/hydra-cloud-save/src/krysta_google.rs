@@ -96,7 +96,8 @@ pub fn start(path: &str) -> Result<Attempt, String> {
         ("state", state.as_str()),
         ("code_challenge", challenge.as_str()),
         ("code_challenge_method", "S256"),
-        ("access_type", "online"),
+        ("access_type", "offline"),
+        ("prompt", "consent"),
     ]);
     Ok(Attempt {
         listener,
@@ -142,7 +143,49 @@ fn callback_code(request: &str, state: &str) -> Result<String, String> {
         .filter(|c| !c.is_empty())
         .ok_or_else(|| "Brak kodu OAuth".into())
 }
-pub fn finish(attempt: Attempt) -> Result<String, String> {
+/// Session credentials never leave memory. Refresh tokens are optional on
+/// Google's response, so a session can still be used until its access token expires.
+pub struct Session {
+    client: Desktop,
+    access: String,
+    refresh: Option<String>,
+    expires: Instant,
+}
+
+fn token_expiry(data: &Value) -> Instant {
+    let seconds = data.get("expires_in").and_then(Value::as_u64).unwrap_or(3600).min(86400);
+    Instant::now() + Duration::from_secs(seconds.saturating_sub(60))
+}
+
+impl Session {
+    pub fn access_token(&mut self) -> Result<String, String> {
+        if Instant::now() < self.expires { return Ok(self.access.clone()); }
+        let refresh = self.refresh.as_deref().ok_or("Zaloguj się ponownie do Google")?;
+        let body = encoded(&[
+            ("client_id", &self.client.client_id),
+            ("client_secret", &self.client.client_secret),
+            ("refresh_token", refresh),
+            ("grant_type", "refresh_token"),
+        ]);
+        let response = http()?.post(TOKEN)
+            .header("Content-Type", "application/x-www-form-urlencoded").body(body)
+            .send().map_err(|_| "Błąd połączenia OAuth")?;
+        if !response.status().is_success() {
+            return Err("Sesja Google wygasła. Zaloguj się ponownie.".into());
+        }
+        let data: Value = response.json().map_err(|_| "Nieprawidłowa odpowiedź OAuth")?;
+        let access = data["access_token"].as_str().filter(|s| !s.is_empty())
+            .ok_or("Brak tokenu Google")?.to_owned();
+        if let Some(token) = data["refresh_token"].as_str().filter(|s| !s.is_empty()) {
+            self.refresh = Some(token.to_owned());
+        }
+        self.expires = token_expiry(&data);
+        self.access = access.clone();
+        Ok(access)
+    }
+}
+
+pub fn finish(attempt: Attempt) -> Result<Session, String> {
     let deadline = Instant::now() + Duration::from_secs(180);
     let code = loop {
         if Instant::now() > deadline {
@@ -205,11 +248,14 @@ pub fn finish(attempt: Attempt) -> Result<String, String> {
     let data: Value = response
         .json()
         .map_err(|_| "Nieprawidłowa odpowiedź OAuth")?;
-    data["access_token"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .ok_or_else(|| "Brak tokenu Google".into())
+    let access = data["access_token"].as_str().filter(|s| !s.is_empty())
+        .ok_or("Brak tokenu Google")?.to_owned();
+    Ok(Session {
+        client: attempt.client,
+        access,
+        refresh: data["refresh_token"].as_str().filter(|s| !s.is_empty()).map(str::to_owned),
+        expires: token_expiry(&data),
+    })
 }
 
 fn checked(
@@ -433,10 +479,17 @@ mod tests {
             }
         });
         assert_eq!(
-            finish(attempt).unwrap_err(),
+            finish(attempt).err().unwrap(),
             "Autoryzacja Google została odrzucona"
         );
         sender.join().unwrap();
+    }
+    #[test]
+    fn token_expiry_reserves_refresh_margin() {
+        let start = Instant::now();
+        let expiry = token_expiry(&json!({"expires_in": 120}));
+        assert!(expiry >= start + Duration::from_secs(60));
+        assert!(expiry < start + Duration::from_secs(62));
     }
     #[test]
     fn checks_callback_state_and_rejects_duplicates() {

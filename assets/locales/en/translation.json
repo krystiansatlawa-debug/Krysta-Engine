@@ -4035,6 +4035,10 @@
     "later": "Maybe later"
   },
   "krysta_patches": {
+    "watch_on": "Enable background monitoring",
+    "watch_off": "Disable background monitoring",
+    "new_patch": "New patch",
+
     "title": "Patch history",
     "note": "Steam announcements do not indicate whether your installation needs an update.",
     "refresh": "Check announcements",

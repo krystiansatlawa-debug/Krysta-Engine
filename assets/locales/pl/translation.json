@@ -2014,6 +2014,10 @@
     "later": "Może później"
   },
   "krysta_patches": {
+    "watch_on": "Włącz monitorowanie w tle",
+    "watch_off": "Wyłącz monitorowanie w tle",
+    "new_patch": "Nowy patch",
+
     "title": "Historia patchy",
     "note": "Ogłoszenia Steam nie potwierdzają dostępności aktualizacji lokalnej instalacji.",
     "refresh": "Sprawdź ogłoszenia",

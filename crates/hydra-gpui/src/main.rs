@@ -393,6 +393,7 @@ fn main() {
             services::steam_sessions::init();
             services::achievements::init(cx);
             services::cloud_saves::init();
+            services::krysta_patch_watch::init();
             services::achievement_export::init();
             services::save_stats::init();
             services::classics::install(cx);
