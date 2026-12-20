@@ -1353,6 +1353,22 @@ impl Sidebar {
                     }),
                 )
             })
+            .when(signed_in && crate::screenshot_ui::enabled(), |d| {
+                let user_id = crate::app::session(cx).read(cx).user_id.to_string();
+                let pl = crate::app::i18n().language().starts_with("pl");
+                d.child(menu_item(
+                    "multimedia",
+                    svg().path(icon("image")).size(px(16.)).flex_none()
+                        .text_color(menu_icon_color(false)).into_any_element(),
+                    if pl { "Multimedia".into() } else { "Media".into() },
+                    false,
+                    0.0,
+                ).on_click(cx.listener(move |_, _, _, cx| {
+                    if !user_id.is_empty() {
+                        cx.emit(NavEvent::Navigate(format!("/profile/{user_id}?tab=screenshots")));
+                    }
+                })));
+            })
             .child(entry(
                 "settings",
                 glyph_el("gear", RouteName::Settings),

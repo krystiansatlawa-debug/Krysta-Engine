@@ -62,6 +62,11 @@ fn resolve_stored_mode_for_shop(
 /// sync).
 pub fn read_mode(db: &hydra_db::Db, object_id: &str, shop: &str) -> Mode {
     let key = hydra_db::keys::game(shop, object_id);
+    let provider = db.get_in::<String>("krystaCloudProvider", &key)
+        .or_else(|| db.get::<String>("krystaDefaultCloudProvider"));
+    if provider.as_deref() == Some("google") {
+        return Mode::Disabled;
+    }
     let stored_v2: Option<bool> = db
         .get_in::<Value>(hydra_db::keys::CLOUD_SAVE_AUTOMATIC_SYNC_SETTINGS, &key)
         .and_then(|v| v.as_bool());
@@ -114,23 +119,28 @@ fn persist_mode(ctx: &Ctx, game: &GameId, mode: Mode) -> Result<()> {
     Ok(())
 }
 
+/// Validate an explicit request to enable Hydra's cloud provider.
+pub fn validate_enable(ctx: &Ctx, game: &GameId) -> Result<()> {
+    let record = ctx.cloud_save_game(game);
+    let platform = record.as_ref().and_then(|g| g.get("platform"))
+        .and_then(Value::as_str);
+    if record.is_none()
+        || !eligibility::is_v2_eligible(&game.shop, platform, &game.object_id)
+    {
+        return fail("cloud_save_v2_not_available");
+    }
+    ctx.assert_subscription()
+}
+
 pub fn set_enabled(ctx: &Ctx, game: &GameId, enabled: bool) -> Result<bool> {
     if enabled {
-        // The game must have a record and be eligible for v2.
-        let record = ctx.cloud_save_game(game);
-        let platform = record.as_ref().and_then(|g| {
-            g.get("platform")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        });
-        if record.is_none()
-            || !eligibility::is_v2_eligible(&game.shop, platform.as_deref(), &game.object_id)
-        {
-            return fail("cloud_save_v2_not_available");
+        let provider: Option<String> = ctx.db.get_in("krystaCloudProvider", &game.level_key())
+            .or_else(|| ctx.db.get::<String>("krystaDefaultCloudProvider"));
+        if provider.as_deref() == Some("google") {
+            return fail("Switch the save provider to Hydra Cloud first");
         }
-        ctx.assert_subscription()?;
+        validate_enable(ctx, game)?;
     }
-    // v2 and disabled are the only modes.
     persist_mode(ctx, game, if enabled { Mode::V2 } else { Mode::Disabled })?;
     Ok(enabled)
 }

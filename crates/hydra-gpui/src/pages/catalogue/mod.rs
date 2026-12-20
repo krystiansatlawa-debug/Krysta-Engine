@@ -10,6 +10,7 @@ pub(crate) mod data;
 mod items;
 mod onboarding;
 mod rail;
+mod steam;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -72,6 +73,9 @@ pub struct Section {
 
 pub struct CataloguePage {
     scroll: ScrollArea,
+    steam_live: bool,
+    steam: steam::SteamState,
+    steam_task: Option<Task<()>>,
     pub(crate) filters: Filters,
     page: usize,
     mode: Mode,
@@ -184,9 +188,24 @@ impl CataloguePage {
             ));
             sections.insert(k, Self::new_section(search));
         }
+        let steam = steam::SteamState::new(cx);
+        subscriptions.push(cx.subscribe(&steam.query, |page: &mut Self, state, _: &TextChanged, cx| {
+            let query = state.read(cx).as_str().chars().take(200).collect::<String>();
+            if page.steam.query_text != query {
+                page.steam.query_text = query;
+                page.steam.offset = 0;
+                if page.steam.view == hydra_core::steam_catalogue::View::Played || !page.steam.query_text.is_empty() {
+                    page.steam.view = hydra_core::steam_catalogue::View::All;
+                }
+                if page.steam_live { page.steam_refresh(true, cx); }
+            }
+        }));
         let release = Self::new_section(crate::components::text_field::text_state(cx));
         let mut page = CataloguePage {
             scroll: ScrollArea::new(),
+            steam_live: true,
+            steam,
+            steam_task: None,
             filters: Filters::initial(),
             page: 1,
             mode: Mode::Modern,
@@ -231,9 +250,6 @@ impl CataloguePage {
             retired: Vec::new(),
             _subscriptions: subscriptions,
         };
-        page.load_lists(cx);
-        page.refresh(cx);
-        page.schedule_onboarding(cx);
         page
     }
 
@@ -266,6 +282,10 @@ impl CataloguePage {
         // onboarding shows once the page is on screen
         self.on_screen = true;
         self.reset_onboarding();
+        if self.steam_live {
+            cx.notify();
+            return;
+        }
         self.schedule_onboarding(cx);
         self.sources = data::download_sources(&app::db());
         self.lists_version += 1;
@@ -295,6 +315,8 @@ impl CataloguePage {
     /// Leaving: covers leave the GPU atlas (they load again on return).
     pub fn release(&mut self, window: &mut Window) {
         self.on_screen = false;
+        self.steam.release(&mut self.retired);
+        self.steam_task = None;
         for item in &mut self.results {
             if let Some(i) = item.cover.take() {
                 let _ = window.drop_image(i);
@@ -314,11 +336,24 @@ impl CataloguePage {
 
     /// The catalogue's title search (the title bar's text on this page).
     pub fn title(&self) -> String {
-        self.filters.title.clone()
+        if self.steam_live { self.steam.query_text.clone() } else { self.filters.title.clone() }
     }
 
     /// The title bar's search on this page (catalogue filters.title).
     pub fn set_title(&mut self, title: &str, cx: &mut Context<Self>) {
+        if self.steam_live {
+            if self.steam.query_text != title {
+                self.steam.query_text = title.chars().take(200).collect();
+                let text = self.steam.query_text.clone();
+                self.steam.query.update(cx, |field, cx| field.emplace(&text, cx));
+                self.steam.offset = 0;
+                if self.steam.view == hydra_core::steam_catalogue::View::Played || !text.is_empty() {
+                    self.steam.view = hydra_core::steam_catalogue::View::All;
+                }
+                self.steam_refresh(true, cx);
+            }
+            return;
+        }
         if self.filters.title != title {
             self.filters.title = title.to_string();
             self.page = 1;
@@ -328,6 +363,8 @@ impl CataloguePage {
 
     /// `/catalogue?downloadSourceFingerprint=…` from Settings.
     pub fn show_download_source(&mut self, fingerprint: &str, cx: &mut Context<Self>) {
+        self.steam_live = false;
+        self.load_lists(cx);
         self.mode = Mode::Modern;
         self.filters.clear_categories();
         self.filters.download_source_fingerprints = vec![fingerprint.to_string()];
@@ -1003,6 +1040,9 @@ impl CataloguePage {
 
 impl Render for CataloguePage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.steam_live {
+            return self.render_steam(window, cx);
+        }
         let now = Instant::now();
         for image in self.retired.drain(..) {
             let _ = window.drop_image(image);
@@ -1019,6 +1059,7 @@ impl Render for CataloguePage {
         } else {
             container
         };
+        let source_toggle = self.source_toggle(cx);
         let header = self.header(window, cx);
         let results = items::results(self, now, container, cx);
         let rail = rail::rail(self, now, window, cx);
@@ -1090,6 +1131,7 @@ impl Render for CataloguePage {
             .flex()
             .flex_col()
             .gap(px(16.))
+            .child(source_toggle)
             .child(header)
             .child(content);
         if self.animating(now) {
@@ -1132,6 +1174,7 @@ impl Render for CataloguePage {
             .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(rail::on_drag_end))
             .child(scrolled)
             .children(onboarding)
+            .into_any_element()
     }
 }
 

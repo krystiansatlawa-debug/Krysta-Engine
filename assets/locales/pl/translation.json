@@ -2031,6 +2031,16 @@
     "empty": "Nie znaleziono ogłoszeń o patchach."
   },
   "krysta_backup": {
+    "google_switch_warning": "Synchronizacja Hydra dla tej gry zostanie wyłączona. Google będzie wysyłać lokalne kopie po zamknięciu gry. Jeśli masz nowsze zapisy w Hydra Cloud, najpierw je pobierz i przywróć. Krysta nie przeniesie ich automatycznie.",
+    "provider": "Dostawca zapisów dla tej gry",
+    "provider_google": "Wybrano Google Drive",
+    "provider_hydra": "Wybrano Hydra Cloud jako domyślną chmurę",
+    "google_provider_note": "Google wysyła kopie po zamknięciu gry. Po restarcie połącz konto ponownie. Pobieranie i przywracanie są ręczne.",
+    "select_google_note": "Aby przełączyć na Google Drive, otwórz Google Drive, zaloguj się i wybierz tego dostawcę. Wtedy synchronizacja Hydra dla tej gry zostanie wyłączona.",
+    "select_google": "Wybierz Google Drive dla tej gry",
+    "select_hydra": "Przełącz na Hydra Cloud",
+    "hydra_selected": "Włączono Hydra Cloud dla tej gry",
+
     "auto_note": "Po zamknięciu gry Krysta może tworzyć kopie zmienionych zapisów. Wysyłanie do Google lub WebDAV wymaga osobnego włączenia na bieżącą sesję. Przywracanie pozostaje ręczne.",
     "auto_on": "Włącz automatyczne kopie lokalne",
     "auto_off": "Wyłącz automatyczne kopie lokalne",

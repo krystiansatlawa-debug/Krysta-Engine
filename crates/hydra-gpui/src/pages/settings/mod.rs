@@ -1052,6 +1052,27 @@ impl SettingsPage {
                         div().flex().child(language_select),
                     )),
             )
+            .child({
+                let pl = app::i18n().language().starts_with("pl");
+                let provider = app::db().get::<String>("krystaDefaultCloudProvider").unwrap_or_else(|| "hydra".into());
+                let mut row = group(if pl { "Zapisy w chmurze".into() } else { "Cloud saves".into() });
+                row = row.child(div().text_size(px(13.)).child(if pl {
+                    "Domyślny dostawca dla gier bez własnego wyboru. Google wyłącza ich synchronizację Hydra i wymaga połączenia w menu gry."
+                } else {
+                    "Default provider for games without an override. Google disables their Hydra sync and requires connecting in each game's menu."
+                }));
+                for (id, label) in [("hydra", "Hydra Cloud"), ("google", "Google Drive")] {
+                    row = row.child(button(("default-cloud-provider", if id == "hydra" { 0 } else { 1 }), ButtonTheme::Outline)
+                        .label(if provider == id { format!("✓ {label}") } else { label.to_string() })
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            if let Err(error) = app::db().put("krystaDefaultCloudProvider", &id) {
+                                log::warn!("Cloud provider preference: {error}");
+                            }
+                            cx.notify();
+                        })));
+                }
+                row
+            })
             .child(
                 group(tr("settings.startup_behavior"))
                     .child(self.check(

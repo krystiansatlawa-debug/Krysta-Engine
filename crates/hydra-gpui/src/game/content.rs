@@ -79,11 +79,11 @@ impl GamePage {
         let container = page - 9.0 - 48.0;
         // custom games have no sidebar
         if self.route.shop == "custom" {
-            return (0.0, container, container.min(800.0));
+            return (0.0, container, container);
         }
         let sidebar = (container * 0.28).clamp(280.0, 380.0);
         let content = container - 24.0 - sidebar;
-        let column = content.min(800.0);
+        let column = content;
         (sidebar, content, column)
     }
 
@@ -205,7 +205,6 @@ impl GamePage {
             None
         };
         let patches = self.render_krysta_patches(cx);
-        let backup = self.render_krysta_backup(cx);
         let recording = self.render_krysta_recording(cx);
         let rockstar = self.render_krysta_rockstar(cx);
         let ubisoft = self.render_krysta_ubisoft(cx);
@@ -213,7 +212,7 @@ impl GamePage {
         let prompt = self.render_review_prompt(column, now, cx);
         let _ = content_w;
 
-        // .game-details__description-content: gap 12px, the 800px column, centered
+        // The game content fills the space beside the right-hand sidebar.
         div()
             .relative()
             .flex_1()
@@ -227,7 +226,7 @@ impl GamePage {
             })
             .flex()
             .flex_col()
-            .items_center()
+            .items_start()
             .gap(px(12.))
             .when(show_header, |d| d.child(header))
             .children(prompt)
@@ -236,7 +235,6 @@ impl GamePage {
             .children(rockstar.map(|p| div().w(px(column)).child(p)))
             .children(ubisoft.map(|p| div().w(px(column)).child(p)))
             .child(div().w(px(column)).child(recording))
-            .child(div().w(px(column)).child(backup))
             .children(patches.map(|p| div().w(px(column)).child(p)))
             .children(similar.map(|s| div().w(px(column)).child(s)))
             .children(reviews.map(|r| track_bounds(div().w(px(column)).child(r), &reviews_anchor)))

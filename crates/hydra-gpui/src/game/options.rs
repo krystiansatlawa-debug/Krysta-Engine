@@ -163,6 +163,7 @@ fn categories(shop: &str, object_id: &str) -> Vec<(&'static str, &'static str, S
         "image",
         tr("game_details.settings_category_customization"),
     ));
+    list.push(("krysta_cloud", "cloud", if crate::pages::catalogue::language() == "pl" { "Zapisy w chmurze".into() } else { "Cloud saves".into() }));
     // the cloud categories (both Hydra Cloud categories are labelled
     // "Hydra Cloud": a game never has both)
     for id in visibility::cloud_categories(cloud_availability(shop, object_id)) {
@@ -1365,6 +1366,8 @@ impl GamePage {
                 .into_any_element(),
             // Hydra Cloud: the title, the description, the panel (the
             // header's lines 4px apart, the description at 20px)
+            "krysta_cloud" => div().flex().flex_col().gap(px(16.))
+                .child(self.render_krysta_backup(cx)).into_any_element(),
             "hydra_cloud" => div()
                 .flex()
                 .flex_col()

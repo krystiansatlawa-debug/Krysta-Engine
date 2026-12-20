@@ -272,11 +272,33 @@ impl GamePage {
     }
 
     fn enable_google_auto(&mut self, cx: &mut Context<Self>) {
-        use crate::services::krysta_auto_backup as auto;
+        use crate::components::modal::{self, Confirm};
         let Some(token) = self.google_token.clone() else { return };
         let game = GameId::new(&self.route.shop, &self.route.object_id);
-        self.google_result = Some(auto::set_destination(&game, auto::Destination::Google(token))
-            .map(|_| self.tr("krysta_backup.auto_enabled").to_string()));
+        let page = cx.entity().downgrade();
+        let confirm = Confirm::new(
+            self.tr("krysta_backup.select_google"),
+            self.tr("krysta_backup.google_switch_warning"),
+            self.tr("krysta_backup.select_google"),
+            self.tr("krysta_auth.cancel"),
+            false,
+            move |_, cx| {
+                let result = crate::services::krysta_auto_backup::select_google(&game, token);
+                let _ = page.update(cx, |page, cx| {
+                    page.google_result = Some(result.map(|_| page.tr("krysta_backup.auto_enabled").to_string()));
+                    cx.notify();
+                });
+            },
+        );
+        modal::confirm(confirm, cx);
+    }
+
+    fn select_hydra_cloud(&mut self, cx: &mut Context<Self>) {
+        let game = GameId::new(&self.route.shop, &self.route.object_id);
+        self.local_backup_result = Some(
+            crate::services::krysta_auto_backup::select_hydra(&game)
+                .map(|_| self.tr("krysta_backup.hydra_selected").to_string()),
+        );
         cx.notify();
     }
 
@@ -287,6 +309,9 @@ impl GamePage {
         let password = self.webdav_password.read(cx).as_str().to_owned();
         let game = GameId::new(&self.route.shop, &self.route.object_id);
         let result = (|| {
+            if auto::google_selected(&game) {
+                return Err("Najpierw przełącz dostawcę na Hydra Cloud.".to_owned());
+            }
             if user.is_empty() || password.is_empty() {
                 return Err("Podaj użytkownika i hasło WebDAV".to_owned());
             }
@@ -332,6 +357,22 @@ impl GamePage {
                     }),
             );
         let game = GameId::new(&self.route.shop, &self.route.object_id);
+        let google_selected = crate::services::krysta_auto_backup::google_selected(&game);
+        panel = panel
+            .child(div().child(self.tr("krysta_backup.provider")))
+            .child(div().child(self.tr(if google_selected {
+                "krysta_backup.provider_google"
+            } else {
+                "krysta_backup.provider_hydra"
+            })));
+        if google_selected {
+            panel = panel.child(div().child(self.tr("krysta_backup.google_provider_note")))
+                .child(div().id("krysta-provider-hydra").cursor_pointer().py(px(6.))
+                    .on_click(cx.listener(|page, _, _, cx| page.select_hydra_cloud(cx)))
+                    .child(self.tr("krysta_backup.select_hydra")));
+        } else {
+            panel = panel.child(div().child(self.tr("krysta_backup.select_google_note")));
+        }
         let auto_enabled = crate::services::krysta_auto_backup::enabled(&game);
         panel = panel.child(div().child(self.tr("krysta_backup.auto_note"))).child(
             div().id("krysta-auto-backup").cursor_pointer().py(px(6.))
@@ -398,7 +439,7 @@ impl GamePage {
             if self.google_token.is_some() {
                 panel = panel.child(div().id("google-auto-upload").cursor_pointer().py(px(6.))
                     .on_click(cx.listener(|page, _, _, cx| page.enable_google_auto(cx)))
-                    .child(self.tr("krysta_backup.auto_google")));
+                    .child(self.tr("krysta_backup.select_google")));
             }
             if let Some(result) = &self.google_result {
                 panel = panel.child(div().child(match result {

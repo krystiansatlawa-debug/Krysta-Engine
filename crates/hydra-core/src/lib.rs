@@ -78,3 +78,5 @@ pub mod uplay_setup;
 pub mod wine;
 
 pub mod krysta_patches;
+
+pub mod steam_catalogue;

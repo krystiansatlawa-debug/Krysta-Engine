@@ -4052,6 +4052,16 @@
     "empty": "No patch announcements found."
   },
   "krysta_backup": {
+    "google_switch_warning": "Hydra sync for this game will be disabled. Google will upload local backups after play. If Hydra Cloud has newer saves, download and restore them first. Krysta will not transfer them automatically.",
+    "provider": "Save provider for this game",
+    "provider_google": "Google Drive selected",
+    "provider_hydra": "Hydra Cloud is the default provider",
+    "google_provider_note": "Google uploads backups after play. Reconnect after restarting. Downloads and restores are manual.",
+    "select_google_note": "Open Google Drive, sign in and select it to switch providers. Hydra sync for this game will be disabled.",
+    "select_google": "Select Google Drive for this game",
+    "select_hydra": "Switch to Hydra Cloud",
+    "hydra_selected": "Hydra Cloud enabled for this game",
+
     "auto_note": "Krysta can back up changed saves after closing a game. Google or WebDAV uploads require separate activation each session. Restoring remains manual.",
     "auto_on": "Enable automatic local backups",
     "auto_off": "Disable automatic local backups",

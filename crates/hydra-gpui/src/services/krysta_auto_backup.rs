@@ -69,6 +69,62 @@ pub fn set_destination(game: &GameId, destination: Destination) -> Result<(), St
     Ok(())
 }
 
+/// The preferred provider is stored per game. Google credentials remain
+/// session-only and must be reconnected after restarting the launcher.
+pub fn google_selected(game: &GameId) -> bool {
+    ctx::try_ctx().and_then(|ctx| ctx.db.get_in::<String>("krystaCloudProvider", &game.level_key())
+        .or_else(|| ctx.db.get::<String>("krystaDefaultCloudProvider")))
+        .as_deref() == Some("google")
+}
+
+pub fn select_google(
+    game: &GameId,
+    token: Arc<Mutex<krysta_backup::google::Session>>,
+) -> Result<(), String> {
+    let ctx = ctx::try_ctx().ok_or("Cloud save service unavailable")?;
+    // Managed Epic can have its own independent save sync. Do not silently
+    // change that setting or imply that it has been disabled.
+    let managed_epic_sync = game.shop == "epic" && ctx.game(game).as_ref()
+        .and_then(|g| g.get("epicInstallation"))
+        .filter(|v| !v.is_null() && v.as_bool() != Some(false))
+        .is_some_and(|v| v.get("automaticSaveSync").and_then(|b| b.as_bool()) != Some(false));
+    if managed_epic_sync {
+        return Err("Najpierw wyłącz synchronizację zapisów w ustawieniach instalacji Epic.".into());
+    }
+    let key = game.level_key();
+    let mut setting: Setting = ctx.db.get_in(SETTINGS, &key).unwrap_or_default();
+    setting.enabled = true;
+    let mut batch = hydra_db::Batch::default();
+    batch.put_in(hydra_db::keys::CLOUD_SAVE_AUTOMATIC_SYNC_SETTINGS, &key, &false)
+        .map_err(|e| e.to_string())?;
+    batch.put_in("krystaCloudProvider", &key, &"google").map_err(|e| e.to_string())?;
+    batch.put_in(SETTINGS, &key, &setting).map_err(|e| e.to_string())?;
+    ctx.db.write(batch).map_err(|e| e.to_string())?;
+    sessions().lock().unwrap_or_else(|e| e.into_inner()).insert(
+        game.clone(), Session { destination: Destination::Google(token), uploaded: None },
+    );
+    (ctx.emit)(hydra_cloud_save::ctx::Event::AutomaticSyncModeChanged {
+        game_id: game.clone(), mode: "disabled",
+    });
+    Ok(())
+}
+
+pub fn select_hydra(game: &GameId) -> Result<(), String> {
+    let ctx = ctx::try_ctx().ok_or("Cloud save service unavailable")?;
+    hydra_cloud_save::automatic::validate_enable(&ctx, game).map_err(|e| e.to_string())?;
+    let key = game.level_key();
+    let mut batch = hydra_db::Batch::default();
+    batch.put_in("krystaCloudProvider", &key, &"hydra").map_err(|e| e.to_string())?;
+    batch.put_in(hydra_db::keys::CLOUD_SAVE_AUTOMATIC_SYNC_SETTINGS, &key, &true)
+        .map_err(|e| e.to_string())?;
+    ctx.db.write(batch).map_err(|e| e.to_string())?;
+    clear_destination(game);
+    (ctx.emit)(hydra_cloud_save::ctx::Event::AutomaticSyncModeChanged {
+        game_id: game.clone(), mode: "v2",
+    });
+    Ok(())
+}
+
 pub fn clear_destination(game: &GameId) {
     sessions().lock().unwrap_or_else(|e| e.into_inner()).remove(game);
 }

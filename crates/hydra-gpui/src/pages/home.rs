@@ -127,6 +127,10 @@ const CATEGORIES: [&str; 3] = ["hot", "weekly", "achievements"];
 const DEFAULT_THEME_CARD_WIDTH: f32 = 300.0;
 
 pub struct HomePage {
+    library_images: std::collections::HashMap<String, Arc<RenderImage>>,
+    library_requested: std::collections::HashSet<String>,
+    news_key: String,
+    library_news: Vec<(GameRoute, String, i64, String)>,
     scroll: ScrollArea,
     category: &'static str,
     loading: bool,
@@ -149,6 +153,10 @@ impl EventEmitter<NavEvent> for HomePage {}
 impl HomePage {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut page = HomePage {
+            library_images: Default::default(),
+            library_requested: Default::default(),
+            news_key: String::new(),
+            library_news: Vec::new(),
             scroll: ScrollArea::new(),
             category: "hot",
             loading: true,
@@ -163,16 +171,15 @@ impl HomePage {
             started: Instant::now(),
             retired: Vec::new(),
         };
-        page.load_banner(window, cx);
-        page.load_catalogue("hot", window, cx);
-        if !page.random_ready {
-            Self::load_random(cx);
-        }
+        let _ = window;
         page
     }
 
     /// Leaving the page: its images leave the GPU atlas.
     pub fn release(&mut self, window: &mut Window) {
+        for (_, image) in self.library_images.drain() {
+            let _ = window.drop_image(image);
+        }
         let images = self
             .retired
             .drain(..)
@@ -803,130 +810,164 @@ impl HomePage {
 
 impl Render for HomePage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let now = Instant::now();
-        for image in self.retired.drain(..) {
-            let _ = window.drop_image(image);
+        self.render_library_home(window, cx)
+    }
+}
+
+impl HomePage {
+    fn library_art(&mut self, url: &str, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
+        if url.is_empty() { return None; }
+        if self.library_requested.insert(url.to_owned()) {
+            let url = url.to_owned();
+            let weak = cx.entity().downgrade();
+            app::loader().run(move |http| {
+                let source: hydra_media::images::Source = url.clone().into();
+                let Some(image) = hydra_media::images::fetch(http, &source)
+                    .and_then(|bytes| hydra_media::images::open_bytes(&bytes)) else { return };
+                let image = crate::images::render_image(image.thumbnail(1200, 900).to_rgba8());
+                ui_thread::invoke(move |cx| {
+                    let _ = weak.update(cx, |page, cx| {
+                        page.library_images.insert(url, image);
+                        cx.notify();
+                    });
+                });
+            });
         }
-        let viewport = window.viewport_size();
-        let tall = f32::from(viewport.height) >= 800.0;
-        // page-min-width queries the app container (scroll area + 9px gutter,
-        // plus the padding a theme gives .container__content)
-        let width =
-            self.scroll.viewport_width() + 9.0 + crate::custom_theme::apply::content_padding_x();
-        if self.animating(now) {
-            window.request_animation_frame();
-            shell::animating();
-        }
-        // a theme's section.home__content grid with a flexible row
-        // (`grid-template-rows: 1fr min-content min-content`, overflow
-        // hidden): the page fills the window, the hero takes what the
-        // header and the cards leave, and nothing scrolls
-        let fill = crate::custom_theme::with_style(
-            crate::custom_theme::slot::HOME,
-            hydra_theme::State::Normal,
-            |s| s.grid_fill_rows,
-        )
-        .unwrap_or(false);
-        // Windows' "Show animations" (prefers-reduced-motion) turned on: the
-        // video stops and the poster stays; turned off: it plays again
-        let reduced = theme::reduced_motion();
-        if reduced {
-            if self.clip.take().is_some()
-                && let Some(frame) = self.frame.take()
-            {
-                let _ = window.drop_image(frame);
+        self.library_images.get(url).cloned()
+    }
+
+    fn render_library_home(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let pl = app::i18n().language().starts_with("pl");
+        let library = app::library();
+        let mut recent: Vec<_> = library.iter().filter(|p| {
+            p.game.str("lastTimePlayed").and_then(hydra_core::library::parse_iso_millis).unwrap_or(0) > 0
+        }).collect();
+        recent.sort_by_key(|p| std::cmp::Reverse(
+            p.game.str("lastTimePlayed").and_then(hydra_core::library::parse_iso_millis).unwrap_or(0)));
+        let mut added: Vec<_> = library.iter().collect();
+        added.sort_by_key(|p| std::cmp::Reverse(
+            p.game.str("addedToLibraryAt").and_then(hydra_core::library::parse_iso_millis).unwrap_or(0)));
+        let featured = recent.first().copied().or_else(|| added.first().copied());
+        let targets: Vec<_> = recent.iter().chain(added.iter()).filter_map(|p| {
+            let g = &p.game;
+            let (shop, id) = g.catalogue_identity();
+            (shop == "steam" && id.bytes().all(|b| b.is_ascii_digit()) && !id.is_empty())
+                .then(|| (GameRoute { shop, object_id: id, title: g.title().to_owned() },
+                    ["libraryImageUrl", "coverImageUrl"].iter()
+                        .find_map(|k| g.str(k)).unwrap_or_default().to_owned()))
+        }).fold(Vec::<(GameRoute, String)>::new(), |mut list, item| {
+            if list.len() < 8 && !list.iter().any(|(r, _)| r.object_id == item.0.object_id) {
+                list.push(item);
             }
-        } else if self.clip.is_none() {
-            self.start_clip(window, cx);
-        }
-        let hero = self.hero(now, tall, fill, reduced, cx);
-        let header = self.header(cx);
-        let title = self.title();
-        let grid = self.grid(now, width, cx);
-        // a theme's animation on section.home__content's children
-        // (`.home__content > * { animation: fadeInUp }`)
-        let child_anim = |el: gpui::AnyElement, slot: &str, id: &'static str| {
-            if crate::custom_theme::apply::animated(slot) {
-                crate::custom_theme::apply::animate(div().w_full().child(el), slot, id)
-            } else {
-                el
+            list
+        });
+        let key = targets.iter().map(|(r, _)| r.object_id.as_str()).collect::<Vec<_>>().join(",");
+        if self.news_key != key {
+            self.news_key = key.clone();
+            self.library_news.clear();
+            if !targets.is_empty() && crate::services::games::running_keys().is_empty() {
+                let weak = cx.entity().downgrade();
+                std::thread::spawn(move || {
+                    let client = hydra_store::http_client();
+                    let mut entries = Vec::new();
+                    for (route, art) in targets {
+                        if !crate::services::games::running_keys().is_empty() { break; }
+                        let Ok(feed) = hydra_core::krysta_patches::fetch(&client, &route.object_id) else { continue };
+                        if let Some(item) = feed.iter().filter(|v| v.get("title").and_then(Value::as_str).is_some())
+                            .max_by_key(|v| v.get("date").and_then(Value::as_i64).unwrap_or_default()) {
+                            entries.push((route, item["title"].as_str().unwrap_or_default().to_owned(),
+                                item["date"].as_i64().unwrap_or_default(), art));
+                        }
+                    }
+                    entries.sort_by_key(|entry| std::cmp::Reverse(entry.2));
+                    ui_thread::invoke(move |cx| {
+                        let _ = weak.update(cx, |page, cx| {
+                            if page.news_key == key { page.library_news = entries; cx.notify(); }
+                        });
+                    });
+                });
             }
-        };
-        // (its box takes the hero's flexible row in a fill layout)
-        let hero = if fill && crate::custom_theme::apply::animated(crate::custom_theme::slot::HERO)
-        {
-            crate::custom_theme::apply::animate(
-                div().w_full().map(fill_rest).flex().flex_col().child(hero),
-                crate::custom_theme::slot::HERO,
-                "theme-anim-hero",
-            )
-        } else {
-            child_anim(hero, crate::custom_theme::slot::HERO, "theme-anim-hero")
-        };
-        let header = child_anim(
-            header,
-            crate::custom_theme::slot::HOME_HEADER,
-            "theme-anim-home-header",
-        );
-        let title = child_anim(
-            title,
-            crate::custom_theme::slot::HOME_TITLE,
-            "theme-anim-home-title",
-        );
-        let grid = child_anim(
-            grid,
-            crate::custom_theme::slot::HOME_CARDS,
-            "theme-anim-home-cards",
-        );
-        let content = div()
-            .w_full()
-            .when(fill, |d| d.h_full().overflow_hidden())
-            .flex()
-            .flex_col()
-            .gap(px(16.))
-            // section.home__content: padding 0, gap 16px, or a theme's
-            .map(|d| {
-                crate::custom_theme::apply::boxed(
-                    d,
-                    crate::custom_theme::slot::HOME,
-                    crate::custom_theme::apply::BoxProps::INNER,
-                )
-            })
-            .child(hero)
-            .child(header)
-            .child(title)
-            .child(grid);
-        let body = if fill {
-            // nothing scrolls, but the page is still measured (the cards'
-            // columns follow its width)
-            self.scroll.fixed(content)
-        } else {
-            self.scroll.render(now, window, content).into_any_element()
-        };
-        div()
-            .id("home")
-            .size_full()
-            .bg(hex(theme::BACKGROUND))
-            .map(crate::custom_theme::apply::page_root)
-            // section.home__content
-            .relative()
-            .map(|d| crate::custom_theme::apply::surface(d, crate::custom_theme::slot::HOME, 0.))
-            .text_size(px(theme::BODY_SIZE))
-            .line_height(relative(1.362))
-            .on_scroll_wheel(cx.listener(|page: &mut HomePage, ev, _, cx| {
-                if page.scroll.wheel(ev) {
-                    cx.notify();
-                }
-            }))
-            .child(body)
-            // a theme's section.home__content animation (a fade-in)
-            .map(|d| {
-                crate::custom_theme::apply::animate(
-                    d,
-                    crate::custom_theme::slot::HOME,
-                    "theme-anim-home",
-                )
-            })
+        }
+
+        let mut content = div().w_full().p(px(20.)).flex().flex_col().gap(px(18.))
+            .child(div().flex().items_center().justify_between()
+                .child(div().text_size(px(28.)).font_weight(FontWeight::BOLD)
+                    .child(if pl { "Moja biblioteka" } else { "My library" }))
+                .child(button("home-open-library", ButtonTheme::Outline)
+                    .label(if pl { "Otwórz bibliotekę" } else { "Open library" })
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(NavEvent::Navigate("/library".into()))))));
+        let news = self.library_news.clone();
+        if !news.is_empty() {
+            content = content.child(div().text_size(px(21.)).font_weight(FontWeight::BOLD)
+                .child(if pl { "Co nowego" } else { "What's new" }));
+            let mut rail = div().flex().flex_wrap().gap(px(10.));
+            for (route, title, _, art) in news {
+                let image = self.library_art(&art, cx);
+                let game_title = route.title.clone();
+                rail = rail.child(div().id(gpui::SharedString::from(format!("home-news-{}", route.object_id)))
+                    .w(px(210.)).cursor_pointer().flex().flex_col().gap(px(5.))
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(NavEvent::game(route.clone()))))
+                    .child(div().h(px(100.)).bg(hex(theme::BACKGROUND))
+                        .when_some(image, |d, image| d.child(img(image).size_full())))
+                    .child(div().font_weight(FontWeight::BOLD).child(title))
+                    .child(div().text_size(px(12.)).child(game_title)));
+            }
+            content = content.child(rail);
+        }
+        if let Some(game) = featured {
+            let g = &game.game;
+            let (shop, id) = g.catalogue_identity();
+            let route = GameRoute { shop, object_id: id, title: g.title().to_owned() };
+            let artwork = ["customHeroImageUrl", "libraryHeroImageUrl", "libraryImageUrl", "coverImageUrl"]
+                .iter().find_map(|k| g.str(k).filter(|s| !s.is_empty())).unwrap_or_default();
+            let image = self.library_art(artwork, cx);
+            let detail = route.clone();
+            let play = (g.shop().to_owned(), g.object_id().to_owned());
+            content = content.child(div().relative().h(px(270.)).w_full().overflow_hidden()
+                .rounded(px(10.)).bg(hex(theme::BACKGROUND))
+                .when_some(image, |d, image| d.child(img(image).absolute().size_full()))
+                .child(div().absolute().bottom(px(0.)).left(px(0.)).right(px(0.))
+                    .p(px(28.)).bg(black(0.68)).flex().flex_col().gap(px(10.))
+                    .child(div().text_color(hex(0x24d5bc)).child(if recent.is_empty() {
+                        if pl { "Ostatnio dodane" } else { "Recently added" }
+                    } else if pl { "Wróć do gry" } else { "Continue playing" }))
+                    .child(div().text_size(px(34.)).font_weight(FontWeight::BOLD).child(g.title().to_owned()))
+                    .child(div().flex().gap(px(8.))
+                        .when(g.is_playable(), |d| d.child(button("home-play", ButtonTheme::Primary)
+                            .label(if pl { "Graj" } else { "Play" })
+                            .on_click(move |_, _, cx| crate::services::games::play(&play.0, &play.1, cx))))
+                        .child(button("home-view-game", ButtonTheme::Outline)
+                            .label(if pl { "Zobacz grę" } else { "View game" })
+                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(NavEvent::game(detail.clone()))))))));
+        }
+        for (title, games) in [
+            (if pl { "Ostatnio uruchamiane" } else { "Recently played" }, &recent),
+            (if pl { "Ostatnio dodane" } else { "Recently added" }, &added),
+        ] {
+            if games.is_empty() { continue; }
+            content = content.child(div().text_size(px(21.)).font_weight(FontWeight::BOLD).child(title));
+            let mut cards = div().flex().flex_wrap().gap(px(10.));
+            for game in games.iter().take(12) {
+                let g = &game.game;
+                let (shop, object_id) = g.catalogue_identity();
+                let route = GameRoute { shop, object_id, title: g.title().to_owned() };
+                let url = ["customLibraryImageUrl", "libraryImageUrl", "coverImageUrl"]
+                    .iter().find_map(|k| g.str(k).filter(|s| !s.is_empty())).unwrap_or_default();
+                let image = self.library_art(url, cx);
+                cards = cards.child(div().id(g.identity_key()).cursor_pointer().w(px(150.)).h(px(225.))
+                    .rounded(px(6.)).overflow_hidden().bg(hex(theme::BACKGROUND))
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(NavEvent::game(route.clone()))))
+                    .when_some(image, |d, image| d.child(img(image).size_full()))
+                    .child(div().absolute().bottom(px(0.)).left(px(0.)).right(px(0.))
+                        .bg(black(0.7)).p(px(5.)).child(g.title().to_owned())));
+            }
+            content = content.child(cards);
+        }
+        let body = self.scroll.render(Instant::now(), window, content);
+        div().id("krysta-home").size_full().bg(hex(theme::BACKGROUND))
+            .on_scroll_wheel(cx.listener(|page, ev, _, cx| {
+                if page.scroll.wheel(ev) { cx.notify(); }
+            })).child(body).into_any_element()
     }
 }
 

@@ -285,7 +285,14 @@ impl GamePage {
         let t = self.slide_in.value(now);
         let in_library = self.entry.is_some();
         let cloud_widget = if in_library {
-            crate::cloud_save::hero_widget(window)
+            crate::cloud_save::hero_widget(window).or_else(|| {
+                let pl = crate::app::i18n().language().starts_with("pl");
+                Some((
+                    if pl { "Zapisy w chmurze".into() } else { "Cloud saves".into() },
+                    crate::cloud_save::panel::status_icon("cloud-slash", hex(theme::MUTED), window),
+                    None,
+                ))
+            })
         } else {
             None
         };
@@ -389,7 +396,8 @@ impl GamePage {
                 }
                 self.hero_bars[3].value(now)
             });
-            let cloud = cloud_widget.map(|(label, status_icon, _)| {
+            let (cloud_shop, cloud_id) = (route_shop.clone(), route_id.clone());
+            let cloud = cloud_widget.map(|(_, status_icon, _)| {
                 // button.game-details__cloud-sync-button (glass's border
                 // color, under the theme's)
                 glass(
@@ -399,7 +407,9 @@ impl GamePage {
                 .relative()
                 .px(px(CLOUD_ACTION_HORIZONTAL_PADDING))
                 .gap(px(8.))
-                .on_click(|_, _, _| crate::cloud_save::widget_clicked())
+                .on_click(move |_, _, _| {
+                    crate::game::request_modal(&cloud_shop, &cloud_id, crate::game::PageModal::Options("krysta_cloud"))
+                })
                 .child(status_icon)
                 .child(
                     div()
@@ -412,7 +422,9 @@ impl GamePage {
                                 crate::custom_theme::slot::GAME_DETAILS_CLOUD_SYNC,
                             )
                         })
-                        .child(label),
+                        .child(if crate::app::i18n().language().starts_with("pl") {
+                            "Zapisy w chmurze"
+                        } else { "Cloud saves" }),
                 )
                 .children(bar.map(|p| {
                     div()
