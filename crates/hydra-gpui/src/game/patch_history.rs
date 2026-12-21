@@ -3,7 +3,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{
     Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, div, prelude::*, px,
+    StatefulInteractiveElement, Styled, StyledImage, div, img, prelude::*, px,
 };
 use hydra_core::krysta_patches::{self, Patch};
 
@@ -30,7 +30,13 @@ impl GamePage {
 
         let (tx, rx) = futures::channel::oneshot::channel();
         std::thread::spawn(move || {
-            let result = krysta_patches::fetch(&hydra_store::http_client(), &id).map(|feed| {
+            let http = hydra_store::http_client();
+            let news_key = format!("krysta-game-news:{id}");
+            let news = match krysta_patches::fetch_news(&http, &id) {
+                Ok(items) => { let _ = db.put(&news_key, &items); items },
+                Err(_) => db.get(&news_key).unwrap_or_default(),
+            };
+            let result = krysta_patches::fetch(&http, &id).map(|feed| {
                 let now = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .map(|d| d.as_secs() as i64)
@@ -42,14 +48,15 @@ impl GamePage {
                 let _ = db.put(&format!("krysta-patch-checked:{id}"), &now);
                 patches
             });
-            let _ = tx.send(result);
+            let _ = tx.send((result, news));
         });
         cx.spawn(async move |page, cx| {
             let result = rx.await;
             let _ = page.update(cx, |page, cx| {
                 page.patch_loading = false;
                 match result {
-                    Ok(Ok(patches)) => page.patch_history = Some(patches),
+                    Ok((Ok(patches), news)) => { page.patch_history = Some(patches); page.krysta_news = news; }
+                    Ok((Err(_), news)) => { page.krysta_news = news; page.patch_error = true; }
                     _ => page.patch_error = true,
                 }
                 cx.notify();
@@ -75,6 +82,7 @@ impl GamePage {
             let key = format!("krysta-patch-checked:{}", self.route.object_id);
             let now = SystemTime::now().duration_since(UNIX_EPOCH)
                 .map(|d| d.as_secs() as i64).unwrap_or_default();
+            self.krysta_news = db.get(&format!("krysta-game-news:{}", self.route.object_id)).unwrap_or_default();
             let checked: i64 = db.get(&key).unwrap_or_default();
             if checked <= 0 || now < checked || now.saturating_sub(checked) >= 21600 {
                 self.refresh_krysta_patches(cx);
@@ -84,6 +92,22 @@ impl GamePage {
             }
         }
         let id = self.route.object_id.clone();
+        let pl = crate::app::i18n().language().starts_with("pl");
+        let mut news_rail = div().id("krysta-game-news").w_full().min_w_0().flex().gap(px(12.)).overflow_x_scroll();
+        for item in self.krysta_news.iter().take(20) {
+            let key = format!("news:{}", item.id);
+            if let Some(url) = &item.image { self.images.request(&key, url, super::media::Recipe::MaxWidth(520)); }
+            let art = self.images.get(&key).map(|i| i.image.still());
+            let date = chrono::DateTime::from_timestamp(item.published, 0).map(|d| d.format("%d.%m.%Y").to_string()).unwrap_or_default();
+            let url = format!("https://steamcommunity.com/games/{id}/announcements/detail/{}", item.id);
+            news_rail = news_rail.child(div().id(gpui::SharedString::from(key)).flex_none().w(px(250.)).flex().flex_col().gap(px(5.))
+                .rounded(px(6.)).p(px(8.)).bg(hex(theme::DARK_BACKGROUND)).cursor_pointer()
+                .on_click(move |_, _, _| crate::services::checkout::open_external(&url))
+                .child(div().text_size(px(12.)).child(date))
+                .child(div().w_full().h(px(134.)).rounded(px(4.)).overflow_hidden()
+                    .when_some(art, |d, image| d.child(img(image).size_full().object_fit(gpui::ObjectFit::Cover))))
+                .child(div().font_weight(FontWeight::BOLD).text_size(px(13.)).child(item.title.clone())));
+        }
         let mut panel = div()
             .flex()
             .flex_col()
@@ -93,12 +117,9 @@ impl GamePage {
             .bg(hex(theme::BACKGROUND))
             .border_1()
             .border_color(white(0.08))
-            .child(
-                div()
-                    .text_size(px(20.))
-                    .font_weight(FontWeight::BOLD)
-                    .child(self.tr("krysta_patches.title")),
-            )
+            .child(div().text_size(px(20.)).font_weight(FontWeight::BOLD).child(if pl { "Co nowego w grze" } else { "What's new in the game" }))
+            .when(!self.krysta_news.is_empty(), |d| d.child(news_rail))
+            .child(div().font_weight(FontWeight::BOLD).child(self.tr("krysta_patches.title")))
             .child(
                 div()
                     .text_size(px(13.))

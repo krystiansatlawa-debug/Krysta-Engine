@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use gpui::{
     BoxShadow, Context, EventEmitter, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Render, RenderImage, StatefulInteractiveElement, Styled, Window, canvas, div, img, prelude::*,
+    Render, RenderImage, StatefulInteractiveElement, Styled, StyledImage, Window, canvas, div, img, prelude::*,
     px, relative,
 };
 use hydra_core::api::{ApiError, HydraApi, Options};
@@ -131,7 +131,7 @@ pub struct HomePage {
     library_requested: std::collections::HashSet<String>,
     news_key: String,
     news_checked: Option<Instant>,
-    library_news: Vec<(GameRoute, String, i64, String)>,
+    library_news: Vec<(GameRoute, String, String, i64, String)>,
     scroll: ScrollArea,
     category: &'static str,
     loading: bool,
@@ -858,7 +858,7 @@ impl HomePage {
                     ["libraryImageUrl", "coverImageUrl"].iter()
                         .find_map(|k| g.str(k)).unwrap_or_default().to_owned()))
         }).fold(Vec::<(GameRoute, String)>::new(), |mut list, item| {
-            if list.len() < 8 && !list.iter().any(|(r, _)| r.object_id == item.0.object_id) {
+            if list.len() < 12 && !list.iter().any(|(r, _)| r.object_id == item.0.object_id) {
                 list.push(item);
             }
             list
@@ -877,14 +877,13 @@ impl HomePage {
                     let mut entries = Vec::new();
                     for (route, art) in targets {
                         if !crate::services::games::running_keys().is_empty() { break; }
-                        let Ok(feed) = hydra_core::krysta_patches::fetch(&client, &route.object_id) else { continue };
-                        if let Some(item) = feed.iter().filter(|v| v.get("title").and_then(Value::as_str).is_some())
-                            .max_by_key(|v| v.get("date").and_then(Value::as_i64).unwrap_or_default()) {
-                            entries.push((route, item["title"].as_str().unwrap_or_default().to_owned(),
-                                item["date"].as_i64().unwrap_or_default(), art));
+                        let Ok(feed) = hydra_core::krysta_patches::fetch_news(&client, &route.object_id) else { continue };
+                        for item in feed.into_iter().take(3) {
+                            entries.push((route.clone(), item.id, item.title, item.published, item.image.unwrap_or_else(|| art.clone())));
                         }
                     }
-                    entries.sort_by_key(|entry| std::cmp::Reverse(entry.2));
+                    entries.sort_by_key(|entry| std::cmp::Reverse(entry.3));
+                    entries.truncate(24);
                     ui_thread::invoke(move |cx| {
                         let _ = weak.update(cx, |page, cx| {
                             if page.news_key == key { page.library_news = entries; cx.notify(); }
@@ -904,26 +903,27 @@ impl HomePage {
         let news = self.library_news.clone();
         content = content.child(div().flex().items_center().justify_between()
             .child(div().text_size(px(21.)).font_weight(FontWeight::BOLD)
-                .child(if pl { "Ostatnie aktualizacje gier" } else { "Latest game updates" }))
+                .child(if pl { "Co nowego w grach" } else { "What's new in games" }))
             .child(button("home-refresh-news", ButtonTheme::Outline)
                 .label(if pl { "Odśwież" } else { "Refresh" })
                 .on_click(cx.listener(|page, _, _, cx| { page.news_checked = None; cx.notify(); }))));
         if news.is_empty() {
             content = content.child(div().text_size(px(13.)).child(if pl { "Brak dostępnych aktualizacji gier." } else { "No game updates available." }));
         } else {
-            let mut rail = div().flex().flex_wrap().gap(px(10.));
-            for (route, title, date, art) in news {
+            let mut rail = div().id("home-news-rail").w_full().min_w_0().flex().gap(px(14.)).overflow_x_scroll();
+            for (route, news_id, title, date, art) in news {
                 let date = chrono::DateTime::from_timestamp(date, 0).map(|d| d.format("%d.%m.%Y").to_string()).unwrap_or_default();
                 let image = self.library_art(&art, cx);
                 let game_title = route.title.clone();
-                rail = rail.child(div().id(gpui::SharedString::from(format!("home-news-{}", route.object_id)))
-                    .w(px(210.)).cursor_pointer().flex().flex_col().gap(px(5.))
-                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(NavEvent::game(route.clone()))))
-                    .child(div().h(px(100.)).bg(hex(theme::BACKGROUND))
-                        .when_some(image, |d, image| d.child(img(image).size_full())))
+                let url = format!("https://steamcommunity.com/games/{}/announcements/detail/{news_id}", route.object_id);
+                rail = rail.child(div().id(gpui::SharedString::from(format!("home-news-{}-{news_id}", route.object_id)))
+                    .w(px(250.)).flex_none().cursor_pointer().flex().flex_col().gap(px(5.))
+                    .on_click(move |_, _, _| crate::services::checkout::open_external(&url))
+                    .child(div().text_size(px(12.)).child(date))
+                    .child(div().h(px(141.)).rounded(px(5.)).overflow_hidden().bg(hex(theme::BACKGROUND))
+                        .when_some(image, |d, image| d.child(img(image).size_full().object_fit(gpui::ObjectFit::Cover))))
                     .child(div().font_weight(FontWeight::BOLD).child(title))
-                    .child(div().text_size(px(12.)).child(game_title))
-                    .child(div().text_size(px(12.)).child(date)));
+                    .child(div().text_size(px(12.)).child(game_title)));
             }
             content = content.child(rail);
         }
@@ -936,11 +936,12 @@ impl HomePage {
             let image = self.library_art(artwork, cx);
             let detail = route.clone();
             let play = (g.shop().to_owned(), g.object_id().to_owned());
-            content = content.child(div().relative().h(px(270.)).w_full().overflow_hidden()
+            content = content.child(div().relative().h(px(350.)).w_full().overflow_hidden()
                 .rounded(px(10.)).bg(hex(theme::BACKGROUND))
-                .when_some(image, |d, image| d.child(img(image).absolute().size_full()))
+                .when_some(image, |d, image| d.child(img(image).absolute().size_full().object_fit(gpui::ObjectFit::Cover)))
+                .child(div().absolute().size_full().bg(gpui::linear_gradient(90.0, gpui::linear_color_stop(black(0.85), 0.0), gpui::linear_color_stop(black(0.15), 1.0))))
                 .child(div().absolute().bottom(px(0.)).left(px(0.)).right(px(0.))
-                    .p(px(28.)).bg(black(0.68)).flex().flex_col().gap(px(10.))
+                    .p(px(28.)).flex().flex_col().gap(px(10.))
                     .child(div().text_color(hex(0x24d5bc)).child(if recent.is_empty() {
                         if pl { "Ostatnio dodane" } else { "Recently added" }
                     } else if pl { "Wróć do gry" } else { "Continue playing" }))
@@ -959,7 +960,7 @@ impl HomePage {
         ] {
             if games.is_empty() { continue; }
             content = content.child(div().text_size(px(21.)).font_weight(FontWeight::BOLD).child(title));
-            let mut cards = div().flex().flex_wrap().gap(px(10.));
+            let mut cards = div().id(gpui::SharedString::from(format!("home-rail-{title}"))).w_full().min_w_0().flex().gap(px(12.)).overflow_x_scroll();
             for game in games.iter().take(12) {
                 let g = &game.game;
                 let (shop, object_id) = g.catalogue_identity();
@@ -967,12 +968,11 @@ impl HomePage {
                 let url = ["customLibraryImageUrl", "libraryImageUrl", "coverImageUrl"]
                     .iter().find_map(|k| g.str(k).filter(|s| !s.is_empty())).unwrap_or_default();
                 let image = self.library_art(url, cx);
-                cards = cards.child(div().id(g.identity_key()).relative().cursor_pointer().w(px(150.)).h(px(225.))
-                    .rounded(px(6.)).overflow_hidden().bg(hex(theme::BACKGROUND))
+                cards = cards.child(div().id(gpui::SharedString::from(format!("{title}-{}", g.identity_key()))).cursor_pointer().flex_none().w(px(235.)).flex().flex_col().gap(px(6.))
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(NavEvent::game(route.clone()))))
-                    .when_some(image, |d, image| d.child(img(image).size_full()))
-                    .child(div().absolute().bottom(px(0.)).left(px(0.)).right(px(0.))
-                        .bg(black(0.7)).p(px(5.)).child(g.title().to_owned())));
+                    .child(div().h(px(350.)).w_full().rounded(px(6.)).overflow_hidden().bg(hex(theme::BACKGROUND))
+                        .when_some(image, |d, image| d.child(img(image).size_full().object_fit(gpui::ObjectFit::Cover))))
+                    .child(div().text_size(px(13.)).child(g.title().to_owned())));
             }
             content = content.child(cards);
         }
@@ -980,13 +980,13 @@ impl HomePage {
             .map(|c| c.read(cx).items.clone()).unwrap_or_default();
         if !collections.is_empty() {
             content = content.child(div().text_size(px(21.)).font_weight(FontWeight::BOLD)
-                .child(if pl { "Kolekcje" } else { "Collections" }));
+                .child(if pl { "Twoje kolekcje" } else { "Your collections" }));
             let mut cards = div().flex().flex_wrap().gap(px(10.));
             for (id, name) in collections {
                 let count = library.iter().filter(|g| g.game.collection_ids().iter().any(|c| *c == id)).count();
                 let path = format!("/library?collection={}", crate::nav::encode(&id));
                 cards = cards.child(div().id(gpui::SharedString::from(format!("home-collection-{id}")))
-                    .w(px(180.)).p(px(16.)).rounded(px(8.)).border_1().border_color(theme::border())
+                    .px(px(12.)).py(px(8.)).rounded(px(6.)).border_1().border_color(theme::border()).flex().items_center().gap(px(8.))
                     .cursor_pointer().hover(|s| s.bg(hex(theme::DARK_BACKGROUND)))
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(NavEvent::Navigate(path.clone()))))
                     .child(div().font_weight(FontWeight::BOLD).child(name))

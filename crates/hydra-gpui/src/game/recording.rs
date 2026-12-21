@@ -24,7 +24,7 @@ const MAX_DURATION: Duration = Duration::from_secs(600);
 #[derive(Default)]
 struct State {
     active: Option<(String, Arc<AtomicBool>)>,
-    result: Option<Result<String, String>>,
+    result: Option<(String, Result<String, String>)>,
 }
 fn state() -> &'static Mutex<State> {
     static STATE: OnceLock<Mutex<State>> = OnceLock::new();
@@ -181,11 +181,61 @@ fn start_for(key: String, duration: Duration) -> Result<(), String> {
         let result = record(&key, &stop, duration);
         if let Ok(mut s) = state().lock() {
             s.active = None;
-            s.result = Some(result);
+            s.result = Some((key, result));
         }
     });
     Ok(())
 }
+/// Register only the chosen recording shortcut while a tracked game is running.
+/// No global keyboard hook or key history is used.
+#[cfg(windows)]
+pub(crate) fn init_hotkey() {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, MOD_CONTROL, MOD_SHIFT, MOD_NOREPEAT};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{PeekMessageW, MSG, PM_REMOVE, WM_HOTKEY};
+    std::thread::spawn(|| {
+        let mut selected = 0u32;
+        let mut active = false;
+        let mut checked = Instant::now() - Duration::from_secs(2);
+        loop {
+            if checked.elapsed() >= Duration::from_secs(1) {
+                checked = Instant::now();
+                let running = screenshots::service().is_some_and(|service| service.has_tracked_games_running());
+                let configured = crate::app::db().get::<u32>("krystaRecordingHotkey").unwrap_or(0);
+                let wanted = if running && matches!(configured, 119 | 120 | 121) { configured } else { 0 };
+                if wanted != selected {
+                    if active { unsafe { UnregisterHotKey(std::ptr::null_mut(), 1); } }
+                    selected = wanted;
+                    active = wanted != 0 && unsafe {
+                        RegisterHotKey(std::ptr::null_mut(), 1, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, wanted) != 0
+                    };
+                    if wanted != 0 && !active { log::warn!("Krysta recording shortcut is already in use"); }
+                }
+            }
+            if active {
+                let mut msg: MSG = unsafe { std::mem::zeroed() };
+                while unsafe { PeekMessageW(&mut msg, std::ptr::null_mut(), WM_HOTKEY, WM_HOTKEY, PM_REMOVE) } != 0 {
+                    if msg.message == WM_HOTKEY && msg.wParam == 1 { hotkey_toggle(); }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(if active { 50 } else { 250 }));
+        }
+    });
+}
+
+#[cfg(windows)]
+fn hotkey_toggle() {
+    let Some(service) = screenshots::service() else { return; };
+    let Lookup::Resolved { target, .. } = screenshots::foreground::resolve(&service, TriggerSource::Keyboard) else { return; };
+    let key = target.game_key;
+    let s = state().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((active, stop)) = &s.active {
+        if active == &key { stop.store(true, Ordering::Relaxed); }
+        return;
+    }
+    drop(s);
+    if let Err(error) = start(key) { log::warn!("Krysta recording shortcut: {error}"); }
+}
+
 impl GamePage {
     fn list_recordings(&mut self, cx: &mut Context<Self>) {
         let key = format!("{}:{}", self.route.shop, self.route.object_id);
@@ -262,9 +312,9 @@ impl GamePage {
             return;
         }
         drop(s);
-        if let Err(error) = start(key) {
+        if let Err(error) = start(key.clone()) {
             if let Ok(mut s) = state().lock() {
-                s.result = Some(Err(error));
+                s.result = Some((key, Err(error)));
             }
         } else {
             self.recording_tick(cx);
@@ -278,7 +328,7 @@ impl GamePage {
         let key = format!("{}:{}", self.route.shop, self.route.object_id);
         let s = state().lock().unwrap_or_else(|e| e.into_inner());
         let active = s.active.as_ref().map(|(k, _)| k == &key);
-        let result = s.result.clone();
+        let result = s.result.as_ref().filter(|(result_key, _)| result_key == &key).map(|(_, result)| result.clone());
         drop(s);
         let mut panel = div()
             .flex()

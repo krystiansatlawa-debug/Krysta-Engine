@@ -72,7 +72,7 @@ impl GameBox {
     pub fn prepare(&mut self, width: f32, cx: &mut Context<Self>) -> SharedString {
         self.width = width;
         let state = self.mine.state(cx);
-        let community_hidden = super::preferences().hide_community;
+        let community_hidden = !super::enabled() || super::preferences().hide_community;
         let no_mine = state.status != Status::Loading
             && state.status != Status::Failed
             && state.status != Status::Partial
@@ -227,7 +227,10 @@ pub(super) fn partial_notice(
 impl GameBox {
     /// The grid: two columns; one or two screenshots span the width, and a
     /// third one under a pair.
-    fn grid(cells: Vec<(AnyElement, bool)>) -> AnyElement {
+    fn grid(cells: Vec<(AnyElement, bool)>, inner: f32) -> AnyElement {
+        if inner >= 620.0 {
+            return div().flex().gap(px(8.)).children(cells.into_iter().map(|(cell, _)| cell)).into_any_element();
+        }
         let n = cells.len();
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut iter = cells.into_iter();
@@ -265,6 +268,7 @@ impl GameBox {
 
     /// The cells' widths for `n` screenshots.
     fn widths(n: usize, inner: f32) -> Vec<f32> {
+        if inner >= 620.0 { return vec![(inner - 24.0) / 4.0; n]; }
         let half = (inner - 8.0) / 2.0;
         match n {
             1 => vec![inner],
@@ -294,7 +298,7 @@ impl Render for GameBox {
         };
         let inner = (self.width - 32.0).max(0.0);
         let show_comments = super::comments_enabled();
-        let community_hidden = super::preferences().hide_community;
+        let community_hidden = !super::enabled() || super::preferences().hide_community;
         let hub_entity = hub(cx);
         let mut children: Vec<AnyElement> = Vec::new();
         let mut animating = false;
@@ -383,7 +387,7 @@ impl Render for GameBox {
                                 .collect::<Vec<_>>()
                         });
                         animating |= cells.iter().any(|(_, a)| *a);
-                        children.push(Self::grid(cells));
+                        children.push(Self::grid(cells, inner));
                         children.push(self.view_all("community"));
                     }
                 } else {
@@ -439,7 +443,7 @@ impl Render for GameBox {
                             .collect::<Vec<_>>()
                     });
                     animating |= cells.iter().any(|(_, a)| *a);
-                    children.push(Self::grid(cells));
+                    children.push(Self::grid(cells, inner));
                     children.push(self.view_all("mine"));
                 }
             }

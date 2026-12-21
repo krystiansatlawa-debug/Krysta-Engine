@@ -109,12 +109,54 @@ pub fn merge(previous: Vec<Patch>, feed: &[Value], now: i64) -> Vec<Patch> {
     patches
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct News {
+    pub id: String,
+    pub title: String,
+    pub published: i64,
+    pub image: Option<String>,
+}
+
+fn news_image(contents: &str) -> Option<String> {
+    let (_, after) = contents.split_once("[img]")?;
+    let (image, _) = after.split_once("[/img]")?;
+    let image = image.trim().replace("{STEAM_CLAN_IMAGE}", "https://clan.cloudflare.steamstatic.com/images");
+    let url = reqwest::Url::parse(&image).ok()?;
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() || url.port_or_known_default() != Some(443) { return None; }
+    match url.host_str()? {
+        "clan.cloudflare.steamstatic.com" | "clan.akamai.steamstatic.com" |
+        "shared.akamai.steamstatic.com" | "shared.fastly.steamstatic.com" |
+        "cdn.cloudflare.steamstatic.com" | "cdn.akamai.steamstatic.com" => Some(url.to_string()),
+        _ => None,
+    }
+}
+
+/// Actual announcements, including events and general news (not install status).
+pub fn fetch_news(client: &reqwest::blocking::Client, app_id: &str) -> Result<Vec<News>, String> {
+    let feed = fetch_feed(client, app_id, 20, 2048)?;
+    let mut news: Vec<News> = feed.iter().filter_map(|item| {
+        let id = item.get("gid")?.as_str()?;
+        let title = item.get("title")?.as_str()?.trim();
+        let published = item.get("date")?.as_i64()?;
+        if id.is_empty() || id.len() > 20 || !id.bytes().all(|c| c.is_ascii_digit()) || title.is_empty() || published <= 0 { return None; }
+        Some(News { id: id.into(), title: title.chars().take(500).collect(), published,
+            image: item.get("contents").and_then(Value::as_str).and_then(news_image) })
+    }).collect();
+    news.sort_by_key(|item| std::cmp::Reverse(item.published));
+    news.dedup_by(|a, b| a.id == b.id);
+    Ok(news)
+}
+
 pub fn fetch(client: &reqwest::blocking::Client, app_id: &str) -> Result<Vec<Value>, String> {
+    fetch_feed(client, app_id, 100, 1)
+}
+
+fn fetch_feed(client: &reqwest::blocking::Client, app_id: &str, count: u32, length: u32) -> Result<Vec<Value>, String> {
     if app_id.is_empty() || app_id.len() > 10 || !app_id.bytes().all(|c| c.is_ascii_digit()) {
         return Err("Invalid Steam app ID".into());
     }
     let url = format!(
-        "https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/?appid={app_id}&count=100&maxlength=1&feeds=steam_community_announcements"
+        "https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/?appid={app_id}&count={count}&maxlength={length}&feeds=steam_community_announcements"
     );
     let response = client
         .get(url)
@@ -141,6 +183,13 @@ pub fn fetch(client: &reqwest::blocking::Client, app_id: &str) -> Result<Vec<Val
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn news_art_only_accepts_steam_cdn() {
+        assert!(news_image("[img]{STEAM_CLAN_IMAGE}/123/example.jpg[/img]").is_some());
+        assert!(news_image("[img]file:///C:/Users/test/example.jpg[/img]").is_none());
+        assert!(news_image("[img]https://clan.cloudflare.steamstatic.com.example.org/x[/img]").is_none());
+        assert!(news_image("[img]https://127.0.0.1/x[/img]").is_none());
+    }
     #[test]
     fn keeps_only_valid_patches_and_deduplicates() {
         let feed = vec![

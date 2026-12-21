@@ -373,6 +373,8 @@ pub fn init() {
         return;
     }
     feedback::init();
+    #[cfg(windows)]
+    crate::game::recording::init_hotkey();
     input::sync_user_preferences(&service.preferences());
     std::thread::spawn(move || {
         // the feature flag, and the store's start

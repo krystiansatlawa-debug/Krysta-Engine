@@ -40,6 +40,7 @@ pub struct Mine {
 /// The user's uploads of the game, when they can be fetched (signed in, not
 /// a custom game).
 fn published_source(shop: &str, object_id: &str, sort: &str, take: usize) -> Option<Source> {
+    if !super::enabled() { return None; }
     let user_id = viewer_id()?;
     (shop != "custom").then(|| Source::User {
         user_id,

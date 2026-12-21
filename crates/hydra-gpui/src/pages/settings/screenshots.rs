@@ -956,7 +956,21 @@ impl SettingsPage {
                             cx.notify();
                         })).map(super::group_checkbox));
                 }
-                panel.child(media)
+                let shortcut = db.get::<u32>("krystaRecordingHotkey").unwrap_or(0);
+                let mut choices = div().flex().flex_wrap().gap(px(8.));
+                for (id, label) in [(0u32, if pl { "Wyłączony" } else { "Off" }), (119, "Ctrl+Shift+F8"), (120, "Ctrl+Shift+F9"), (121, "Ctrl+Shift+F10")] {
+                    choices = choices.child(button(("krysta-video-hotkey", id), ButtonTheme::Outline)
+                        .label(if shortcut == id { format!("✓ {label}") } else { label.to_owned() })
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            if let Err(error) = crate::app::db().put("krystaRecordingHotkey", &id) {
+                                log::warn!("Video hotkey: {error}");
+                            }
+                            cx.notify();
+                        })));
+                }
+                panel.child(media).child(group(if pl { "Nagrywanie filmu – skrót".into() } else { "Video recording shortcut".into() })
+                    .child(div().text_size(px(13.)).child(if pl { "Rozpocznij lub zakończ nagranie w aktywnej grze. Skrót musi być wolny w systemie." } else { "Start or stop recording in the active game. The shortcut must be available." }))
+                    .child(choices))
             })
             .child(
                 group(t("screenshots_upload_group")).child(

@@ -428,13 +428,6 @@ impl GamePage {
             sections.push(self.lazy.track("stats", section));
         }
 
-        // ---- screenshots (not for custom games)
-        if let Some(section) =
-            self.lazy_part("screenshots", |p| p.render_screenshots(sidebar_w, now, cx))
-        {
-            sections.push(section);
-        }
-
         // ---- LaunchBox details (classics; launchbox_details.rs)
         if let Some(section) = self.lazy_part("launchbox", |p| p.render_launchbox_details(now, cx))
         {
@@ -898,7 +891,7 @@ impl GamePage {
         &mut self,
         cx: &mut Context<Self>,
     ) -> Option<gpui::Entity<crate::screenshot_ui::GameBox>> {
-        if !crate::screenshot_ui::enabled()
+        if (!cfg!(windows) && !crate::screenshot_ui::enabled())
             || self.route.shop == "custom"
             || self.route.object_id.is_empty()
         {
@@ -912,21 +905,6 @@ impl GamePage {
         cx.observe(&entity, |_, _, cx| cx.notify()).detach();
         self.screenshots_box = Some(entity.clone());
         Some(entity)
-    }
-
-    /// The screenshots section: the SCREENSHOTS flag (read when drawn: the
-    /// flags may land later), the library game for my screenshots and the
-    /// catalogue game for the community's (the same game here).
-    fn render_screenshots(
-        &mut self,
-        sidebar_w: f32,
-        now: Instant,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let entity = self.screenshots_entity(cx)?;
-        let title = entity.update(cx, |b, cx| b.prepare(sidebar_w, cx));
-        let content = div().child(entity).into_any_element();
-        Some(self.section("screenshots", title, now, content, cx))
     }
 
     /// The ProtonDB section: the tier badge, the Deck verdict and the score,

@@ -153,6 +153,26 @@ impl GamePage {
         .detach();
     }
 
+    fn google_check_again(&mut self, cx: &mut Context<Self>) {
+        if self.local_backup_busy { return; }
+        let game = GameId::new(&self.route.shop, &self.route.object_id);
+        self.local_backup_busy = true;
+        self.google_result = None;
+        cx.notify();
+        let (tx, rx) = futures::channel::oneshot::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::services::krysta_auto_backup::check_google_now(&game));
+        });
+        cx.spawn(async move |page, cx| {
+            let result = rx.await.unwrap_or_else(|_| Err("Google sync failed".into()));
+            let _ = page.update(cx, |page, cx| {
+                page.local_backup_busy = false;
+                page.google_result = Some(result.map(|_| "Google Drive ✓".into()));
+                cx.notify();
+            });
+        }).detach();
+    }
+
     fn google_transfer(&mut self, upload: Option<String>, cx: &mut Context<Self>) {
         if self.local_backup_busy {
             return;
@@ -366,6 +386,16 @@ impl GamePage {
                 "krysta_backup.provider_hydra"
             })));
         if google_selected {
+            let pl = crate::app::i18n().language().starts_with("pl");
+            let connected = crate::services::krysta_auto_backup::has_destination(&game);
+            panel = panel.child(div().rounded(px(8.)).p(px(12.)).bg(hex(theme::DARK_BACKGROUND)).flex().flex_col().gap(px(8.))
+                .child(div().font_weight(FontWeight::BOLD).child("Google Drive"))
+                .child(div().child(if connected { if pl { "Połączono w tej sesji" } else { "Connected for this session" } } else if pl { "Wymagane połączenie" } else { "Connection required" }))
+                .child(crate::components::button("krysta-google-check", crate::components::ButtonTheme::Outline)
+                    .label(if self.local_backup_busy { if pl { "Sprawdzanie..." } else { "Checking..." } } else if pl { "Sprawdź ponownie" } else { "Check again" })
+                    .disabled(self.local_backup_busy || !connected)
+                    .on_click(cx.listener(|page, _, _, cx| page.google_check_again(cx))))
+                .child(div().text_size(px(12.)).child(if pl { "Synchronizowane są wykryte zapisy gry. Przywracanie wymaga ręcznego potwierdzenia." } else { "Detected game saves are backed up. Restoring needs explicit confirmation." })));
             panel = panel.child(div().child(self.tr("krysta_backup.google_provider_note")))
                 .child(div().id("krysta-provider-hydra").cursor_pointer().py(px(6.))
                     .on_click(cx.listener(|page, _, _, cx| page.select_hydra_cloud(cx)))

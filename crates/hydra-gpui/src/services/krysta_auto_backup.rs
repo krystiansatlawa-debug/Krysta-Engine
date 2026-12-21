@@ -204,6 +204,27 @@ fn run(game: &GameId) -> Result<(), String> {
     Ok(())
 }
 
+/// Verify the local snapshot and upload it using the configured Google session.
+/// This does not download or restore files automatically.
+pub fn check_google_now(game: &GameId) -> Result<(), String> {
+    let ctx = ctx::try_ctx().ok_or("Cloud save service unavailable")?;
+    if ctx.game_running(game) { return Err("Zamknij grę przed synchronizacją.".into()); }
+    if !enabled(game) || !google_selected(game) || !sessions().lock().unwrap_or_else(|e| e.into_inner()).get(game)
+        .is_some_and(|session| matches!(&session.destination, Destination::Google(_))) {
+        return Err("Połącz Google Drive i włącz synchronizację automatyczną.".into());
+    }
+    if !busy().lock().unwrap_or_else(|e| e.into_inner()).insert(game.clone()) {
+        return Err("Synchronizacja już trwa.".into());
+    }
+    let result = run(game);
+    busy().lock().unwrap_or_else(|e| e.into_inner()).remove(game);
+    result?;
+    if !sessions().lock().unwrap_or_else(|e| e.into_inner()).get(game).is_some_and(|s| s.uploaded.is_some()) {
+        return Err("Sesja Google Drive nie jest aktywna.".into());
+    }
+    Ok(())
+}
+
 pub fn init() {
     hydra_launch::watcher::add_lifecycle_hook(|event, key, _| {
         if event != Lifecycle::Closed { return; }

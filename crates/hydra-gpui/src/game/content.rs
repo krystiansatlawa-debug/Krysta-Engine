@@ -204,6 +204,10 @@ impl GamePage {
         } else {
             None
         };
+        let media = self.screenshots_entity(cx).map(|box_entity| {
+            box_entity.update(cx, |b, cx| { b.prepare(column, cx); });
+            box_entity
+        });
         let patches = self.render_krysta_patches(cx);
         let recording = self.render_krysta_recording(cx);
         let rockstar = self.render_krysta_rockstar(cx);
@@ -229,13 +233,14 @@ impl GamePage {
             .items_start()
             .gap(px(12.))
             .when(show_header, |d| d.child(header))
+            .when_some(media, |d, media| d.child(div().w(px(column)).child(section_title(if crate::app::i18n().language().starts_with("pl") { "Moje zdjęcia i nagrania".into() } else { "My screenshots and recordings".into() })).child(media)))
+            .child(div().w(px(column)).child(recording))
+            .children(patches.map(|p| div().w(px(column)).child(p)))
+            .child(div().w(px(column)).flex().justify_center().child(gallery))
             .children(prompt)
-            .child(div().w(px(column)).child(gallery))
             .child(div().w(px(column)).children(description))
             .children(rockstar.map(|p| div().w(px(column)).child(p)))
             .children(ubisoft.map(|p| div().w(px(column)).child(p)))
-            .child(div().w(px(column)).child(recording))
-            .children(patches.map(|p| div().w(px(column)).child(p)))
             .children(similar.map(|s| div().w(px(column)).child(s)))
             .children(reviews.map(|r| track_bounds(div().w(px(column)).child(r), &reviews_anchor)))
     }
