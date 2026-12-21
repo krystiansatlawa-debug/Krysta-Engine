@@ -138,3 +138,34 @@ jobs:
             "### Full optimization Windows build" >> $env:GITHUB_STEP_SUMMARY
           }
           "Rust dependency cache hit: ${{ steps.rust-cache.outputs.cache-hit }}" >> $env:GITHUB_STEP_SUMMARY
+
+  draft-5-0-8:
+    # Only the normal Windows release build, and only after workspace tests,
+    # the full optimized package and artifact upload all succeeded.
+    if: github.ref == 'refs/heads/migration/krysta-ui-windows-test' && (github.event_name != 'workflow_dispatch' || !inputs.quick)
+    needs: verify
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: krysta-windows
+          path: dist
+      - name: Prepare verified 5.0.8 draft (never publish automatically)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          TAG: krysta-v5.0.8-rc.${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          [ "$(tr -d '\\r\\n' < VERSION)" = '5.0.8' ] || exit 0
+          shopt -s nullglob
+          files=(dist/Krysta-5.0.8-*-windows-x64.zip)
+          [ "${#files[@]}" -eq 1 ] && [ -s "${files[0]}" ]
+          (cd dist && sha256sum Krysta-5.0.8-*-windows-x64.zip > SHA256SUMS.txt)
+          gh release create "$TAG" "${files[0]}" dist/SHA256SUMS.txt \\
+            --target "$SHA" --draft --prerelease --title "Krysta 5.0.8 Windows candidate" \\
+            --notes-file docs/krysta-5.0.8-verification.md
