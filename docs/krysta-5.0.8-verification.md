@@ -5,7 +5,7 @@ This draft is created only after the Windows workspace tests and full optimized 
 ## Changes
 - Library home: Steam announcements, dates, refresh, horizontal game rails and collections.
 - Collection-first sidebar, quick library filters, Steam-only catalogue and daily refresh while open.
-- Cloud settings: Hydra/Google provider; Google per-game connection and explicit backup check.
+- Cloud settings: Hydra/Google provider; Google compact per-game sync menu, validated custom save locations, connection and explicit backup check.
 - Multimedia settings: Windows local screenshots, post-achievement screenshot and 15-second silent clip, optional recording shortcut.
 - Game detail: personal media and news above the store gallery and description.
 
@@ -14,6 +14,6 @@ This draft is created only after the Windows workspace tests and full optimized 
 - Confirm real Steam listings, images, search, collection/source/platform filters and daily refresh in a running launcher.
 - Test local screenshot and video shortcuts during an actual Windows game, achievement capture and playback; check focus and privacy.
 - Test Google OAuth with a user-supplied Google OAuth client, automatic backup on game close, check, session reconnect, and explicit restore on disposable test saves. Automatic uploads are immutable snapshots; they are not automatic two-way restores.
-- Review save-location management and cloud synchronization scope; do not imply full cross-device reconciliation or persistent sign-in.
+- Test adding/removing custom save paths (without deleting data), including protected/overlapping path rejection. Review synchronization scope; do not imply full cross-device reconciliation or persistent sign-in.
 
 Only publish after these acceptance checks pass. The previous stable release remains unchanged.

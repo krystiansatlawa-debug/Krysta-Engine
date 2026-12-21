@@ -411,7 +411,7 @@ impl GamePage {
                 .px(px(CLOUD_ACTION_HORIZONTAL_PADDING))
                 .gap(px(8.))
                 .on_click(move |_, _, _| {
-                    crate::game::request_modal(&cloud_shop, &cloud_id, crate::game::PageModal::Options("krysta_cloud"))
+                    crate::game::request_modal(&cloud_shop, &cloud_id, crate::game::PageModal::Options(if google_selected { "krysta_google" } else { "krysta_cloud" }))
                 })
                 .child(status_icon)
                 .child(

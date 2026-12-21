@@ -153,6 +153,89 @@ impl GamePage {
         .detach();
     }
 
+    fn google_locations_action(&mut self, add: bool, remove: Option<String>, cx: &mut Context<Self>) {
+        if self.local_backup_busy { return; }
+        let game = GameId::new(&self.route.shop, &self.route.object_id);
+        let path = self.google_save_path.read(cx).as_str().trim().to_owned();
+        self.local_backup_busy = true;
+        self.google_result = None;
+        cx.notify();
+        let (tx, rx) = futures::channel::oneshot::channel();
+        std::thread::spawn(move || {
+            let result = (|| {
+                let ctx = ctx::try_ctx().ok_or("Cloud save service unavailable".to_owned())?;
+                if add { krysta_backup::add_custom_location(&ctx, &game, &path)?; }
+                if let Some(raw) = remove { krysta_backup::remove_custom_location(&ctx, &game, &raw)?; }
+                krysta_backup::custom_locations(&ctx, &game)
+            })();
+            let _ = tx.send(result);
+        });
+        cx.spawn(async move |page, cx| {
+            let result = rx.await.unwrap_or_else(|_| Err("Save locations unavailable".into()));
+            let _ = page.update(cx, |page, cx| {
+                page.local_backup_busy = false;
+                match result {
+                    Ok(locations) => page.google_locations = Some(locations),
+                    Err(error) => page.google_result = Some(Err(error)),
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    pub(super) fn render_google_compact(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        use crate::components::{ButtonTheme, button};
+        use crate::components::text_field::{FieldTheme, text_field};
+        let pl = crate::app::i18n().language().starts_with("pl");
+        let game = GameId::new(&self.route.shop, &self.route.object_id);
+        let enabled = crate::services::krysta_auto_backup::enabled(&game);
+        let connected = crate::services::krysta_auto_backup::has_destination(&game);
+        let weak = cx.entity().downgrade();
+        let mut body = div().id("krysta-google-sync-body").max_h(px(580.)).overflow_y_scroll().flex().flex_col().gap(px(12.))
+            .child(div().p(px(12.)).rounded(px(8.)).bg(hex(theme::DARK_BACKGROUND)).flex().items_center().justify_between()
+                .child(div().flex().flex_col().gap(px(4.))
+                    .child(div().font_weight(FontWeight::BOLD).child(if enabled {
+                        if pl { "Automatyczna synchronizacja włączona" } else { "Automatic sync enabled" }
+                    } else if pl { "Automatyczna synchronizacja wyłączona" } else { "Automatic sync disabled" }))
+                    .child(div().text_size(px(12.)).child(if pl { "Kopia zapisów po zamknięciu gry." } else { "Back up saves after the game closes." })))
+                .child(crate::cloud_save::panel::switch_with("krysta-google-auto-switch", enabled, !self.local_backup_busy, move |_, cx| {
+                    let _ = weak.update(cx, |page, cx| page.toggle_auto_backup(cx));
+                })))
+            .child(div().p(px(12.)).rounded(px(8.)).bg(hex(theme::DARK_BACKGROUND)).flex().flex_col().gap(px(10.))
+                .child(div().flex().justify_between().items_center()
+                    .child(div().font_weight(FontWeight::BOLD).child("Cloud saves"))
+                    .child(div().text_size(px(12.)).child(if connected { if pl { "Połączono" } else { "Connected" } } else if pl { "Wymagane połączenie" } else { "Connection required" })))
+                .child(button("google-compact-locations", ButtonTheme::Outline).label(if pl { "Zarządzaj lokalizacjami zapisów" } else { "Manage save locations" })
+                    .disabled(self.local_backup_busy).on_click(cx.listener(|page, _, _, cx| page.google_locations_action(false, None, cx))))
+                .child(button("google-compact-check", ButtonTheme::Primary).w_full().label(if self.local_backup_busy { if pl { "Sprawdzanie..." } else { "Checking..." } } else if pl { "Sprawdź ponownie" } else { "Check again" })
+                    .disabled(self.local_backup_busy || !connected || !enabled).on_click(cx.listener(|page, _, _, cx| page.google_check_again(cx))))
+                .child(div().text_size(px(12.)).child(if pl { "Zakres: wykryte zapisy i dodane lokalizacje. Przywracanie wyłącznie ręcznie." } else { "Scope: discovered saves and custom locations. Restore is manual." })))
+            .child(button("google-compact-advanced", ButtonTheme::Outline).label(if connected { if pl { "Połączenie i kopie zapasowe" } else { "Connection and backups" } } else if pl { "Połącz Google Drive" } else { "Connect Google Drive" })
+                .on_click(cx.listener(|page, _, _, cx| {
+                    if let Some(o) = page.options.as_mut() { o.category = "krysta_cloud"; }
+                    page.google_open = true;
+                    cx.notify();
+                })));
+        if let Some(locations) = &self.google_locations {
+            body = body.child(div().font_weight(FontWeight::BOLD).child(if pl { "Dodatkowe lokalizacje" } else { "Custom locations" }));
+            if locations.is_empty() { body = body.child(div().text_size(px(12.)).child(if pl { "Brak dodatkowych lokalizacji." } else { "No custom locations." })); }
+            for (raw, label) in locations {
+                let raw_key = raw.clone();
+                body = body.child(div().flex().items_center().gap(px(8.)).child(div().flex_1().min_w_0().text_size(px(12.)).child(label.clone()))
+                    .child(button(gpui::SharedString::from(format!("google-remove-{raw}")), ButtonTheme::Outline)
+                        .label(if pl { "Usuń z synchronizacji" } else { "Untrack" }).disabled(self.local_backup_busy)
+                        .on_click(cx.listener(move |page, _, _, cx| page.google_locations_action(false, Some(raw_key.clone()), cx)))));
+            }
+            body = body.child(text_field("google-save-path", &self.google_save_path, if pl { "Pełna ścieżka do zapisów gry" } else { "Absolute path to game saves" }, FieldTheme::Dark))
+                .child(button("google-add-location", ButtonTheme::Outline).label(if pl { "Dodaj lokalizację" } else { "Add location" }).disabled(self.local_backup_busy)
+                    .on_click(cx.listener(|page, _, _, cx| page.google_locations_action(true, None, cx))));
+        }
+        if let Some(result) = &self.google_result {
+            body = body.child(div().text_size(px(13.)).child(match result { Ok(message) => message.clone(), Err(message) => message.clone() }));
+        }
+        body
+    }
+
     fn google_check_again(&mut self, cx: &mut Context<Self>) {
         if self.local_backup_busy { return; }
         let game = GameId::new(&self.route.shop, &self.route.object_id);

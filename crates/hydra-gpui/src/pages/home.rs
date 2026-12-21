@@ -840,6 +840,10 @@ impl HomePage {
 
     fn render_library_home(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let pl = app::i18n().language().starts_with("pl");
+        let sidebar = app::storage_get("sidebarWidth").and_then(|v| v.parse::<f32>().ok()).unwrap_or(260.0).clamp(0.0, 500.0);
+        let available = (f32::from(window.viewport_size().width) - sidebar - 48.0).max(300.0);
+        let cols = if available >= 750.0 { 6.0 } else { 3.0 };
+        let card_width = ((available - (cols - 1.0) * 12.0) / cols).clamp(96.0, 350.0);
         let library = app::library();
         let mut recent: Vec<_> = library.iter().filter(|p| {
             p.game.str("lastTimePlayed").and_then(hydra_core::library::parse_iso_millis).unwrap_or(0) > 0
@@ -960,30 +964,33 @@ impl HomePage {
         ] {
             if games.is_empty() { continue; }
             content = content.child(div().text_size(px(21.)).font_weight(FontWeight::BOLD).child(title));
-            let mut cards = div().id(gpui::SharedString::from(format!("home-rail-{title}"))).w_full().min_w_0().flex().gap(px(12.)).overflow_x_scroll();
-            for game in games.iter().take(12) {
+            let mut cards = div().w_full().min_w_0().flex().flex_wrap().gap(px(12.));
+            for game in games.iter().take(6) {
                 let g = &game.game;
                 let (shop, object_id) = g.catalogue_identity();
                 let route = GameRoute { shop, object_id, title: g.title().to_owned() };
                 let url = ["customLibraryImageUrl", "libraryImageUrl", "coverImageUrl"]
                     .iter().find_map(|k| g.str(k).filter(|s| !s.is_empty())).unwrap_or_default();
                 let image = self.library_art(url, cx);
-                cards = cards.child(div().id(gpui::SharedString::from(format!("{title}-{}", g.identity_key()))).cursor_pointer().flex_none().w(px(235.)).flex().flex_col().gap(px(6.))
+                cards = cards.child(div().id(gpui::SharedString::from(format!("{title}-{}", g.identity_key()))).cursor_pointer().flex_none().w(px(card_width)).flex().flex_col().gap(px(6.))
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(NavEvent::game(route.clone()))))
-                    .child(div().h(px(350.)).w_full().rounded(px(6.)).overflow_hidden().bg(hex(theme::BACKGROUND))
+                    .child(div().h(px(card_width * 1.5)).w_full().rounded(px(6.)).overflow_hidden().bg(hex(theme::BACKGROUND))
                         .when_some(image, |d, image| d.child(img(image).size_full().object_fit(gpui::ObjectFit::Cover))))
                     .child(div().text_size(px(13.)).child(g.title().to_owned())));
             }
             content = content.child(cards);
         }
-        let collections = crate::services::collections::entity(cx)
+        let mut collections = crate::services::collections::entity(cx)
             .map(|c| c.read(cx).items.clone()).unwrap_or_default();
+        if library.iter().any(|g| g.game.flag("favorite")) {
+            collections.insert(0, (crate::data::FAVORITES_COLLECTION_ID.to_owned(), if pl { "Ulubione" } else { "Favorites" }.to_owned()));
+        }
         if !collections.is_empty() {
             content = content.child(div().text_size(px(21.)).font_weight(FontWeight::BOLD)
                 .child(if pl { "Twoje kolekcje" } else { "Your collections" }));
             let mut cards = div().flex().flex_wrap().gap(px(10.));
             for (id, name) in collections {
-                let count = library.iter().filter(|g| g.game.collection_ids().iter().any(|c| *c == id)).count();
+                let count = if id == crate::data::FAVORITES_COLLECTION_ID { library.iter().filter(|g| g.game.flag("favorite")).count() } else { library.iter().filter(|g| g.game.collection_ids().iter().any(|c| *c == id)).count() };
                 let path = format!("/library?collection={}", crate::nav::encode(&id));
                 cards = cards.child(div().id(gpui::SharedString::from(format!("home-collection-{id}")))
                     .px(px(12.)).py(px(8.)).rounded(px(6.)).border_1().border_color(theme::border()).flex().items_center().gap(px(8.))

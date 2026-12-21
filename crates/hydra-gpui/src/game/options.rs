@@ -164,6 +164,9 @@ fn categories(shop: &str, object_id: &str) -> Vec<(&'static str, &'static str, S
         tr("game_details.settings_category_customization"),
     ));
     list.push(("krysta_cloud", "cloud", if crate::pages::catalogue::language() == "pl" { "Zapisy w chmurze".into() } else { "Cloud saves".into() }));
+    if crate::services::krysta_auto_backup::google_selected(&hydra_cloud_save::model::GameId::new(shop, object_id)) {
+        list.push(("krysta_google", "cloud", "Google Drive".into()));
+    }
     // the cloud categories (both Hydra Cloud categories are labelled
     // "Hydra Cloud": a game never has both)
     for id in visibility::cloud_categories(cloud_availability(shop, object_id)) {
@@ -850,6 +853,15 @@ impl GamePage {
         let o = self.options.as_ref()?;
         if o.anim.running(now) {
             self.needs_frame = true;
+        }
+        if o.category == "krysta_google" {
+            let body = self.render_google_compact(cx).into_any_element();
+            let weak = cx.entity().downgrade();
+            return Some(crate::components::modal::modal_frame_sized("krysta-google-cloud", ModalSpec {
+                title: "Cloud Save · Google Drive".into(), description: None, large: false, no_padding: false, count: None,
+            }, Some(485.0), &o.anim, now, body, move |_, cx| {
+                let _ = weak.update(cx, |page, cx| page.close_options(cx));
+            }));
         }
         let k = key(&o.shop, &o.object_id);
         let game = record(&k);

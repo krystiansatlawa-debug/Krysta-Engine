@@ -161,11 +161,11 @@ jobs:
           TAG: krysta-v5.0.8-rc.${{ github.run_id }}
         run: |
           set -euo pipefail
-          [ "$(tr -d '\\r\\n' < VERSION)" = '5.0.8' ] || exit 0
+          [ "$(tr -d '\r\n' < VERSION)" = '5.0.8' ] || exit 0
           shopt -s nullglob
           files=(dist/Krysta-5.0.8-*-windows-x64.zip)
           [ "${#files[@]}" -eq 1 ] && [ -s "${files[0]}" ]
           (cd dist && sha256sum Krysta-5.0.8-*-windows-x64.zip > SHA256SUMS.txt)
-          gh release create "$TAG" "${files[0]}" dist/SHA256SUMS.txt \\
-            --target "$SHA" --draft --prerelease --title "Krysta 5.0.8 Windows candidate" \\
+          gh release create "$TAG" "${files[0]}" dist/SHA256SUMS.txt \
+            --target "$SHA" --draft --prerelease --title "Krysta 5.0.8 Windows candidate" \
             --notes-file docs/krysta-5.0.8-verification.md

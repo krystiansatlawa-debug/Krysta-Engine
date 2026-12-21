@@ -74,6 +74,34 @@ fn verify_entry(path: &Path, entry: &Entry) -> Result<(), String> {
     read_verified(path, &mut std::io::sink(), &entry.sha256, entry.size_bytes)
 }
 
+/// User-managed locations reuse the existing validated, scoped path store.
+/// Removing a location only untracks it; it never deletes the save files.
+pub fn custom_locations(ctx: &Ctx, game: &GameId) -> Result<Vec<(String, String)>, String> {
+    let context = context::game_context(ctx, game, None).map_err(|e| e.to_string())?;
+    let custom_context = crate::custom_path::context_from_path_context(&context.path_context);
+    let bindings = crate::custom_path_store::bindings(ctx, game, &custom_context).map_err(|e| e.to_string())?;
+    let mut locations: Vec<_> = bindings.ready.into_iter().map(|b| (b.raw_path, b.path)).collect();
+    locations.extend(bindings.unresolved.into_iter().map(|b| {
+        let label = b.path_hint.unwrap_or_else(|| b.raw_path.clone());
+        (b.raw_path, label)
+    }));
+    Ok(locations)
+}
+
+pub fn add_custom_location(ctx: &Ctx, game: &GameId, path: &str) -> Result<(), String> {
+    if ctx.game_running(game) { return Err("Game is running".into()); }
+    let context = context::game_context(ctx, game, None).map_err(|e| e.to_string())?;
+    let custom_context = crate::custom_path::context_from_path_context(&context.path_context);
+    let custom = crate::custom_path::encode(path, &custom_context).map_err(|e| e.to_string())?;
+    crate::custom_path_store::register_without_overlap(ctx, game, &custom, &context, None, Vec::new(), "pending")
+        .map_err(|e| e.to_string())
+}
+
+pub fn remove_custom_location(ctx: &Ctx, game: &GameId, raw_path: &str) -> Result<(), String> {
+    if ctx.game_running(game) { return Err("Game is running".into()); }
+    crate::custom_path_store::remove(ctx, game, raw_path).map_err(|e| e.to_string())
+}
+
 pub fn create(ctx: &Ctx, game: &GameId) -> Result<PathBuf, String> {
     if ctx.game_running(game) {
         return Err("Game is running".into());

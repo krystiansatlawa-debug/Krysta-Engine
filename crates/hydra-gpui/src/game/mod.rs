@@ -484,6 +484,8 @@ pub struct GamePage {
     google_open: bool,
     google_config: gpui::Entity<gpui_elements::editable_text::EditableTextState>,
     google_id: gpui::Entity<gpui_elements::editable_text::EditableTextState>,
+    google_save_path: gpui::Entity<gpui_elements::editable_text::EditableTextState>,
+    google_locations: Option<Vec<(String, String)>>,
     google_token: Option<std::sync::Arc<std::sync::Mutex<hydra_cloud_save::krysta_backup::google::Session>>>,
     google_result: Option<Result<String, String>>,
     webdav_open: bool,
@@ -801,6 +803,7 @@ impl GamePage {
         recording_end.update(cx, |f,cx| f.emplace("10",cx));
         let google_config = crate::components::text_field::text_state(cx);
         let google_id = crate::components::text_field::text_state(cx);
+        let google_save_path = crate::components::text_field::text_state(cx);
         let webdav_endpoint = crate::components::text_field::text_state(cx);
         let webdav_user = crate::components::text_field::text_state(cx);
         let webdav_password = crate::components::text_field::text_state(cx);
@@ -826,6 +829,8 @@ impl GamePage {
             google_open: false,
             google_config,
             google_id,
+            google_save_path,
+            google_locations: None,
             google_token: None,
             google_result: None,
             webdav_open: false,
