@@ -95,7 +95,7 @@ pub fn handle_trigger(source: TriggerSource) {
         return;
     }
     let sender = worker(&CAPTURES, "screenshot-capture", |(source, started)| {
-        let save = service().and_then(|service| grab_screenshot(&service, source, started));
+        let save = service().and_then(|service| grab_screenshot(&service, source, started, None));
         IN_PROGRESS.store(false, Ordering::SeqCst);
         if let Some(save) = save {
             let _ = worker(&SAVES, "screenshot-save", |job: SaveJob| job()).send(save);
@@ -103,6 +103,18 @@ pub fn handle_trigger(source: TriggerSource) {
     });
     if sender.send((source, Instant::now())).is_err() {
         IN_PROGRESS.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Save only the active game at a newly detected achievement. No upload is queued.
+pub(crate) fn achievement_capture(game_key: &str) {
+    if !cfg!(windows) || IN_PROGRESS.swap(true, Ordering::SeqCst) { return; }
+    let job = service().and_then(|service| {
+        grab_screenshot(&service, TriggerSource::Keyboard, Instant::now(), Some(game_key))
+    });
+    IN_PROGRESS.store(false, Ordering::SeqCst);
+    if let Some(job) = job {
+        let _ = worker(&SAVES, "screenshot-save", |job: SaveJob| job()).send(job);
     }
 }
 
@@ -169,17 +181,17 @@ fn show_failure(kind: &'static str, game_title: Option<String>) {
 }
 
 /// Everything up to the encoded JPEG; the returned job saves it.
-fn grab_screenshot(service: &Service, source: TriggerSource, started: Instant) -> Option<SaveJob> {
+fn grab_screenshot(service: &Service, source: TriggerSource, started: Instant, achievement_game: Option<&str>) -> Option<SaveJob> {
     let mut timer = Timer {
         started,
         marks: Vec::new(),
     };
     let preferences = service.resolved();
-    if !preferences.enabled {
+    if !preferences.enabled && achievement_game.is_none() {
         log::debug!("Screenshot hotkey ignored: screenshots disabled");
         return None;
     }
-    if !super::feature::is_enabled(service) {
+    if !cfg!(windows) && !super::feature::is_enabled(service) {
         log::debug!("Screenshot hotkey ignored: feature flag off");
         return None;
     }
@@ -205,6 +217,7 @@ fn grab_screenshot(service: &Service, source: TriggerSource, started: Instant) -
             game,
             foreground,
         } => {
+            if achievement_game.is_some_and(|key| key != target.game_key) { return None; }
             let title = game
                 .as_ref()
                 .and_then(|g| g.get("title"))
@@ -219,6 +232,7 @@ fn grab_screenshot(service: &Service, source: TriggerSource, started: Instant) -
                 target,
                 title,
                 foreground,
+                achievement_game.is_some(),
             )
         }
     }
@@ -335,9 +349,10 @@ fn grab_resolved(
     target: hydra_core::screenshots::matching::GameTarget,
     game_title: String,
     foreground: Option<ForegroundWindow>,
+    force_local: bool,
 ) -> Option<SaveJob> {
     let captured_at = super::now_ms();
-    let owner_id = service.owner_id();
+    let owner_id = if force_local || !super::feature::is_enabled(service) { None } else { service.owner_id() };
 
     // the failure, recorded as `<stage>_<error name>`
     let fail = |stage: &str, message: &str, error_name: &str, kind: &'static str| {

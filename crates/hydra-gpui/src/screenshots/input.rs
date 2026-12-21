@@ -365,6 +365,8 @@ pub fn refresh_feature_flag() {
 }
 
 pub fn apply_feature_flag(enabled: bool) {
+    // Windows local capture is independent from the server's community feature.
+    let enabled = cfg!(windows) || enabled;
     with_state(|state| {
         if state.shutting_down || enabled == state.feature_enabled {
             return;

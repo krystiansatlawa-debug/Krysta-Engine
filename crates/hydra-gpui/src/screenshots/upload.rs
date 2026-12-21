@@ -177,6 +177,7 @@ pub fn enqueue(
     client_id: &str,
     options: UploadOptions,
 ) -> Result<LocalScreenshot, String> {
+    if !super::feature::is_enabled(service) { return Err("Screenshot publishing is unavailable".into()); }
     let owner = service
         .owner_id()
         .filter(|_| service.api.is_logged_in())

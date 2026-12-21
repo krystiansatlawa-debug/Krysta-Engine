@@ -72,7 +72,7 @@ fn files(key: &str) -> Result<Vec<String>, String> {
     ids.sort_unstable_by(|a, b| b.cmp(a));
     Ok(ids.into_iter().map(|(_, id)| id).collect())
 }
-fn record(key: &str, stop: &AtomicBool) -> Result<String, String> {
+fn record(key: &str, stop: &AtomicBool, duration: Duration) -> Result<String, String> {
     let service = screenshots::service().ok_or("Usługa przechwytywania niedostępna")?;
     let dir = directory(key)?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -89,7 +89,7 @@ fn record(key: &str, stop: &AtomicBool) -> Result<String, String> {
     let mut resolved_at = Instant::now() - Duration::from_secs(3);
     let mut last_foreground = None;
     let result = (|| {
-        while !stop.load(Ordering::Relaxed) && began.elapsed() < MAX_DURATION {
+        while !stop.load(Ordering::Relaxed) && began.elapsed() < duration {
             let tick = Instant::now();
             let foreground = hydra_capture::foreground::foreground_window();
             if foreground != last_foreground || resolved_at.elapsed() > Duration::from_secs(2) {
@@ -159,6 +159,15 @@ fn record(key: &str, stop: &AtomicBool) -> Result<String, String> {
     result
 }
 fn start(key: String) -> Result<(), String> {
+    start_for(key, MAX_DURATION)
+}
+
+/// Local post-achievement clip; never interrupts an existing manual recording.
+pub(crate) fn achievement_clip(key: String) {
+    if cfg!(windows) { let _ = start_for(key, Duration::from_secs(15)); }
+}
+
+fn start_for(key: String, duration: Duration) -> Result<(), String> {
     let stop = Arc::new(AtomicBool::new(false));
     {
         let mut s = state().lock().map_err(|_| "Błąd blokady")?;
@@ -169,7 +178,7 @@ fn start(key: String) -> Result<(), String> {
         s.result = None;
     }
     std::thread::spawn(move || {
-        let result = record(&key, &stop);
+        let result = record(&key, &stop, duration);
         if let Ok(mut s) = state().lock() {
             s.active = None;
             s.result = Some(result);

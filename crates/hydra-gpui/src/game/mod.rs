@@ -5,7 +5,7 @@ mod assets;
 mod content;
 mod patch_history;
 mod local_backup;
-mod recording;
+pub(crate) mod recording;
 mod rockstar;
 mod ubisoft;
 pub(crate) mod data;

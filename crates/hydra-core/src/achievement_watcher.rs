@@ -139,6 +139,8 @@ pub fn notification_info(definitions: &[&Value], completes_game: bool) -> Vec<No
 pub trait Events: Send + Sync + 'static {
     /// New unlocks to announce.
     fn unlocked(&self, notice: UnlockNotice);
+    /// A newly detected unlock during normal play, independent of cloud souvenirs.
+    fn local_media_unlock(&self, _shop: &str, _object_id: &str) {}
     /// One notification for many unlocks ("X achievements in Y games").
     fn combined(&self, games: usize, achievements: usize);
     /// A game's new achievement list, for the pages that show it.
@@ -1143,6 +1145,9 @@ impl Watcher {
                 (resolve_names(achievements, &entry.definitions), None)
             };
             let (new, merged) = compute_merge(&entry.unlocked, &achievements);
+            if publish && !options.skip_souvenir_capture && !new.is_empty() {
+                self.events.local_media_unlock(&game.shop, &game.object_id);
+            }
             // the souvenir is taken before the notification shows
             let souvenir = publish
                 && !options.skip_souvenir_capture

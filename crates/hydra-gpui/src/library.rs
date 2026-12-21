@@ -1429,6 +1429,57 @@ impl LibraryPage {
                     .into_any_element(),
             ]
         };
+        // Quick access to common filters; the full filter menu remains available.
+        let pl = crate::app::i18n().language().starts_with("pl");
+        let mut quick = div().id("library-quick-filters").flex().min_w_0().flex_1().gap(px(4.)).items_center().overflow_x_scroll();
+        for (id, label) in [
+            ("__krysta_installed__", if pl { "Zainstalowane" } else { "Installed" }),
+            ("__krysta_not_installed__", if pl { "Niezainstalowane" } else { "Not installed" }),
+            ("__krysta_uncategorized__", if pl { "Bez kolekcji" } else { "Uncategorized" }),
+            (data::FAVORITES_COLLECTION_ID, if pl { "Ulubione" } else { "Favorites" }),
+        ] {
+            let active = self.filters.collection.as_deref() == Some(id);
+            quick = quick.child(div().id(SharedString::from(format!("quick-{id}"))).flex_none()
+                .h(px(32.)).px(px(8.)).rounded(px(6.)).flex().items_center()
+                .border_1().border_color(if active { hex(0x24d5bc) } else { theme::border() })
+                .cursor_pointer().text_size(px(12.)).whitespace_nowrap()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let selected = this.filters.collection.as_deref() == Some(id);
+                    this.select_collection((!selected).then(|| id.to_owned()), cx);
+                })).child(label));
+        }
+        let (sources, _) = data::available_sources(&self.groups);
+        for source in sources.into_iter().filter(|_| category.shows_sources()) {
+            let id = source.to_string();
+            let active = self.filters.sources.contains(&id);
+            let label = match source { "steam" => "Steam", "epic" => "Epic", _ => "Hydra" };
+            quick = quick.child(div().id(SharedString::from(format!("quick-source-{id}"))).flex_none()
+                .h(px(32.)).px(px(8.)).rounded(px(6.)).flex().items_center()
+                .border_1().border_color(if active { hex(0x24d5bc) } else { theme::border() })
+                .cursor_pointer().text_size(px(12.)).whitespace_nowrap()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.filters.sources.contains(&id) { this.filters.sources.retain(|v| v != &id); }
+                    else { this.filters.sources.push(id.clone()); }
+                    this.filters_changed(true, true);
+                    cx.notify();
+                })).child(label));
+        }
+        if category.shows_platforms() {
+            for id in data::platform_options(&self.groups) {
+                let active = self.filters.platforms.contains(&id);
+                let label = id.clone();
+                quick = quick.child(div().id(SharedString::from(format!("quick-platform-{id}"))).flex_none()
+                    .h(px(32.)).px(px(8.)).rounded(px(6.)).flex().items_center()
+                    .border_1().border_color(if active { hex(0x24d5bc) } else { theme::border() })
+                    .cursor_pointer().text_size(px(12.)).whitespace_nowrap()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.filters.platforms.contains(&id) { this.filters.platforms.retain(|v| v != &id); }
+                        else { this.filters.platforms.push(id.clone()); }
+                        this.filters_changed(true, true);
+                        cx.notify();
+                    })).child(label));
+            }
+        }
         // the category switch, Filters and Sort show with games or when signed in
         let show_controls = !self.groups.is_empty() || crate::app::session(cx).read(cx).signed_in;
         // div.library__toolbar
@@ -1448,10 +1499,12 @@ impl LibraryPage {
             .child(
                 div()
                     .flex()
+                    .flex_1()
+                    .min_w_0()
                     .items_center()
                     .gap(px(8.))
                     .when(show_controls, |d| {
-                        d.child(category_filter).child(filters_trigger)
+                        d.child(category_filter.flex_none()).child(filters_trigger.flex_none()).child(quick)
                     }),
             )
             .child(

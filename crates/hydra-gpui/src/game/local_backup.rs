@@ -396,15 +396,17 @@ impl GamePage {
                 .on_click(cx.listener(|page, _, _, cx| page.load_krysta_backups(cx)))
                 .child(self.tr("krysta_backup.list")),
         );
-        panel = panel.child(
-            div()
-                .id("krysta-google-toggle")
-                .cursor_pointer()
-                .py(px(6.))
-                .on_click(cx.listener(|page, _, _, cx| page.toggle_google(cx)))
-                .child(self.tr("krysta_backup.google")),
-        );
-        if self.google_open {
+        if !google_selected {
+            panel = panel.child(
+                div()
+                    .id("krysta-google-toggle")
+                    .cursor_pointer()
+                    .py(px(6.))
+                    .on_click(cx.listener(|page, _, _, cx| page.toggle_google(cx)))
+                    .child(self.tr("krysta_backup.google")),
+            );
+        }
+        if self.google_open || google_selected {
             use crate::components::text_field::{FieldTheme, text_field};
             panel = panel
                 .child(div().child(self.tr("krysta_backup.google_note")))
@@ -509,7 +511,7 @@ impl GamePage {
                 panel = panel.child(div().child(self.tr("krysta_backup.empty")));
             }
             for backup in backups {
-                if self.google_open && self.google_token.is_some() {
+                if (self.google_open || google_selected) && self.google_token.is_some() {
                     let id = backup.id.clone();
                     panel = panel.child(
                         div()

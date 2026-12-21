@@ -123,6 +123,13 @@ impl CataloguePage {
                 }
                 cx.notify();
             });
+            // A visible catalogue is refreshed daily even without navigation.
+            cx.background_executor().timer(Duration::from_secs(86400)).await;
+            let _ = this.update(cx, |page: &mut CataloguePage, cx| {
+                if page.steam.request == request && page.steam_live && page.on_screen {
+                    page.steam_refresh(false, cx);
+                }
+            });
         }));
         cx.notify();
     }

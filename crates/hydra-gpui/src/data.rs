@@ -958,3 +958,31 @@ impl Shared {
         crate::app::i18n().t(key).into()
     }
 }
+
+#[cfg(test)]
+mod krysta_filter_tests {
+    use super::*;
+    fn game(id: &str, installed: bool, collections: &[&str]) -> Rc<Presentation> {
+        let mut value = serde_json::json!({"shop":"steam","objectId":id,"title":id,"collectionIds":collections});
+        if installed { value["installedSizeInBytes"] = serde_json::json!(42); }
+        let game = library::LibraryGame(Arc::new(value.as_object().unwrap().clone()));
+        Rc::new(Presentation { game: game.clone(), members: vec![game], operational: 0,
+            catalogue_shop: "steam".into(), catalogue_object_id: id.into() })
+    }
+
+    #[test]
+    fn quick_collections_distinguish_installed_and_uncategorized() {
+        let games = vec![game("1", true, &["collection"]), game("2", false, &[])];
+        let mut filters = PageFilters {
+            sort_by: SortBy::TitleAsc, view: ViewMode::parse("grid"), category: Category::All,
+            sources: Vec::new(), platforms: Vec::new(), installed_only: false,
+            collection: None, query: String::new(),
+        };
+        for (collection, expected) in [("__krysta_installed__", "1"), ("__krysta_not_installed__", "2"), ("__krysta_uncategorized__", "2")] {
+            filters.collection = Some(collection.into());
+            let filtered = filter_ordered(&games, &filters);
+            assert_eq!(filtered.len(), 1);
+            assert_eq!(filtered[0].catalogue_object_id, expected);
+        }
+    }
+}

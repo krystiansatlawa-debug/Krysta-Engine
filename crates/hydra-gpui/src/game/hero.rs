@@ -284,7 +284,10 @@ impl GamePage {
         // the slide-in: up from 56px below and opacity 0 -> 1, 0.3s
         let t = self.slide_in.value(now);
         let in_library = self.entry.is_some();
-        let cloud_widget = if in_library {
+        let google_selected = crate::services::krysta_auto_backup::google_selected(&hydra_cloud_save::model::GameId::new(&self.route.shop, &self.route.object_id));
+        let cloud_widget = if in_library && google_selected {
+            Some(("Google Drive".into(), crate::cloud_save::panel::status_icon("cloud", hex(theme::MUTED), window), None))
+        } else if in_library {
             crate::cloud_save::hero_widget(window).or_else(|| {
                 let pl = crate::app::i18n().language().starts_with("pl");
                 Some((
@@ -422,7 +425,9 @@ impl GamePage {
                                 crate::custom_theme::slot::GAME_DETAILS_CLOUD_SYNC,
                             )
                         })
-                        .child(if crate::app::i18n().language().starts_with("pl") {
+                        .child(if google_selected {
+                            "Google Drive"
+                        } else if crate::app::i18n().language().starts_with("pl") {
                             "Zapisy w chmurze"
                         } else { "Cloud saves" }),
                 )

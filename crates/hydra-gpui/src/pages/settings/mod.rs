@@ -59,7 +59,7 @@ fn categories(cx: &gpui::App) -> Vec<(&'static str, SharedString, &'static str)>
         ("notifications", tr("settings.notifications"), ""),
         ("content_gameplay", tr("settings.content_gameplay"), ""),
     ];
-    if crate::services::features::enabled("SCREENSHOTS") {
+    if cfg!(windows) || crate::services::features::enabled("SCREENSHOTS") {
         list.push(("screenshots", if app::i18n().language().starts_with("pl") { "Multimedia".into() } else { "Media".into() }, ""));
     }
     list.push(("integrations", tr("settings.integrations"), ""));

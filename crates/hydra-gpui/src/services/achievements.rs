@@ -64,6 +64,20 @@ pub fn updates(cx: &App) -> Option<Entity<AchievementUpdates>> {
 struct AppEvents;
 
 impl Events for AppEvents {
+    fn local_media_unlock(&self, shop: &str, object_id: &str) {
+        if !cfg!(windows) { return; }
+        let key = format!("{shop}:{object_id}");
+        let Some(service) = crate::screenshots::service() else { return; };
+        if !service.is_running(&key) { return; }
+        let db = app::db();
+        if db.get::<bool>("krystaAchievementLocalScreenshot").unwrap_or(false) {
+            crate::screenshots::capture::achievement_capture(&key);
+        }
+        if db.get::<bool>("krystaAchievementLocalVideo").unwrap_or(false) {
+            crate::game::recording::achievement_clip(key);
+        }
+    }
+
     fn unlocked(&self, notice: UnlockNotice) {
         ui_thread::invoke(move |cx| publish_unlock(notice, cx));
     }

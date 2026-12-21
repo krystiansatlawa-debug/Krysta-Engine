@@ -939,6 +939,25 @@ impl SettingsPage {
                         cx,
                     )),
             )
+            .when(cfg!(windows), |panel| {
+                let pl = crate::app::i18n().language().starts_with("pl");
+                let db = crate::app::db();
+                let mut media = group(if pl { "Multimedia osiągnięć (lokalnie)".into() } else { "Achievement media (local)".into() });
+                for (id, label) in [
+                    ("krystaAchievementLocalScreenshot", if pl { "Zrzut przy zdobyciu osiągnięcia" } else { "Screenshot on achievement unlock" }),
+                    ("krystaAchievementLocalVideo", if pl { "15-sekundowy film po zdobyciu osiągnięcia (bez dźwięku)" } else { "15-second post-achievement clip (no audio)" }),
+                ] {
+                    let enabled = db.get::<bool>(id).unwrap_or(false);
+                    media = media.child(checkbox(id, enabled, label.into(), false)
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            let db = crate::app::db();
+                            let current = db.get::<bool>(id).unwrap_or(false);
+                            if let Err(error) = db.put(id, &!current) { log::warn!("Local media preference: {error}"); }
+                            cx.notify();
+                        })).map(super::group_checkbox));
+                }
+                panel.child(media)
+            })
             .child(
                 group(t("screenshots_upload_group")).child(
                     div()

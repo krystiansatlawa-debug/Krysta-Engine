@@ -168,6 +168,13 @@ pub fn fetch(client: &reqwest::blocking::Client, view: View, query: &str, offset
 mod tests {
     use super::*;
     #[test]
+    fn manual_refresh_clears_cached_pages() {
+        let key = (View::New, "test-refresh".to_owned(), 0, None, false);
+        CACHE.get_or_init(Default::default).lock().unwrap().insert(key.clone(), (Instant::now(), Page { games: vec![], total: 0 }));
+        clear_cache();
+        assert!(!CACHE.get().unwrap().lock().unwrap().contains_key(&key));
+    }
+    #[test]
     fn only_accepts_steam_game_links() {
         assert_eq!(game_id("https://store.steampowered.com/app/123/Game/").as_deref(), Some("123"));
         assert!(game_id("https://store.steampowered.com.evil.test/app/123/").is_none());

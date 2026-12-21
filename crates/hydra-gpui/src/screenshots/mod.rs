@@ -535,7 +535,7 @@ fn prepare_souvenir_share(service: &Service, game_key: &str) {
 /// A game started: warm up the sound and the capture device.
 fn on_game_started(service: &Service, game_key: &str) {
     prepare_souvenir_share(service, game_key);
-    if !(service.resolved().enabled && feature::is_enabled(service)) {
+    if !(service.resolved().enabled && (cfg!(windows) || feature::is_enabled(service))) {
         return;
     }
     if !service.is_running(game_key) {
@@ -570,7 +570,7 @@ pub fn hold_game_helpers_before_launch() {
         return;
     }
     let capture_available =
-        service().is_some_and(|s| s.resolved().enabled && feature::is_enabled(&s));
+        service().is_some_and(|s| s.resolved().enabled && (cfg!(windows) || feature::is_enabled(&s)));
     if let Err(error) = hydra_capture::window_capture::prepare() {
         log::error!("screenshots: failed to prepare desktop capture: {error}");
     }
