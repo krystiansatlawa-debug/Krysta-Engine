@@ -130,6 +130,7 @@ pub struct HomePage {
     library_images: std::collections::HashMap<String, Arc<RenderImage>>,
     library_requested: std::collections::HashSet<String>,
     news_key: String,
+    news_checked: Option<Instant>,
     library_news: Vec<(GameRoute, String, i64, String)>,
     scroll: ScrollArea,
     category: &'static str,
@@ -156,6 +157,7 @@ impl HomePage {
             library_images: Default::default(),
             library_requested: Default::default(),
             news_key: String::new(),
+            news_checked: None,
             library_news: Vec::new(),
             scroll: ScrollArea::new(),
             category: "hot",
@@ -862,9 +864,12 @@ impl HomePage {
             list
         });
         let key = targets.iter().map(|(r, _)| r.object_id.as_str()).collect::<Vec<_>>().join(",");
-        if self.news_key != key {
+        let changed = self.news_key != key;
+        let due = self.news_checked.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(86400));
+        if (changed || due) && crate::services::games::running_keys().is_empty() {
             self.news_key = key.clone();
-            self.library_news.clear();
+            self.news_checked = Some(Instant::now());
+            if changed { self.library_news.clear(); }
             if !targets.is_empty() && crate::services::games::running_keys().is_empty() {
                 let weak = cx.entity().downgrade();
                 std::thread::spawn(move || {
@@ -897,11 +902,18 @@ impl HomePage {
                     .label(if pl { "Otwórz bibliotekę" } else { "Open library" })
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(NavEvent::Navigate("/library".into()))))));
         let news = self.library_news.clone();
-        if !news.is_empty() {
-            content = content.child(div().text_size(px(21.)).font_weight(FontWeight::BOLD)
-                .child(if pl { "Co nowego" } else { "What's new" }));
+        content = content.child(div().flex().items_center().justify_between()
+            .child(div().text_size(px(21.)).font_weight(FontWeight::BOLD)
+                .child(if pl { "Ostatnie aktualizacje gier" } else { "Latest game updates" }))
+            .child(button("home-refresh-news", ButtonTheme::Outline)
+                .label(if pl { "Odśwież" } else { "Refresh" })
+                .on_click(cx.listener(|page, _, _, cx| { page.news_checked = None; cx.notify(); }))));
+        if news.is_empty() {
+            content = content.child(div().text_size(px(13.)).child(if pl { "Brak dostępnych aktualizacji gier." } else { "No game updates available." }));
+        } else {
             let mut rail = div().flex().flex_wrap().gap(px(10.));
-            for (route, title, _, art) in news {
+            for (route, title, date, art) in news {
+                let date = chrono::DateTime::from_timestamp(date, 0).map(|d| d.format("%d.%m.%Y").to_string()).unwrap_or_default();
                 let image = self.library_art(&art, cx);
                 let game_title = route.title.clone();
                 rail = rail.child(div().id(gpui::SharedString::from(format!("home-news-{}", route.object_id)))
@@ -910,7 +922,8 @@ impl HomePage {
                     .child(div().h(px(100.)).bg(hex(theme::BACKGROUND))
                         .when_some(image, |d, image| d.child(img(image).size_full())))
                     .child(div().font_weight(FontWeight::BOLD).child(title))
-                    .child(div().text_size(px(12.)).child(game_title)));
+                    .child(div().text_size(px(12.)).child(game_title))
+                    .child(div().text_size(px(12.)).child(date)));
             }
             content = content.child(rail);
         }
@@ -954,12 +967,30 @@ impl HomePage {
                 let url = ["customLibraryImageUrl", "libraryImageUrl", "coverImageUrl"]
                     .iter().find_map(|k| g.str(k).filter(|s| !s.is_empty())).unwrap_or_default();
                 let image = self.library_art(url, cx);
-                cards = cards.child(div().id(g.identity_key()).cursor_pointer().w(px(150.)).h(px(225.))
+                cards = cards.child(div().id(g.identity_key()).relative().cursor_pointer().w(px(150.)).h(px(225.))
                     .rounded(px(6.)).overflow_hidden().bg(hex(theme::BACKGROUND))
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(NavEvent::game(route.clone()))))
                     .when_some(image, |d, image| d.child(img(image).size_full()))
                     .child(div().absolute().bottom(px(0.)).left(px(0.)).right(px(0.))
                         .bg(black(0.7)).p(px(5.)).child(g.title().to_owned())));
+            }
+            content = content.child(cards);
+        }
+        let collections = crate::services::collections::entity(cx)
+            .map(|c| c.read(cx).items.clone()).unwrap_or_default();
+        if !collections.is_empty() {
+            content = content.child(div().text_size(px(21.)).font_weight(FontWeight::BOLD)
+                .child(if pl { "Kolekcje" } else { "Collections" }));
+            let mut cards = div().flex().flex_wrap().gap(px(10.));
+            for (id, name) in collections {
+                let count = library.iter().filter(|g| g.game.collection_ids().iter().any(|c| *c == id)).count();
+                let path = format!("/library?collection={}", crate::nav::encode(&id));
+                cards = cards.child(div().id(gpui::SharedString::from(format!("home-collection-{id}")))
+                    .w(px(180.)).p(px(16.)).rounded(px(8.)).border_1().border_color(theme::border())
+                    .cursor_pointer().hover(|s| s.bg(hex(theme::DARK_BACKGROUND)))
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(NavEvent::Navigate(path.clone()))))
+                    .child(div().font_weight(FontWeight::BOLD).child(name))
+                    .child(div().text_size(px(12.)).child(format!("{count}"))));
             }
             content = content.child(cards);
         }

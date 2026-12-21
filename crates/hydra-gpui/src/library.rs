@@ -2655,6 +2655,20 @@ impl LibraryPage {
             .into_any_element(),
         ];
         collection_rows.extend(hidden_row);
+        let pl = crate::app::i18n().language().starts_with("pl");
+        for (id, label, count) in [
+            ("__krysta_installed__", if pl { "Zainstalowane" } else { "Installed" }, self.groups.iter().filter(|g| g.game.is_installed()).count()),
+            ("__krysta_not_installed__", if pl { "Niezainstalowane" } else { "Not installed" }, self.groups.iter().filter(|g| !g.game.is_installed()).count()),
+            ("__krysta_uncategorized__", if pl { "Bez kolekcji" } else { "Uncategorized" }, self.groups.iter().filter(|g| g.game.collection_ids().is_empty()).count()),
+        ] {
+            let i = entries.len();
+            entries.push((menu_keys::with_count(label, Some(count)), menu_keys::MenuAction::Collection(Some(id.into()))));
+            collection_rows.push(item(i, SharedString::from(id), None, label.into(), Some(count),
+                Some(f.collection.as_deref() == Some(id)), false)
+                .on_hover(cx.listener(move |this, h: &bool, _, cx| this.menu_hover(i, *h, cx)))
+                .on_click(cx.listener(move |this, _, _, cx| this.select_collection(Some(id.into()), cx)))
+                .into_any_element());
+        }
         for (id, name) in collections {
             let count = self
                 .groups
@@ -2976,7 +2990,10 @@ impl LibraryPage {
         }
     }
 
-    fn select_collection(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+    pub(crate) fn select_collection(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        if id.as_deref().is_some_and(|id| id.starts_with("__krysta_")) {
+            self.filters.installed_only = false;
+        }
         self.filters.collection = id;
         self.filters_changed(true, true);
         cx.notify();

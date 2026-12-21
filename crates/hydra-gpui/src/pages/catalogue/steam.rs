@@ -24,6 +24,7 @@ pub(super) struct SteamState {
     request: u64,
     cancelled: Arc<AtomicBool>,
     started: bool,
+    refreshed_at: Option<Instant>,
     loading: bool,
     error: bool,
     page: Option<Page>,
@@ -38,7 +39,7 @@ impl SteamState {
         Self {
             query: crate::components::text_field::text_state(cx),
             query_text: String::new(), view: View::Trending, tag: None, offset: 0,
-            request: 0, cancelled: Arc::new(AtomicBool::new(false)), started: false, loading: false, error: false,
+            request: 0, cancelled: Arc::new(AtomicBool::new(false)), started: false, refreshed_at: None, loading: false, error: false,
             page: None, featured: Vec::new(), slide: 0, shelves: Vec::new(), images: HashMap::new(),
         }
     }
@@ -66,8 +67,8 @@ fn label(view: View, pl: bool) -> &'static str {
 
 fn pill(id: impl Into<gpui::ElementId>, text: &str, active: bool) -> gpui::Stateful<gpui::Div> {
     div().id(id).cursor_pointer().px(px(12.)).py(px(8.)).rounded(px(8.))
-        .bg(if active { hex(0x2a475e) } else { hex(0x1b2838) })
-        .text_color(if active { hex(0x66c0f4) } else { hex(0xc7d5e0) })
+        .bg(if active { hex(0x243b3d) } else { hex(0x192528) })
+        .text_color(if active { hex(0x24d5bc) } else { hex(0xd4e2e1) })
         .border_1().border_color(if active { white(0.25) } else { theme::border() })
         .child(text.to_owned())
 }
@@ -79,6 +80,7 @@ impl CataloguePage {
         self.steam.request += 1;
         let request = self.steam.request;
         self.steam.started = true;
+        self.steam.refreshed_at = Some(Instant::now());
         self.steam.loading = true;
         self.steam.error = false;
         self.steam.page = None;
@@ -209,30 +211,13 @@ impl CataloguePage {
     }
 
     pub(super) fn source_toggle(&mut self, cx: &mut Context<Self>) -> gpui::Div {
-        div().flex().gap(px(8.))
-            .child(pill("catalogue-source-steam", "Steam", self.steam_live)
+        let pl = super::language() == "pl";
+        div().flex().items_center().gap(px(8.))
+            .child(div().text_size(px(22.)).font_weight(FontWeight::BOLD).child("Steam"))
+            .child(pill("catalogue-refresh-steam", if pl { "Odśwież katalog" } else { "Refresh catalogue" }, false)
                 .on_click(cx.listener(|page, _, _, cx| {
-                    if !page.steam_live {
-                        page.steam_live = true;
-                        page.scroll.reset();
-                        if !page.steam.started { page.steam_refresh(false, cx); }
-                        cx.notify();
-                    }
-                })))
-            .child(pill("catalogue-source-hydra", "Hydra", !self.steam_live)
-                .on_click(cx.listener(|page, _, _, cx| {
-                    if page.steam_live {
-                        page.steam_live = false;
-                        page.steam.cancelled.store(true, Ordering::Relaxed);
-                        page.steam.started = false;
-                        page.steam.request += 1;
-                        page.scroll.reset();
-                        page.load_lists(cx);
-                        page.load_metadata(cx);
-                        page.schedule_onboarding(cx);
-                        page.refresh(cx);
-                        cx.notify();
-                    }
+                    steam_catalogue::clear_cache();
+                    page.steam_refresh(false, cx);
                 })))
     }
 
@@ -247,13 +232,13 @@ impl CataloguePage {
             .when_some(image, |d, image| d.child(gpui::img(image).w_full().h_full()));
         div().id(gpui::SharedString::from(format!("steam-{scope}-game-{}", game.id)))
             .flex().flex_col().gap(px(8.)).p(px(8.)).rounded(px(10.))
-            .border_1().border_color(hex(0x2a475e)).bg(hex(0x1b2838))
+            .border_1().border_color(hex(0x243b3d)).bg(hex(0x192528))
             .child(div().id(gpui::SharedString::from(format!("steam-art-{}-{scope}", game.id))).cursor_pointer()
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(NavEvent::game(route.clone()))))
                 .child(art))
             .child(div().id(gpui::SharedString::from(format!("steam-title-{}-{scope}", game.id))).cursor_pointer().text_size(px(16.))
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(NavEvent::game(title_route.clone()))))
-                .font_weight(FontWeight::BOLD).text_color(hex(0xc7d5e0)).child(game.title.clone()))
+                .font_weight(FontWeight::BOLD).text_color(hex(0xd4e2e1)).child(game.title.clone()))
             .when(!game.release.is_empty(), |d| d.child(game.release.clone()))
             .when(!game.players.is_empty(), |d| d.child(game.players.clone()))
             .when(!game.review.is_empty(), |d| d.child(game.review.clone()))
@@ -266,7 +251,7 @@ impl CataloguePage {
     fn steam_hero(&mut self, game: &Game, pl: bool, cx: &mut Context<Self>) -> AnyElement {
         let route = GameRoute { shop: "steam".into(), object_id: game.id.clone(), title: game.title.clone() };
         let image = self.steam.images.get(&game.id).cloned();
-        let art = div().w(px(460.)).h(px(215.)).bg(hex(0x1b2838))
+        let art = div().w(px(460.)).h(px(215.)).bg(hex(0x192528))
             .when_some(image, |d, image| d.child(gpui::img(image).w_full().h_full()));
         let mut controls = div().flex().gap(px(8.));
         let index = self.steam.slide;
@@ -286,7 +271,7 @@ impl CataloguePage {
                 })));
         }
         div().flex().flex_wrap().gap(px(16.)).p(px(12.)).rounded(px(8.))
-            .bg(hex(0x2a475e))
+            .bg(hex(0x243b3d))
             .child(div().id("steam-featured-art").cursor_pointer()
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(NavEvent::game(route.clone()))))
                 .child(art))
@@ -311,11 +296,11 @@ impl CataloguePage {
         if !self.retired.is_empty() {
             for image in self.retired.drain(..) { let _ = window.drop_image(image); }
         }
-        if !self.steam.started {
+        if !self.steam.started || self.steam.refreshed_at.is_some_and(|at| at.elapsed() >= Duration::from_secs(86400)) {
             let weak = cx.entity().downgrade();
             cx.defer(move |cx| {
                 let _ = weak.update(cx, |page, cx| {
-                    if page.steam_live && !page.steam.started { page.steam_refresh(false, cx); }
+                    if page.steam_live && (!page.steam.started || page.steam.refreshed_at.is_some_and(|at| at.elapsed() >= Duration::from_secs(86400))) { page.steam_refresh(false, cx); }
                 });
             });
         }
@@ -330,7 +315,7 @@ impl CataloguePage {
                     if pl { "Wpisz tytuł gry" } else { "Enter game title" }, FieldTheme::Dark)));
         if home && let Some(game) = self.steam.featured.get(self.steam.slide).cloned() {
             body = body.child(div().text_size(px(14.)).font_weight(FontWeight::BOLD)
-                .text_color(hex(0xc7d5e0)).child(if pl { "WYRÓŻNIONE I POLECANE" } else { "FEATURED & RECOMMENDED" }))
+                .text_color(hex(0xd4e2e1)).child(if pl { "WYRÓŻNIONE I POLECANE" } else { "FEATURED & RECOMMENDED" }))
                 .child(self.steam_hero(&game, pl, cx));
         }
         body = body.child(div().text_size(px(22.)).font_weight(FontWeight::BOLD)
@@ -358,12 +343,12 @@ impl CataloguePage {
                 let image = self.steam.images.get(&game.id).cloned();
                 rows = rows.child(div().id(gpui::SharedString::from(format!("steam-row-{}", game.id)))
                     .flex().items_center().gap(px(10.)).h(px(54.)).overflow_hidden()
-                    .bg(hex(0x1b2838)).hover(|s| s.bg(hex(0x35546a))).cursor_pointer()
+                    .bg(hex(0x192528)).hover(|s| s.bg(hex(0x315153))).cursor_pointer()
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(NavEvent::game(route.clone()))))
-                    .child(div().w(px(150.)).h_full().flex_none().bg(hex(0x2a475e))
+                    .child(div().w(px(150.)).h_full().flex_none().bg(hex(0x243b3d))
                         .when_some(image, |d, image| d.child(gpui::img(image).w_full().h_full())))
                     .child(div().flex_1().flex().flex_col()
-                        .child(div().font_weight(FontWeight::BOLD).text_color(hex(0xc7d5e0)).child(game.title.clone()))
+                        .child(div().font_weight(FontWeight::BOLD).text_color(hex(0xd4e2e1)).child(game.title.clone()))
                         .child(div().text_size(px(12.)).child(game.release.clone())))
                     .child(self.steam_add_button(game, pl, cx)));
             }
@@ -403,8 +388,8 @@ impl CataloguePage {
             body = body.child(shelf);
         }
         let scrolled = self.scroll.render(Instant::now(), window, body);
-        div().id("catalogue-steam").size_full().bg(hex(0x182634))
-            .text_color(hex(0xc7d5e0))
+        div().id("catalogue-steam").size_full().bg(hex(0x131d20))
+            .text_color(hex(0xd4e2e1))
             .on_scroll_wheel(cx.listener(|page, ev, _, cx| {
                 if page.scroll.wheel(ev) { cx.notify(); }
             }))

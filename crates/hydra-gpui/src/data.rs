@@ -273,6 +273,9 @@ pub fn filter_ordered(groups: &[Rc<Presentation>], f: &PageFilters) -> Vec<Rc<Pr
     let mut base: Vec<Rc<Presentation>> = groups.to_vec();
     match f.collection.as_deref() {
         Some(FAVORITES_COLLECTION_ID) => base.retain(|g| g.game.flag("favorite")),
+        Some("__krysta_uncategorized__") => base.retain(|g| g.game.collection_ids().is_empty()),
+        Some("__krysta_installed__") => base.retain(|g| g.game.is_installed()),
+        Some("__krysta_not_installed__") => base.retain(|g| !g.game.is_installed()),
         Some(HIDDEN_COLLECTION_ID) | None => {}
         Some(collection) => {
             base.retain(|g| g.game.collection_ids().iter().any(|id| id == collection))

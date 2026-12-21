@@ -123,16 +123,23 @@ fn request_url(view: View, query: &str, offset: usize, tag: Option<u32>, polish:
     url
 }
 
+type CacheKey = (View, String, usize, Option<u32>, bool);
+static CACHE: OnceLock<Mutex<HashMap<CacheKey, (Instant, Page)>>> = OnceLock::new();
+
+pub fn clear_cache() {
+    if let Some(cache) = CACHE.get() {
+        cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+}
+
 pub fn fetch(client: &reqwest::blocking::Client, view: View, query: &str, offset: usize,
     tag: Option<u32>, polish: bool) -> Result<Page, String> {
     let query: String = query.trim().chars().take(200).collect();
     if offset > 1_000_000 { return Err("Invalid offset".into()); }
-    type Key = (View, String, usize, Option<u32>, bool);
-    static CACHE: OnceLock<Mutex<HashMap<Key, (Instant, Page)>>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
     let key = (view, query.clone(), offset, tag, polish);
     if let Some((at, page)) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
-        if at.elapsed() < Duration::from_secs(300) { return Ok(page.clone()); }
+        if at.elapsed() < Duration::from_secs(86400) { return Ok(page.clone()); }
     }
     let url = request_url(view, &query, offset, tag, polish);
     let played = url.path().contains("/charts/mostplayed");

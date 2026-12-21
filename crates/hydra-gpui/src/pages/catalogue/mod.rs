@@ -362,14 +362,9 @@ impl CataloguePage {
     }
 
     /// `/catalogue?downloadSourceFingerprint=…` from Settings.
-    pub fn show_download_source(&mut self, fingerprint: &str, cx: &mut Context<Self>) {
-        self.steam_live = false;
-        self.load_lists(cx);
-        self.mode = Mode::Modern;
-        self.filters.clear_categories();
-        self.filters.download_source_fingerprints = vec![fingerprint.to_string()];
-        self.page = 1;
-        self.refresh(cx);
+    pub fn show_download_source(&mut self, _fingerprint: &str, cx: &mut Context<Self>) {
+        self.steam_live = true;
+        self.steam_refresh(false, cx);
     }
 
     /// The filter lists and the LaunchBox filters: each list once per session.

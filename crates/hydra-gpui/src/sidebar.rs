@@ -1597,6 +1597,38 @@ impl Sidebar {
             })
             .children(scrollbar);
 
+        // Keep the game search available, but make collections the default sidebar.
+        let list = if self.has_filter || !self.filter_text.trim().is_empty() {
+            list.into_any_element()
+        } else {
+            let pl = crate::app::i18n().language().starts_with("pl");
+            let library = crate::app::library();
+            let mut categories = vec![
+                (String::new(), if pl { "Wszystkie gry" } else { "All games" }.to_owned(), library.len()),
+                ("__favorites__".into(), if pl { "Ulubione" } else { "Favorites" }.to_owned(), library.iter().filter(|g| g.game.flag("favorite")).count()),
+                ("__krysta_installed__".into(), if pl { "Zainstalowane" } else { "Installed" }.to_owned(), library.iter().filter(|g| g.game.is_installed()).count()),
+                ("__krysta_not_installed__".into(), if pl { "Niezainstalowane" } else { "Not installed" }.to_owned(), library.iter().filter(|g| !g.game.is_installed()).count()),
+                ("__krysta_uncategorized__".into(), if pl { "Bez kolekcji" } else { "Uncategorized" }.to_owned(), library.iter().filter(|g| g.game.collection_ids().is_empty()).count()),
+            ];
+            if let Some(c) = crate::services::collections::entity(cx) {
+                for (id, name) in c.read(cx).items.iter() {
+                    let count = library.iter().filter(|g| g.game.collection_ids().iter().any(|v| v == id)).count();
+                    categories.push((id.clone(), name.clone(), count));
+                }
+            }
+            let mut list = div().id("sidebar-collections").flex_1().min_h_0().overflow_y_scroll()
+                .flex().flex_col().gap(px(4.));
+            for (id, name, count) in categories {
+                let path = format!("/library?collection={}", crate::nav::encode(&id));
+                list = list.child(div().id(SharedString::from(format!("sidebar-collection-{id}")))
+                    .min_h(px(38.)).px(px(10.)).rounded(px(6.)).flex().items_center().justify_between()
+                    .cursor_pointer().hover(|s| s.bg(white(0.08)))
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(NavEvent::Navigate(path.clone()))))
+                    .child(div().flex_1().min_w_0().overflow_hidden().child(name))
+                    .child(div().text_size(px(12.)).text_color(hex(theme::SUBTLE)).child(count.to_string())));
+            }
+            list.into_any_element()
+        };
         let (profile_first, profile_last) = if profile_at_end {
             (None, Some(profile))
         } else {

@@ -767,6 +767,12 @@ impl Shell {
             // the account's library, unless merged within 60s
             crate::services::library_sync::refresh_library_assets(cx);
         }
+        if route == RouteName::Library {
+            if let Some(id) = location.param("collection") {
+                let id = (!id.is_empty()).then(|| id.to_owned());
+                self.page.update(cx, |p, cx| p.select_collection(id, cx));
+            }
+        }
         // `/library?openScanModal=true` (the scan's notification)
         if route == RouteName::Library && location.param("openScanModal") == Some("true") {
             crate::library_modals::open_scan(cx);
