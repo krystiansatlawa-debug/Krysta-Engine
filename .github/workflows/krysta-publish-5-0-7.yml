@@ -1,0 +1,51 @@
+name: Publish Krysta 5.0.7
+on:
+  push:
+    branches: [release/krysta-5.0.7]
+    paths: [.github/workflows/krysta-publish-5-0-7.yml]
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: krysta-publish-5.0.7
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'krystiansatlawa-debug/Krysta-Engine'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Verify the tested Windows artifact and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: "50668673501"
+          SOURCE_SHA: "ee84ea45766fa67dadf097b723e6dfeb0dab4194"
+          PACKAGE: Krysta-5.0.7-ee84ea4-windows-x64.zip
+          EXPECTED_SHA256: 57944bdee97e9b49a8c7537d1cec2c4db1b6ee8667e275e670990eedd564dabb
+          TAG: krysta-v5.0.7
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/actions/runs/$RUN" > run.json
+          jq -e --arg sha "$SOURCE_SHA" '.head_sha == $sha and .status == "completed" and .conclusion == "success" and .head_branch == "migration/krysta-ui-windows-test" and .path == ".github/workflows/krysta-ui-windows-test.yml"' run.json >/dev/null
+          gh api "repos/$GH_REPO/actions/runs/$RUN/jobs" | jq -e 'any(.jobs[]; .name == "verify" and .conclusion == "success" and any(.steps[]; .name == "Test workspace" and .conclusion == "success") and any(.steps[]; .name == "Build and verify portable package" and .conclusion == "success"))' >/dev/null
+          if gh api "repos/$GH_REPO/git/ref/tags/$TAG" >/dev/null 2>tag-error; then
+            echo "Release tag already exists; refusing to overwrite"; exit 1
+          fi
+          grep -q 'HTTP 404' tag-error || { cat tag-error; exit 1; }
+          if gh release view "$TAG" >/dev/null 2>release-error; then
+            echo "Release already exists; refusing to overwrite"; exit 1
+          fi
+          gh run download "$RUN" --name krysta-windows --dir dist
+          cd dist
+          test -f "$PACKAGE"
+          test "$(find . -type f | wc -l)" -eq 1
+          printf '%s  %s\n' "$EXPECTED_SHA256" "$PACKAGE" > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          unzip -tq "$PACKAGE"
+          gh release create "$TAG" "$PACKAGE" SHA256SUMS.txt --target "$SOURCE_SHA" \
+            --draft --title "Krysta 5.0.7" \
+            --notes "Windows x64 portable release. Restores now stage verified files and attempt safe rollback after a failed replacement; existing automatic backups are verified before reuse. Fixes backup-settings races, recording gallery sorting and cleanup of failed recording files. Includes the native Krysta UI and Steam catalogue changes. Automated Windows workspace tests and packaging passed; the package SHA-256 matches the tested artifact. Real-account sign-in, migration of previous data and real-game restore still require verification. Some legacy features remain partially migrated. Automatic launcher updates remain disabled. Back up existing data before testing."
+          gh release view "$TAG" --json isDraft,targetCommitish,assets | jq -e --arg sha "$SOURCE_SHA" --arg package "$PACKAGE" '.isDraft and .targetCommitish == $sha and ([.assets[].name] | sort) == ([$package, "SHA256SUMS.txt"] | sort)' >/dev/null
+          gh release edit "$TAG" --draft=false --latest
+          gh release view "$TAG" --json isDraft,isPrerelease,tagName,url | jq -e --arg tag "$TAG" '(.isDraft | not) and (.isPrerelease | not) and .tagName == $tag'
