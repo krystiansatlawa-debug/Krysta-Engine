@@ -26,6 +26,12 @@ See [the migration notes](docs/krysta-hydra-5-migration.md) for historical detai
 
 Krysta 5 uses the Rust workspace in `crates/`. See [development documentation](docs/development.md) and the [Windows CI workflow](.github/workflows/krysta-ui-windows-test.yml) for the required toolchain, dependencies, tests and packaging.
 
+### Windows CI build modes
+
+- Push to `migration/krysta-ui-windows-test` for the fully optimized package (`krysta-windows` artifact). The normal release profile, all workspace tests, DLL/package validation and SHA-256 checks remain enabled.
+- Push work to a branch matching `test/krysta-quick/**` (created from the migration branch), or select the `quick` workflow-dispatch input where GitHub exposes it, for a faster UI test package. The UI crate uses opt-level 1 and thin LTO is disabled. The workspace tests and package checks still run. Quick builds have a `-quick.zip` suffix and a separate `krysta-windows-quick` artifact name; they must never be published as an official release.
+- Both modes use isolated Rust dependency caches, content-addressed workspace compilation via sccache, and cached raw Legendary downloads. The first run populates the caches; subsequent runs can be faster. Check job timings and the cache statistics step to measure the actual benefit.
+
 ## Attribution and license
 
 Krysta is derived from [Hydra Launcher](https://github.com/hydralauncher/hydra). Credit for the upstream application and its components belongs to the [Hydra contributors](https://github.com/hydralauncher/hydra/graphs/contributors).

@@ -2,27 +2,77 @@ name: Krysta Windows UI test build
 
 on:
   push:
-    branches: [migration/krysta-ui-windows-test]
+    branches:
+      - migration/krysta-ui-windows-test
+      - 'test/krysta-quick/**'
   workflow_dispatch:
+    inputs:
+      quick:
+        description: "Build a faster UI test package (never for a public release)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: krysta-candidate-${{ github.ref }}
+  group: krysta-candidate-${{ github.ref }}-${{ inputs.quick || false }}
   cancel-in-progress: true
 
 jobs:
   verify:
     runs-on: windows-2025
     timeout-minutes: 240
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      KRYSTA_QUICK: ${{ (startsWith(github.ref, 'refs/heads/test/krysta-quick/') || (github.event_name == 'workflow_dispatch' && inputs.quick)) && 'true' || 'false' }}
     defaults:
       run:
         shell: pwsh
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
-      - uses: ./.github/actions/windows-deps
+      - name: Install Windows dependencies
+        id: deps
+        uses: ./.github/actions/windows-deps
+      # Keep the shipping Cargo profile untouched on the normal migration
+      # branch. Quick builds reuse Hydra's per-commit UI opt-level override
+      # and omit thin LTO; the package and artifact are distinctly named.
+      - name: Configure quick UI build
+        if: env.KRYSTA_QUICK == 'true'
+        run: |
+          Add-Content -Encoding utf8 .cargo/config.toml ("`n" + (Get-Content -Raw .github/cargo/per-commit.toml))
+          "CARGO_PROFILE_RELEASE_LTO=false" >> $env:GITHUB_ENV
+      - name: Cache Rust dependencies
+        id: rust-cache
+        continue-on-error: true
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: krysta-windows-${{ steps.deps.outputs.image }}-quick-${{ env.KRYSTA_QUICK }}
+          key: profile-${{ hashFiles('Cargo.toml', '.github/cargo/per-commit.toml', '.github/actions/windows-deps/action.yml', 'tools/env-windows.ps1', 'tools/package/package-windows.ps1', 'tools/vcpkg-triplets/*') }}
+          cache-bin: false
+          cache-on-failure: false
+      # Cache workspace library compilation by content, independently of
+      # dependency artifacts managed by rust-cache. Same pinned actions as
+      # upstream Hydra. If setup is unavailable, build normally.
+      - name: Set up sccache
+        id: sccache
+        continue-on-error: true
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.21.0
+      - name: Enable sccache
+        if: steps.sccache.outcome == 'success'
+        run: |
+          "SCCACHE_GHA_ENABLED=true" >> $env:GITHUB_ENV
+          "RUSTC_WORKSPACE_WRAPPER=sccache" >> $env:GITHUB_ENV
+      - name: Cache Legendary downloads
+        continue-on-error: true
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: legendary/.downloads
+          key: krysta-legendary-downloads-${{ hashFiles('crates/hydra-epic/data/legendary-manifest.json') }}
       - name: Test workspace
         run: |
           . ./tools/env-windows.ps1
@@ -40,16 +90,51 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Join-Path $env:RUNNER_TEMP $name >> $env:GITHUB_PATH
       - name: Build and verify portable package
+        if: env.KRYSTA_QUICK == 'false'
         run: |
           tools/package/package-windows.ps1 -OutDir "$env:GITHUB_WORKSPACE/dist"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $files = @(Get-ChildItem dist/Krysta-*-windows-x64.zip)
           if ($files.Count -ne 1 -or $files[0].Length -eq 0) { throw "Missing or ambiguous package" }
           Get-FileHash -Algorithm SHA256 $files[0].FullName | Format-List
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      - name: Build and verify quick portable package
+        if: env.KRYSTA_QUICK == 'true'
+        run: |
+          tools/package/package-windows.ps1 -OutDir "$env:GITHUB_WORKSPACE/dist"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $files = @(Get-ChildItem dist/Krysta-*-windows-x64.zip)
+          if ($files.Count -ne 1 -or $files[0].Length -eq 0) { throw "Missing or ambiguous package" }
+          $quick = Rename-Item -LiteralPath $files[0].FullName -NewName ($files[0].BaseName + "-quick.zip") -PassThru
+          Get-FileHash -Algorithm SHA256 $quick.FullName | Format-List
+      - name: Upload fully optimized Windows package
+        if: env.KRYSTA_QUICK == 'false'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: krysta-windows
           path: dist/Krysta-*-windows-x64.zip
           if-no-files-found: error
           compression-level: 0
 
+      - name: Upload quick UI test package
+        if: env.KRYSTA_QUICK == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: krysta-windows-quick
+          path: dist/Krysta-*-windows-x64-quick.zip
+          if-no-files-found: error
+          compression-level: 0
+      - name: Cache statistics
+        if: always() && steps.sccache.outcome == 'success'
+        continue-on-error: true
+        run: |
+          sccache --show-stats
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Record build mode
+        if: always()
+        run: |
+          if ($env:KRYSTA_QUICK -eq "true") {
+            "### Quick UI test package (not for release)" >> $env:GITHUB_STEP_SUMMARY
+          } else {
+            "### Full optimization Windows build" >> $env:GITHUB_STEP_SUMMARY
+          }
+          "Rust dependency cache hit: ${{ steps.rust-cache.outputs.cache-hit }}" >> $env:GITHUB_STEP_SUMMARY
