@@ -948,7 +948,7 @@ impl SettingsPage {
                     ("krystaAchievementLocalVideo", if pl { "15-sekundowy film po zdobyciu osiągnięcia (bez dźwięku)" } else { "15-second post-achievement clip (no audio)" }),
                 ] {
                     let enabled = db.get::<bool>(id).unwrap_or(false);
-                    media = media.child(checkbox(id, enabled, label.into(), false)
+                    media = media.child(checkbox(id, enabled, label, false)
                         .on_click(cx.listener(move |_, _, _, cx| {
                             let db = crate::app::db();
                             let current = db.get::<bool>(id).unwrap_or(false);
