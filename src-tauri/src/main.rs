@@ -1,0 +1,109 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod store;
+use serde_json::{json, Value};
+use std::sync::Mutex;
+use tauri::{Emitter, Manager, State, WebviewWindow};
+use store::Store;
+
+struct Backend { store: Mutex<Store>, session_id: String }
+type Result<T> = std::result::Result<T,String>;
+fn err(e: impl std::fmt::Display) -> String { e.to_string() }
+fn arg_str(args: &[Value], i: usize) -> Result<&str> {
+    args.get(i).and_then(Value::as_str).ok_or_else(|| format!("Expected string argument {i}"))
+}
+fn namespace(args: &[Value], i: usize) -> Result<&str> {
+    match args.get(i) {
+        None | Some(Value::Null) => Ok(""),
+        Some(Value::String(s)) => Ok(s),
+        _ => Err("Invalid namespace".into()),
+    }
+}
+fn encode_check(args: &[Value], i: usize, ns: &str, value: &Value) -> Result<()> {
+    if !ns.is_empty() { return Ok(()); }
+    match args.get(i).and_then(Value::as_str).unwrap_or("json") {
+        "json" => Ok(()),
+        "utf8" if value.is_string() || value.is_null() => Ok(()),
+        _ => Err("Invalid value encoding".into()),
+    }
+}
+fn data_command(store: &Store, channel: &str, args: &[Value]) -> Result<Value> {
+    match channel {
+        "leveldbGet" => {
+            let ns=namespace(args,1)?;
+            let value=store.get(ns,arg_str(args,0)?)?;
+            encode_check(args,2,ns,&value)?;
+            Ok(value)
+        }
+        "leveldbPut" => {
+            let ns=namespace(args,2)?;
+            let value=args.get(1).ok_or("Missing value")?;
+            encode_check(args,3,ns,value)?;
+            store.put(ns,arg_str(args,0)?,value)?;
+            Ok(Value::Null)
+        }
+        "leveldbDel" => { store.del(namespace(args,1)?,arg_str(args,0)?)?; Ok(Value::Null) }
+        "leveldbClear" => { store.clear(arg_str(args,0)?)?; Ok(Value::Null) }
+        "leveldbValues" | "leveldbIterator" => store.list(arg_str(args,0)?,channel=="leveldbIterator"),
+        "getUserPreferences" => store.get("","userPreferences"),
+        "updateUserPreferences" => store.update_preferences(args.first().ok_or("Missing preferences")?),
+        _ => Err(format!("KRYSTA_NOT_MIGRATED: {channel}")),
+    }
+}
+
+#[tauri::command]
+fn legacy_invoke(window: WebviewWindow, state: State<'_,Backend>, channel: String, args: Vec<Value>) -> Result<Value> {
+    if window.label() != "main" { return Err("Untrusted window".into()); }
+    match channel.as_str() {
+        "ping" => Ok(json!("pong")),
+        "getVersion" => Ok(json!(env!("CARGO_PKG_VERSION"))),
+        "isStaging" => Ok(json!(false)),
+        "getAppSessionId" => Ok(json!(state.session_id.as_str())),
+        "getDefaultDownloadsPath" => Ok(json!(window.path().download_dir().map_err(err)?.to_string_lossy())),
+        "isMainWindowOpen" => Ok(json!(true)),
+        "isMainWindowMaximized" => Ok(json!(window.is_maximized().map_err(err)?)),
+        "minimizeMainWindow" => { window.minimize().map_err(err)?; Ok(Value::Null) }
+        "closeMainWindow" => { window.close().map_err(err)?; Ok(Value::Null) }
+        "openMainWindow" => { window.show().map_err(err)?; window.set_focus().map_err(err)?; Ok(Value::Null) }
+        "toggleMaximizeMainWindow" => {
+            if window.is_maximized().map_err(err)? { window.unmaximize().map_err(err)?; }
+            else { window.maximize().map_err(err)?; }
+            Ok(Value::Null)
+        }
+        _ => {
+            let result = {
+                let db=state.store.lock().map_err(err)?;
+                data_command(&db,&channel,&args)?
+            };
+            if channel=="updateUserPreferences" {
+                window.emit("on-user-preferences-updated",json!([result])).map_err(err)?;
+            }
+            Ok(if channel=="updateUserPreferences" { Value::Null } else { result })
+        }
+    }
+}
+
+fn main() {
+    tauri::Builder::default()
+        .setup(|app| {
+            // Different application identifier and DB file: never open, migrate,
+            // or overwrite the user's existing Electron profile in a preview.
+            let folder=app.path().app_data_dir()?;
+            std::fs::create_dir_all(&folder)?;
+            let store=Store::open(&folder.join("migration-preview.sqlite3"))
+                .map_err(std::io::Error::other)?;
+            app.manage(Backend { store: Mutex::new(store), session_id: uuid::Uuid::new_v4().to_string() });
+            Ok(())
+        })
+        .on_window_event(|window,event| {
+            if let tauri::WindowEvent::Resized(_) = event {
+                if window.label()=="main" {
+                    if let Ok(max)=window.is_maximized() {
+                        let _ = window.emit("on-window-maximize-change",json!([max]));
+                    }
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![legacy_invoke])
+        .run(tauri::generate_context!())
+        .expect("Krysta Tauri migration preview failed");
+}

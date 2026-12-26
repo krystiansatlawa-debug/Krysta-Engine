@@ -1,0 +1,46 @@
+name: Krysta 1.0.77 Tauri migration
+on:
+  push:
+    branches: [migration/krysta-tauri-1.0.77]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: krysta-tauri-preview-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.21.0'
+          cache: yarn
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Enable Yarn
+        run: corepack enable
+      - name: Test full preload compatibility
+        run: yarn tauri:check
+      - name: Install original renderer dependencies only
+        run: yarn install --frozen-lockfile --ignore-scripts
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      - name: Build original React frontend for WebView2
+        run: yarn tauri:renderer
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
+          RENDERER_VITE_EXTERNAL_RESOURCES_URL: ${{ vars.EXTERNAL_RESOURCES_URL }}
+      - name: Test native Rust backend
+        run: cargo test --manifest-path src-tauri/Cargo.toml --features custom-protocol
+      - name: Compile native Windows migration preview
+        run: cargo build --manifest-path src-tauri/Cargo.toml --features custom-protocol --release
+      # This is deliberately not a public release or full parity candidate.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: krysta-1.0.77-tauri-migration-preview
+          path: src-tauri/target/release/krysta-tauri.exe
+          if-no-files-found: error

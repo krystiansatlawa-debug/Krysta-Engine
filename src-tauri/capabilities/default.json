@@ -1,0 +1,11 @@
+{
+  "identifier": "main-preview",
+  "description": "Local main window; no remote origins, shell or filesystem plugin permissions",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten"
+  ]
+}

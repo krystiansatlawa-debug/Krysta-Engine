@@ -1,0 +1,28 @@
+# Krysta 1.0.77: Electron → Rust/Tauri migration
+
+Source: tag v1.0.76, commit 1a8576e467add72f567b37ea3faeaa4a66fadedb.
+This branch is an engineering preview, not a feature-complete release.
+
+## Implemented
+- Original React frontend, assets, route definitions and CSS kept unchanged.
+- Separate frontend build using Vite, WebView2 and Tauri 2.
+- Original preload API adapted at build time (all calls, wrappers, event names and argument positions retained).
+- Native command dispatcher rejects unported commands explicitly with KRYSTA_NOT_MIGRATED.
+- Native window lifecycle, version/session information, local SQLite CRUD and two UI preferences.
+- Separate application identifier and a separate SQLite database; existing Electron data not touched.
+- Event bridge tests and native database tests; Windows CI builds and uploads a preview only.
+
+## Must be completed before 1.0.77 release
+- [ ] Read-only export and verified import of the original LevelDB data (including artwork and media); rollback and backup.
+- [ ] Library, game launch, process tracking, scan and store account integrations.
+- [ ] Steam catalogue, news, daily refresh, artwork.
+- [ ] Downloads and installation orchestration.
+- [ ] Authentication, social/chat/friends, notifications, themes, auxiliary windows.
+- [ ] Achievements, screenshots, recordings, souvenir capture, FPS overlay, controller shortcuts.
+- [ ] Google/Hydra Cloud, conflicts and per-game save paths; credential migration and security review.
+- [ ] Emulation and Big Picture, updates, tray and deep links.
+- [ ] Audit every historic IPC command and event; functional parity tests and Windows manual end-to-end.
+- [ ] Production installer, clean install, upgrade/rollback and release only after verified parity.
+
+Unported calls are not simulated. Some screens may fail or be incomplete in the preview.
+The old package.json version was 4.4.3 even at v1.0.76; this branch consistently uses 1.0.77.

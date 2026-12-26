@@ -1,6 +1,6 @@
 {
   "name": "krysta-launcher",
-  "version": "4.4.3",
+  "version": "1.0.77",
   "description": "Krysta Launcher (based on Hydra)",
   "main": "./out/main/index.js",
   "author": "Los Broxas",
@@ -33,7 +33,11 @@
     "build:mac": "npm run build:native && electron-vite build && electron-builder --mac",
     "build:linux": "npm run build:native && electron-vite build && electron-builder --linux",
     "dev:big-picture": "vite dev src/big-picture",
-    "prepare": "husky"
+    "prepare": "husky",
+    "tauri:renderer": "vite build --config tauri.vite.config.ts",
+    "tauri:renderer:dev": "vite --config tauri.vite.config.ts",
+    "tauri:check": "node --test scripts/tauri-bridge.test.mjs",
+    "tauri:native:dev": "cargo run --manifest-path src-tauri/Cargo.toml"
   },
   "dependencies": {
     "@atlaskit/pragmatic-drag-and-drop": "^1.8.1",

@@ -1,0 +1,35 @@
+{
+  "productName": "Krysta Tauri Preview",
+  "version": "1.0.77",
+  "identifier": "com.krysta.tauri.preview",
+  "build": {
+    "beforeDevCommand": "yarn tauri:renderer:dev",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "yarn tauri:renderer",
+    "frontendDist": "../out/tauri-renderer"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "Krysta 1.0.77 — migration preview",
+        "width": 1280,
+        "height": 800,
+        "minWidth": 900,
+        "minHeight": 600,
+        "decorations": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self' https: data: blob:; script-src 'self' https:; style-src 'self' 'unsafe-inline' https:; connect-src 'self' ipc: http://ipc.localhost https: wss:; img-src 'self' https: data: blob:; media-src 'self' https: blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'"
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": [
+      "../build/icon.ico",
+      "../resources/icon.png"
+    ]
+  }
+}
