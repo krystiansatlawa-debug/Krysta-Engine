@@ -225,6 +225,21 @@ impl Hydra {
         Ok(if method=="getResponse"||method=="postResponse"{json!({"status":status,"data":data})}else{data})
     }
 }
+// Same units as the original renderer and account-library sync contract.
+fn remote_playtime(game:&Value)->(u64,u64,u64){
+    fn seconds_to_ms(value:Option<f64>)->u64{
+        value.filter(|v|v.is_finite()&&*v>=0.0).map(|v|(v*1000.0).min(u64::MAX as f64) as u64).unwrap_or(0)
+    }
+    let platform=&game["runtimeByPlatform"];
+    let hydra=platform["hydra"].as_f64();let steam=platform["steam"].as_f64();let epic=platform["epic"].as_f64();
+    let combined=game["runtime"].as_f64().or(game["playTimeInSeconds"].as_f64())
+      .or(game["playTimeInMilliseconds"].as_f64().map(|v|v/1000.0));
+    if hydra.is_some()||steam.is_some()||epic.is_some(){
+        let steam=seconds_to_ms(steam);let epic=seconds_to_ms(epic);
+        let hydra=if hydra.is_some(){seconds_to_ms(hydra)}else{seconds_to_ms(combined).saturating_sub(steam).saturating_sub(epic)};
+        (hydra,steam,epic)
+    }else{(seconds_to_ms(combined),0,0)}
+}
 fn remote_row(game:&Value,hidden:bool)->Option<Value>{
     let source=game.as_object()?;
     let shop=game["shop"].as_str()?;
@@ -237,6 +252,10 @@ fn remote_row(game:&Value,hidden:bool)->Option<Value>{
     row.insert("isDeleted".into(),json!(false));
     row.insert("favorite".into(),json!(game["isFavorite"].as_bool().unwrap_or(false)));
     row.insert("addedToLibraryAt".into(),game["createdAt"].clone());
+    let (hydra_ms,steam_ms,epic_ms)=remote_playtime(game);
+    row.insert("playTimeInMilliseconds".into(),json!(hydra_ms));
+    row.insert("steamPlayTimeInMilliseconds".into(),json!(steam_ms));
+    row.insert("epicPlayTimeInMilliseconds".into(),json!(epic_ms));
     row.insert("download".into(),Value::Null);
     row.insert("executablePath".into(),Value::Null);
     // Remote data never authorizes a local executable path.
@@ -274,6 +293,13 @@ fn append_param(out:&mut Vec<(String,String)>,key:&str,v:&Value,depth:usize)->Re
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test] fn remote_runtime_parts_match_legacy_units(){
+        let row=remote_row(&json!({"shop":"steam","objectId":"12","runtime":100,"runtimeByPlatform":{"steam":30,"epic":10}}),false).unwrap();
+        assert_eq!(row["playTimeInMilliseconds"],60000);
+        assert_eq!(row["steamPlayTimeInMilliseconds"],30000);
+        assert_eq!(row["epicPlayTimeInMilliseconds"],10000);
+        assert_eq!(remote_playtime(&json!({"playTimeInMilliseconds":3500})),(3500,0,0));
+    }
     #[test] fn remote_library_rows_cannot_supply_local_executables(){
         let row=remote_row(&json!({"shop":"steam","objectId":"123","id":"server-id","title":"Game","executablePath":"bad","isFavorite":true}),true).unwrap();
         assert_eq!(row["id"],"steam:123");assert_eq!(row["remoteId"],"server-id");

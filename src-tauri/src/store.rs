@@ -17,6 +17,18 @@ impl Store {
         );").map_err(err)?;
         Ok(Self(conn))
     }
+    #[cfg(test)]
+    pub(crate) fn test_memory()->Result<Self>{Self::init(Connection::open_in_memory().map_err(err)?)}
+    pub fn put_game_and_assets(&self,key:&str,game:&Value,assets:&Value)->Result<()>{
+        let tx=self.0.unchecked_transaction().map_err(err)?;
+        for (ns,value) in [("games",game),("gameShopAssets",assets)]{
+            tx.execute("INSERT INTO kv(namespace,key,value) VALUES (?1,?2,?3)
+                ON CONFLICT(namespace,key) DO UPDATE SET value=excluded.value",
+                params![ns,key,value.to_string()]).map_err(err)?;
+        }
+        tx.commit().map_err(err)?;
+        Ok(())
+    }
     pub fn get(&self, ns: &str, key: &str) -> Result<Value> {
         let v: Option<String> = self.0.query_row(
             "SELECT value FROM kv WHERE namespace=?1 AND key=?2",

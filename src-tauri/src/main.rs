@@ -5,12 +5,15 @@ mod hydra;
 mod auth_window;
 mod credentials;
 mod migration;
+mod library;
+mod processes;
+mod desktop;
 use serde_json::{json, Value};
 use std::{sync::{Mutex, OnceLock}, path::PathBuf};
 use tauri::{Emitter, Manager, State, WebviewWindow};
 use store::Store;
 
-struct Backend { store: Mutex<Store>, session_id: String, steam: steam::Catalogue, hydra: hydra::Hydra }
+struct Backend { store: Mutex<Store>, session_id: String, steam: steam::Catalogue, hydra: hydra::Hydra, processes: Mutex<processes::Processes>, selections: Mutex<desktop::Selections> }
 type Result<T> = std::result::Result<T,String>;
 fn err(e: impl std::fmt::Display) -> String { e.to_string() }
 fn arg_str(args: &[Value], i: usize) -> Result<&str> {
@@ -99,7 +102,7 @@ async fn legacy_invoke(window: WebviewWindow, state: State<'_,Backend>, channel:
         return Ok(me);
     }
     if channel == "getRemoteLibrarySyncState" {return Ok(json!(state.hydra.library_syncing().await));}
-    if channel == "getLibrary" || channel=="getGameByObjectId" {
+    if channel == "getLibrary" || channel=="getHiddenLibrary" || channel=="getGameByObjectId" {
         // Match the original collection contract, including the hidden tab.
         // Merge before applying visibility so a remote duplicate cannot undo
         // the local record's concealed state.
@@ -114,9 +117,105 @@ async fn legacy_invoke(window: WebviewWindow, state: State<'_,Backend>, channel:
             let key=format!("{}:{}",arg_str(&args,0)?,arg_str(&args,1)?);
             return Ok(rows.into_iter().find(|row|row["id"].as_str()==Some(key.as_str())).unwrap_or(Value::Null));
         }
-        let collection=library_collection(args.first())?;
+        let collection=if channel=="getHiddenLibrary"{"hidden"}else{library_collection(args.first())?};
         rows.retain(|row|collection=="all"||(row["isConcealed"].as_bool().unwrap_or(false)==(collection=="hidden")));
         return Ok(Value::Array(rows));
+    }
+    if channel == "showOpenDialog" {
+        let options=args.first().cloned().ok_or("Missing dialog options")?;
+        let owner=window.clone();
+        let paths=tauri::async_runtime::spawn_blocking(move||desktop::choose(owner,options)).await.map_err(err)??;
+        state.selections.lock().map_err(err)?.remember(&paths);
+        return Ok(desktop::dialog_response(&paths));
+    }
+    if channel == "getGamesRunning" || channel=="getGameLauncherStatuses" {
+        let (changed,value)={
+            let mut games=state.processes.lock().map_err(err)?;
+            let db=state.store.lock().map_err(err)?;
+            let changed=games.refresh(&db,false)?;
+            let value=if channel=="getGamesRunning"{games.rows()}else{games.statuses(&library::key(arg_str(&args,0)?,arg_str(&args,1)?)?)};
+            (changed,value)
+        };
+        if changed{window.emit("on-library-batch-complete",json!([])).map_err(err)?;}
+        return Ok(value);
+    }
+    if channel == "openGame" || channel=="closeGame" {
+        let key=library::key(arg_str(&args,0)?,arg_str(&args,1)?)?;
+        let rows={
+            let mut games=state.processes.lock().map_err(err)?;
+            let db=state.store.lock().map_err(err)?;
+            if channel=="openGame"{
+                if args.get(4).is_some_and(|v|!v.is_null()){return Err("Managed store launch is not yet migrated".into());}
+                games.start(&db,&key,arg_str(&args,2)?,args.get(3).and_then(Value::as_str))?;
+            }else{games.close(&db,&key)?;}
+            games.rows()
+        };
+        window.emit("on-games-running",json!([rows])).map_err(err)?;
+        window.emit("on-library-batch-complete",json!([])).map_err(err)?;
+        if channel=="openGame"{window.emit("game-launcher-status",json!([{"gameKey":key,"status":"game_started","detail":null}])).map_err(err)?;}
+        return Ok(Value::Null);
+    }
+    if channel=="getGameReviewPlaytime" {
+        let key=library::key(arg_str(&args,0)?,arg_str(&args,1)?)?;
+        let local={let db=state.store.lock().map_err(err)?;db.get("games",&key)?};
+        if local.is_object(){return Ok(json!(library::displayed_playtime(&local)));}
+        let remote=state.hydra.remote_library(true).await;
+        return Ok(json!(remote.iter().find(|row|row["id"].as_str()==Some(key.as_str())).map(library::displayed_playtime).unwrap_or_default()));
+    }
+    if channel=="openGameExecutablePath" {
+        let key=library::key(arg_str(&args,0)?,arg_str(&args,1)?)?;
+        let path={let db=state.store.lock().map_err(err)?;library::game(&db,&key)?["executablePath"].as_str().map(str::to_owned).ok_or("Najpierw wybierz plik EXE gry")?};
+        desktop::reveal_executable(&path)?;
+        return Ok(Value::Null);
+    }
+    if channel=="verifyExecutablePathInUse" {
+        let db=state.store.lock().map_err(err)?;
+        return library::find_by_path(&db,arg_str(&args,0)?,None);
+    }
+    if channel=="getExecutablePickerPath" {
+        let key=library::key(arg_str(&args,0)?,arg_str(&args,1)?)?;
+        let db=state.store.lock().map_err(err)?;
+        let game=db.get("games",&key)?;
+        let folder=game["executablePath"].as_str().and_then(|path|std::path::Path::new(path).parent())
+            .filter(|p|p.is_dir()).map(|p|p.to_string_lossy().to_string());
+        return Ok(json!(folder));
+    }
+    if channel=="getGameArtworkSelection" {
+        let key=library::key(arg_str(&args,0)?,arg_str(&args,1)?)?;
+        let db=state.store.lock().map_err(err)?;
+        return db.get("artworkSelection",&key);
+    }
+    if channel=="getGameLaunchProtonVersion" {
+        #[cfg(windows)] {return Ok(Value::Null);}
+    }
+    if matches!(channel.as_str(),"addCustomGameToLibrary"|"addGameToLibrary"|"updateCustomGame"|
+            "addGameToFavorites"|"removeGameFromFavorites"|"toggleGamePin"|"setGameVisibility"|
+            "updateExecutablePath"|"updateLaunchOptions"|"changeGamePlayTime"|"resetGamePlayTime"|"removeGameFromLibrary"){
+        let key=if channel=="addCustomGameToLibrary"{None}else if channel=="updateCustomGame"{
+            let params=args.first().ok_or("Missing game parameters")?;
+            Some(library::key(params["shop"].as_str().ok_or("Missing shop")?,params["objectId"].as_str().ok_or("Missing id")?)?)
+        }else{Some(library::key(arg_str(&args,0)?,arg_str(&args,1)?)?)};
+        let remote_exists=if let Some(key)=&key{
+            state.hydra.remote_library(true).await.iter().any(|row|row["id"].as_str()==Some(key.as_str()))
+        }else{false};
+        let selection_arg=if channel=="addCustomGameToLibrary"{args.get(1)}else if channel=="updateExecutablePath"{args.get(2)}else{None};
+        let selected=if let Some(path)=selection_arg.and_then(Value::as_str){
+            state.selections.lock().map_err(err)?.contains(path)
+        }else{false};
+        let result={
+            let mut games=state.processes.lock().map_err(err)?;
+            let db=state.store.lock().map_err(err)?;
+            games.refresh(&db,false)?;
+            let running=key.as_ref().is_some_and(|key|games.running(key));
+            match channel.as_str(){
+                "addCustomGameToLibrary"=>library::add_custom(&db,&args,selected)?,
+                "addGameToLibrary"=>library::add_catalogue(&db,&args,remote_exists)?,
+                "updateCustomGame"=>library::rename_custom(&db,args.first().ok_or("Missing game parameters")?,remote_exists)?,
+                _=>library::edit(&db,&channel,&args,selected,remote_exists,running)?,
+            }
+        };
+        window.emit("on-library-batch-complete",json!([])).map_err(err)?;
+        return Ok(result);
     }
     if channel == "signOut" {
         state.hydra.signout().await?;
@@ -178,6 +277,33 @@ async fn legacy_invoke(window: WebviewWindow, state: State<'_,Backend>, channel:
     }
 }
 
+// Checkpoint the owned child processes periodically without scanning or
+// terminating unrelated system processes. Preserve DB/process lock ordering.
+fn process_snapshot(app:&tauri::AppHandle,force:bool)->Result<(bool,Value)>{
+    let state=app.state::<Backend>();
+    let mut processes=state.processes.lock().map_err(err)?;
+    let db=state.store.lock().map_err(err)?;
+    let changed=processes.refresh(&db,force)?;
+    Ok((changed,processes.rows()))
+}
+fn monitor_processes(app:tauri::AppHandle){
+    std::thread::spawn(move||{
+        let mut previously_active=false;
+        loop{
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            if let Ok((changed,rows))=process_snapshot(&app,false){
+                let active=rows.as_array().is_some_and(|rows|!rows.is_empty());
+                if active||previously_active||changed{
+                    if let Some(window)=app.get_webview_window("main"){
+                        let _=window.emit("on-games-running",json!([rows]));
+                        if changed{let _=window.emit("on-library-batch-complete",json!([]));}
+                    }
+                }
+                previously_active=active;
+            }
+        }
+    });
+}
 static REPORT: OnceLock<PathBuf> = OnceLock::new();
 fn report(stage:&str,detail:Value){
     if let Some(path)=REPORT.get() {
@@ -199,14 +325,16 @@ fn main() {
             report("native-setup",Value::Null);
             let store=Store::open(&folder.join("migration-preview.sqlite3"))
                 .map_err(std::io::Error::other)?;
-            app.manage(Backend { store: Mutex::new(store), session_id: uuid::Uuid::new_v4().to_string(), steam: steam::Catalogue::new().map_err(std::io::Error::other)?, hydra: hydra::Hydra::new().map_err(std::io::Error::other)? });
+            app.manage(Backend { store: Mutex::new(store), session_id: uuid::Uuid::new_v4().to_string(), steam: steam::Catalogue::new().map_err(std::io::Error::other)?, hydra: hydra::Hydra::new().map_err(std::io::Error::other)?, processes: Mutex::new(processes::Processes::default()), selections: Mutex::new(desktop::Selections::default()) });
             // Build after managed state exists; first IPC cannot race setup.
             let config=app.config().app.windows.iter().find(|w|w.label=="main").ok_or_else(||std::io::Error::other("Missing main window config"))?;
             report("creating-window",Value::Null);
             tauri::WebviewWindowBuilder::from_config(app,config)?.build()?;
+            monitor_processes(app.handle().clone());
             Ok(())
         })
         .on_window_event(|window,event| {
+            if window.label()=="main" && matches!(event,tauri::WindowEvent::CloseRequested{..}){let _=process_snapshot(window.app_handle(),true);}
             if let tauri::WindowEvent::Resized(_) = event {
                 if window.label()=="main" {
                     if let Ok(max)=window.is_maximized() {
