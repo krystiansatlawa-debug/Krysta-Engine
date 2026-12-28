@@ -38,6 +38,15 @@ jobs:
         run: cargo test --manifest-path src-tauri/Cargo.toml --features custom-protocol
       - name: Compile native Windows migration preview
         run: cargo build --manifest-path src-tauri/Cargo.toml --features custom-protocol --release
+      - name: Smoke test actual Windows EXE and WebView2
+        run: node scripts/tauri-windows-smoke.mjs
+      - name: Upload startup diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: krysta-startup-diagnostics
+          path: out/tauri-smoke/
+          if-no-files-found: ignore
       # This is deliberately not a public release or full parity candidate.
       - uses: actions/upload-artifact@v4
         with:

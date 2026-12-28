@@ -50,6 +50,32 @@ impl Store {
         }
         Ok(Value::Array(output))
     }
+    // Real read of the isolated native library, not a stub or a claim that the
+    // old Electron profile has been migrated. Preserve the renderer's row shape.
+    pub fn library(&self, include_concealed: bool) -> Result<Value> {
+        let entries = self.list("games", true)?;
+        let mut rows = Vec::new();
+        for entry in entries.as_array().ok_or("Invalid library data")? {
+            let key = entry[0].as_str().ok_or("Invalid game key")?;
+            let Some(game) = entry[1].as_object() else { continue };
+            if game.get("isDeleted").and_then(Value::as_bool)==Some(true) ||
+                (!include_concealed && game.get("isConcealed").and_then(Value::as_bool)==Some(true)) {continue;}
+            let mut row=game.clone();
+            let catalogue_key=game.get("catalogueGame").and_then(|v|Some(format!("{}:{}",v["shop"].as_str()?,v["objectId"].as_str()?))).unwrap_or_else(||key.to_owned());
+            let assets=self.get("gameShopAssets",&catalogue_key)?;
+            if let Some(assets)=assets.as_object() {
+                for (k,v) in assets { if !v.is_null() && k!="shop" && k!="objectId" { row.insert(k.clone(),v.clone()); } }
+            }
+            row.insert("id".into(),json!(key));
+            row.insert("download".into(),self.get("downloads",key)?);
+            for k in ["achievementCount","unlockedAchievementCount"] {
+                if row.get(k).is_none_or(Value::is_null) {row.insert(k.into(),json!(0));}
+            }
+            row.entry("platform").or_insert(Value::Null);
+            rows.push(Value::Object(row));
+        }
+        Ok(Value::Array(rows))
+    }
     pub fn update_preferences(&self, patch: &Value) -> Result<Value> {
         let patch = patch.as_object().ok_or("Expected preference object")?;
         // Never pretend that preferences with unported service side effects work.
@@ -85,6 +111,18 @@ mod tests {
         s.clear("games").unwrap();
         assert_eq!(s.list("games",false).unwrap(),json!([]));
         assert!(s.clear("").is_err());
+    }
+    #[test] fn library_reads_real_records_and_preserves_visibility() {
+        let s=store();
+        s.put("games","steam:1",&json!({"shop":"steam","objectId":"1","title":"Game","isConcealed":false})).unwrap();
+        s.put("games","steam:2",&json!({"title":"Hidden","isConcealed":true})).unwrap();
+        s.put("games","steam:3",&json!({"isDeleted":true})).unwrap();
+        s.put("gameShopAssets","steam:1",&json!({"coverImageUrl":"cover.jpg"})).unwrap();
+        let visible=s.library(false).unwrap();
+        assert_eq!(visible.as_array().unwrap().len(),1);
+        assert_eq!(visible[0]["id"],"steam:1");
+        assert_eq!(visible[0]["coverImageUrl"],"cover.jpg");
+        assert_eq!(s.library(true).unwrap().as_array().unwrap().len(),2);
     }
     #[test] fn preferences_merge_and_reject_unported_side_effects() {
         let s=store();

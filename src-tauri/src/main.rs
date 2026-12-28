@@ -1,11 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod store;
+mod steam;
 use serde_json::{json, Value};
 use std::sync::Mutex;
 use tauri::{Emitter, Manager, State, WebviewWindow};
 use store::Store;
 
-struct Backend { store: Mutex<Store>, session_id: String }
+struct Backend { store: Mutex<Store>, session_id: String, steam: steam::Catalogue }
 type Result<T> = std::result::Result<T,String>;
 fn err(e: impl std::fmt::Display) -> String { e.to_string() }
 fn arg_str(args: &[Value], i: usize) -> Result<&str> {
@@ -44,6 +45,10 @@ fn data_command(store: &Store, channel: &str, args: &[Value]) -> Result<Value> {
         "leveldbDel" => { store.del(namespace(args,1)?,arg_str(args,0)?)?; Ok(Value::Null) }
         "leveldbClear" => { store.clear(arg_str(args,0)?)?; Ok(Value::Null) }
         "leveldbValues" | "leveldbIterator" => store.list(arg_str(args,0)?,channel=="leveldbIterator"),
+        "getLibrary" => store.library(args.first().and_then(Value::as_bool).unwrap_or(false)),
+        // No authenticated account, remote sync, or background imports exist in this isolated preview.
+        "getMe" | "getActiveClassicsImport" | "getActiveRetroArchImport" => Ok(Value::Null),
+        "getRemoteLibrarySyncState" => Ok(json!(false)),
         "getUserPreferences" => store.get("","userPreferences"),
         "updateUserPreferences" => store.update_preferences(args.first().ok_or("Missing preferences")?),
         _ => Err(format!("KRYSTA_NOT_MIGRATED: {channel}")),
@@ -51,8 +56,9 @@ fn data_command(store: &Store, channel: &str, args: &[Value]) -> Result<Value> {
 }
 
 #[tauri::command]
-fn legacy_invoke(window: WebviewWindow, state: State<'_,Backend>, channel: String, args: Vec<Value>) -> Result<Value> {
+async fn legacy_invoke(window: WebviewWindow, state: State<'_,Backend>, channel: String, args: Vec<Value>) -> Result<Value> {
     if window.label() != "main" { return Err("Untrusted window".into()); }
+    if channel == "krysta:steam-live-catalogue" { return state.steam.page(&args).await; }
     match channel.as_str() {
         "ping" => Ok(json!("pong")),
         "getVersion" => Ok(json!(env!("CARGO_PKG_VERSION"))),
@@ -91,7 +97,7 @@ fn main() {
             std::fs::create_dir_all(&folder)?;
             let store=Store::open(&folder.join("migration-preview.sqlite3"))
                 .map_err(std::io::Error::other)?;
-            app.manage(Backend { store: Mutex::new(store), session_id: uuid::Uuid::new_v4().to_string() });
+            app.manage(Backend { store: Mutex::new(store), session_id: uuid::Uuid::new_v4().to_string(), steam: steam::Catalogue::new().map_err(std::io::Error::other)? });
             Ok(())
         })
         .on_window_event(|window,event| {

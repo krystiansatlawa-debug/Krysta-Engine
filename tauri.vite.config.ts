@@ -40,7 +40,10 @@ export default defineConfig(({ mode }) => {
         order: "pre",
         handler(html) {
           if (!html.includes('/src/main.tsx')) throw new Error("Renderer entry changed");
-          return html.replace('/src/main.tsx', '/src/tauri/bootstrap.ts');
+          return html.replace('/src/main.tsx', '/src/tauri/bootstrap.ts').replace(
+            '<div id="root"></div>',
+            '<div id="root"></div><section id="krysta-startup" style="position:fixed;inset:0;z-index:2147483647;background:#17191d;color:#e5e7eb;padding:48px;font:16px system-ui"><h1>Krysta 1.0.77</h1><p id="krysta-startup-message">Uruchamianie interfejsu. Jeżeli ten ekran się nie zmieni, uruchom ponownie aplikację.</p></section>'
+          );
         },
       },
     }, svgr(), react(), contentSecurityPolicy(env.RENDERER_VITE_EXTERNAL_RESOURCES_URL)],

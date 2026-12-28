@@ -1,19 +1,44 @@
-// Keep the original routes, React components and styles. The preload module is
-// adapted only by tauri.vite.config.ts; the Electron build stays untouched.
-import "../../../preload/index";
-
-const notice = document.createElement("div");
-notice.textContent = "Krysta 1.0.77 · Tauri — wersja migracyjna, nie używaj do ważnych danych";
-notice.setAttribute("role", "status");
-Object.assign(notice.style, {
-  position: "fixed", bottom: "0", left: "50%", transform: "translateX(-50%)",
-  background: "#422006", color: "#fef3c7", padding: "5px 12px",
-  borderRadius: "6px 6px 0 0", font: "12px sans-serif", zIndex: "2147483647",
-  pointerEvents: "none",
-});
-document.body.appendChild(notice);
-void import("../main").catch(error => {
-  console.error("Krysta migration bootstrap failed", error);
-  const root = document.getElementById("root");
-  if (root) root.textContent = "Nie udało się uruchomić interfejsu migracyjnego. " + String(error);
-});
+// Diagnose the entire startup, including failure to import the adapted preload.
+const root = document.getElementById("root")!;
+const startup = document.getElementById("krysta-startup")!;
+const message = document.getElementById("krysta-startup-message")!;
+const fail = (error: unknown) => {
+  startup.hidden = false;
+  message.textContent = "Błąd uruchomienia: " + String(error instanceof Error ? error.message : error);
+  document.documentElement.dataset.krystaBoot = "failed";
+  console.error("Krysta startup", error);
+};
+const timeout = setTimeout(() => fail("Interfejs nie wystartował w ciągu 30 sekund. Uruchom ponownie aplikację."), 30000);
+async function boot() {
+  try {
+    message.textContent = "Łączenie z silnikiem Rust…";
+    await import("../../../preload/index");
+    const result = await globalThis.electron.ping();
+    if (result !== "pong") throw new Error("Nieprawidłowa odpowiedź silnika Rust");
+    message.textContent = "Ładowanie oryginalnego interfejsu…";
+    await import("../main");
+    // ReactDOM render is asynchronous; wait for the real app title/sidebar.
+    const deadline = Date.now() + 25000;
+    while (!root.querySelector(".title-bar")) {
+      if (Date.now() > deadline) throw new Error("React nie wyświetlił głównego okna");
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    clearTimeout(timeout);
+    startup.hidden = true;
+    document.documentElement.dataset.krystaBoot = "ready";
+    const notice = document.createElement("div");
+    notice.textContent = "Krysta 1.0.77 · Tauri — profil testowy; dane starej wersji nie zostały zaimportowane";
+    notice.setAttribute("role", "status");
+    Object.assign(notice.style, {
+      position: "fixed", bottom: "0", left: "50%", transform: "translateX(-50%)",
+      background: "#422006", color: "#fef3c7", padding: "5px 12px",
+      borderRadius: "6px 6px 0 0", font: "12px sans-serif", zIndex: "2147483647",
+      pointerEvents: "none",
+    });
+    document.body.appendChild(notice);
+  } catch (error) {
+    clearTimeout(timeout);
+    fail(error);
+  }
+}
+void boot();
