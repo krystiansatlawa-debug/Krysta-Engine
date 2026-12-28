@@ -50,3 +50,8 @@ The old package.json version was 4.4.3 even at v1.0.76; this branch consistently
 - Public Hydra asset/stat/name operations use the existing native API; cache data is retained on transient errors, Steam supplies real fallback artwork, and imported explicit artwork selections are honored. Hydra account mutations remain separate and unported. No real account or live network acceptance tests are claimed by deterministic fixtures.
 
 Public network probes exercise a known Steam app's metadata and the configured public Hydra assets endpoint separately from offline fixture tests. Normal migration CI reports network failures as diagnostics; a future release-candidate run requires successful probes as well as the parity gate.
+
+### Native news and achievement catalogue
+
+- Historic `krysta:game-news` reads publisher announcements with identity validation, bounded cache, and publisher-provided Polish text when available. Cached patch announcements are available to the home rail. No build detection, pending update badge, update installation, or local ML translation is claimed.
+- `getUnlockedAchievements` reads the real Hydra catalogue and authenticated account awards for Steam/Epic, merging only explicit dated unlocks. No local file watching, achievement uploads, combined-platform progress, or screenshot/recording triggers are claimed yet. Remote request failures do not become fabricated locked-account results.

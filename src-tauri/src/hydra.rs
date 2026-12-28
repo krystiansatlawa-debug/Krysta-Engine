@@ -178,6 +178,34 @@ impl Hydra {
         }
         Ok(auth.session.as_mut().unwrap())
     }
+
+    // Keep both requests on one session generation. Never read another
+    // account after a concurrent sign-out or expose the bearer token to JS.
+    pub async fn achievement_snapshot(&self,shop:&str,id:&str,language:&str)->Result<(Result<Value>,Result<Value>)>{
+        crate::library::key(shop,id)?;
+        let mut path=Url::parse("https://example.invalid/").map_err(|_|"Invalid URL")?;
+        path.path_segments_mut().map_err(|_|"Invalid path")?.pop_if_empty().push("games").push(shop).push(id).push("achievements");
+        let catalogue=json!({"method":"get","url":path.path(),"params":{"language":language}});
+        let mut auth=self.auth.lock().await;
+        let session=match self.ensure_session(&mut auth).await{
+            Ok(s)=>s,
+            Err(e) if e=="user not logged in"=>{
+                let defs=self.request(&catalogue,None).await;
+                return Ok((defs,Ok(json!([]))));
+            }
+            Err(e)=>return Err(e)
+        };
+        let owner=session.profile["id"].as_str().filter(|s|!s.is_empty()&&s.len()<=512).ok_or("Invalid Hydra account")?;
+        let mut url=Url::parse("https://example.invalid/").map_err(|_|"Invalid URL")?;
+        url.path_segments_mut().map_err(|_|"Invalid path")?.pop_if_empty().push("users").push(owner).push("games").push("achievements");
+        let awards=json!({"method":"get","url":url.path(),"params":{"shop":shop,"objectId":id,"language":language}});
+        let (defs,remote)=tokio::join!(self.request(&catalogue,Some(&session.access)),self.request(&awards,Some(&session.access)));
+        if matches!(&defs,Err(e) if e=="Hydra API HTTP 401")||matches!(&remote,Err(e) if e=="Hydra API HTTP 401"){
+            self.invalidate(&mut auth);return Err("Hydra session expired; sign in again".into());
+        }
+        Ok((defs,remote))
+    }
+
     pub async fn call(&self,payload:&Value)->Result<Value>{
         let opts=&payload["options"];
         if opts["needsAuth"].as_bool()==Some(false)&&opts["needsSubscription"].as_bool()!=Some(true) {

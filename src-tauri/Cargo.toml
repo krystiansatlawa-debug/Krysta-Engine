@@ -16,6 +16,8 @@ uuid = { version = "1", features = ["v4"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 scraper = "0.22"
 ammonia = "4"
+unicode-normalization = "0.1"
+regex = "1"
 base64 = "0.22"
 tokio = { version = "1", features = ["sync", "macros", "rt", "time"] }
 rusty-leveldb = "4.0.2"
