@@ -44,7 +44,7 @@ async function boot() {
       if (Date.now() > deadline) throw new Error("React nie wyświetlił głównego okna");
       await new Promise(resolve => setTimeout(resolve, 100));
     }
-    const [version,library] = await Promise.all([globalThis.electron.getVersion(),globalThis.electron.getLibrary(true)]);
+    const [version,library] = await Promise.all([globalThis.electron.getVersion(),globalThis.electron.getLibrary("all")]);
     if(version!=="1.0.77" || !Array.isArray(library))throw new Error("Nieprawidłowa odpowiedź biblioteki");
     await reportBoot("ready",{version,ping:result,libraryIsArray:true,titleBar:true});
     clearTimeout(timeout);

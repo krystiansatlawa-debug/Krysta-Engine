@@ -48,14 +48,14 @@ impl Flow{
         status(&self.app,"verifying","Hydra: weryfikowanie konta…");
         tauri::async_runtime::spawn(async move{
             let state=flow.app.state::<Backend>();
-            let result=if flow.login{state.hydra.finish_signin(&next,flow.generation).await.map(|_|())}else{Ok(())};
+            let result=if flow.login{state.hydra.finish_signin(&next,flow.generation).await}else{Ok(true)};
             match result{
-                Ok(())=>{
+                Ok(saved)=>{
                     if let Some(main)=flow.app.get_webview_window("main"){let _=main.emit(if flow.login{"on-signin"}else{"on-account-updated"},json!([]));}
                     for (label,window) in flow.app.webview_windows(){
                         if label=="hydra-auth"||label.starts_with("hydra-auth-popup-"){let _=window.close();}
                     }
-                    status(&flow.app,"success","Hydra: konto zweryfikowane.");
+                    status(&flow.app,"success",if saved{"Hydra: konto zweryfikowane."}else{"Hydra: zalogowano, ale nie udało się zapisać sesji w Windows. Po restarcie zaloguj się ponownie."});
                     if flow.login{refresh_account_library(flow.app.clone()).await;}
                 }
                 Err(error)=>{

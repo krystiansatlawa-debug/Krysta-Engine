@@ -49,13 +49,31 @@ fn data_command(store: &Store, channel: &str, args: &[Value]) -> Result<Value> {
         "leveldbDel" => { store.del(namespace(args,1)?,arg_str(args,0)?)?; Ok(Value::Null) }
         "leveldbClear" => { store.clear(arg_str(args,0)?)?; Ok(Value::Null) }
         "leveldbValues" | "leveldbIterator" => store.list(arg_str(args,0)?,channel=="leveldbIterator"),
-        "getLibrary" => store.library(args.first().and_then(Value::as_bool).unwrap_or(false)),
-        // No authenticated account, remote sync, or background imports exist in this isolated preview.
+        // Active import tracking is not available until its native services are ported.
         "getActiveClassicsImport" | "getActiveRetroArchImport" => Ok(Value::Null),
-        "getRemoteLibrarySyncState" => Ok(json!(false)),
         "getUserPreferences" => store.get("","userPreferences"),
         "updateUserPreferences" => store.update_preferences(args.first().ok_or("Missing preferences")?),
         _ => Err(format!("KRYSTA_NOT_MIGRATED: {channel}")),
+    }
+}
+
+fn library_collection(value:Option<&Value>)->Result<&str>{
+    match value{
+        None|Some(Value::Null)|Some(Value::Bool(false))=>Ok("visible"),
+        Some(Value::Bool(true))=>Ok("all"), // compatibility with previous startup diagnostic
+        Some(Value::String(s)) if ["visible","hidden","all"].contains(&s.as_str())=>Ok(s),
+        _=>Err("Invalid library collection".into()),
+    }
+}
+#[cfg(test)]
+mod contract_tests{
+    use super::*;
+    #[test]fn historical_library_tabs_match_contract(){
+        for name in ["visible","hidden","all"]{
+            assert_eq!(library_collection(Some(&json!(name))).unwrap(),name);
+        }
+        assert_eq!(library_collection(None).unwrap(),"visible");
+        assert!(library_collection(Some(&json!("bogus"))).is_err());
     }
 }
 
@@ -81,15 +99,23 @@ async fn legacy_invoke(window: WebviewWindow, state: State<'_,Backend>, channel:
         return Ok(me);
     }
     if channel == "getRemoteLibrarySyncState" {return Ok(json!(state.hydra.library_syncing().await));}
-    if channel == "getLibrary" {
-        let all=args.first().and_then(Value::as_bool).unwrap_or(false);
+    if channel == "getLibrary" || channel=="getGameByObjectId" {
+        // Match the original collection contract, including the hidden tab.
+        // Merge before applying visibility so a remote duplicate cannot undo
+        // the local record's concealed state.
         let mut rows={
             let db=state.store.lock().map_err(err)?;
-            db.library(all)?.as_array().cloned().unwrap_or_default()
+            db.library(true)?.as_array().cloned().unwrap_or_default()
         };
-        let remote=state.hydra.remote_library(all).await;
+        let remote=state.hydra.remote_library(true).await;
         let mut known=rows.iter().filter_map(|row|row["id"].as_str().map(str::to_owned)).collect::<std::collections::HashSet<_>>();
         rows.extend(remote.into_iter().filter(|row|row["id"].as_str().is_some_and(|id|known.insert(id.to_owned()))));
+        if channel=="getGameByObjectId" {
+            let key=format!("{}:{}",arg_str(&args,0)?,arg_str(&args,1)?);
+            return Ok(rows.into_iter().find(|row|row["id"].as_str()==Some(key.as_str())).unwrap_or(Value::Null));
+        }
+        let collection=library_collection(args.first())?;
+        rows.retain(|row|collection=="all"||(row["isConcealed"].as_bool().unwrap_or(false)==(collection=="hidden")));
         return Ok(Value::Array(rows));
     }
     if channel == "signOut" {

@@ -10,7 +10,7 @@ This branch is an engineering preview, not a feature-complete release.
 - Native command dispatcher rejects unported commands explicitly with KRYSTA_NOT_MIGRATED.
 - Native window lifecycle, version/session information, local SQLite CRUD and two UI preferences.
 - Separate application identifier and a separate SQLite database; existing Electron data not touched.
-- Event bridge tests and native database tests; Windows CI builds and uploads a preview only.
+- Event bridge tests and native database tests; Windows CI builds and smoke-tests internally; executable artifacts are disabled unless the full-parity gate passes.
 
 ## Must be completed before 1.0.77 release
 - [ ] Read-only export and verified import of the original LevelDB data (including artwork and media); rollback and backup.
@@ -31,5 +31,11 @@ The old package.json version was 4.4.3 even at v1.0.76; this branch consistently
 - Native external Hydra login window, restricted to its own window scope; no tokens in the React bridge or SQLite.
 - Authenticated request methods and session refresh in Rust; subscription requests check actual profile expiry.
 - Account library read snapshot (memory-only, no old profile overwrite or remote write during import).
-- Account tokens intentionally remain in memory; secure persistent credential storage, complete sync workflows, and manual sign-in verification are still required.
+- Access tokens remain in Rust memory; refresh tokens use an isolated Windows Credential Manager entry. Live account verification, credential persistence on a real Windows profile, and complete sync workflows are still required.
 - Release remains gated on parity, not merely success of the startup smoke test.
+
+## Current migration milestones (not release-ready)
+- Auth windows handle OAuth popups and report verification errors to the main window. Mock HTTP tests cover callback, refresh and logout; no real user password is used in CI.
+- Read-only import of selected legacy LevelDB records into SQLite. The user must close Electron before import; original files are never modified. Downloads, account credentials and account identifiers are intentionally excluded; media and full preferences remain unported.
+- Native library reads now honor the old visible/hidden/all collection strings and support game lookup by shop/object ID. This is not full launch or edit parity.
+- Release candidate building requires verified IPC channel evidence and completion of the manual/integration gates defined in docs/tauri-release-parity.json. Run node scripts/tauri-parity.mjs --report to inspect remaining work. No preview binaries are uploaded on regular branch pushes.

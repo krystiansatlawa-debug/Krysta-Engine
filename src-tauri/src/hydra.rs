@@ -19,7 +19,7 @@ fn session_from_payload(data:&Value)->Result<Session>{
     let access=data["accessToken"].as_str().filter(|s|!s.is_empty()&&s.len()<16384).ok_or("Invalid Hydra callback")?;
     let refresh=data["refreshToken"].as_str().filter(|s|!s.is_empty()&&s.len()<16384).ok_or("Invalid Hydra callback")?;
     let expiry=data["expiresIn"].as_u64().filter(|n|*n>0&&*n<=31_536_000).ok_or("Invalid Hydra callback expiry")?;
-    Ok(Session{access:access.into(),refresh:refresh.into(),expires:seconds().saturating_add(expiry).saturating_sub(expiry.min(60)),profile:Value::Null})
+    Ok(Session{access:access.into(),refresh:refresh.into(),expires:seconds().saturating_add(expiry).saturating_sub((expiry/2).min(60)),profile:Value::Null})
 }
 fn callback_payload(url:&Url)->Result<Value>{
     if url.scheme()!="hydralauncher"||url.host_str()!=Some("auth")||!matches!(url.path(),""|"/") {return Err("Invalid Hydra sign-in callback".into());}
@@ -44,7 +44,7 @@ impl Hydra {
     }
     pub fn is_staging(&self)->bool { self.base.as_str().contains("staging") }
     pub async fn begin_signin(&self)->u64 {
-        let mut auth=self.auth.lock().await;auth.generation+=1;auth.restore_attempted=true;auth.library_syncing=false;auth.generation
+        let mut auth=self.auth.lock().await;auth.generation+=1;auth.library_syncing=false;auth.generation
     }
     pub async fn finish_signin(&self,url:&Url,generation:u64)->Result<bool> {
         let data=callback_payload(url)?;
@@ -54,7 +54,9 @@ impl Hydra {
         session.profile=profile;
         let mut auth=self.auth.lock().await;
         if auth.generation!=generation{return Err("Hydra sign-in superseded".into());}
-        self.credentials.save(&session.refresh)?;let saved=true;
+        let saved=self.credentials.save(&session.refresh).is_ok();
+        if !saved{self.credentials.clear()?;}
+        auth.restore_attempted=true;
         auth.remote.clear();auth.library_synced=false;auth.library_syncing=false;auth.session=Some(session);Ok(saved)
     }
     async fn profile_for(&self,token:&str)->Result<Value>{
@@ -143,8 +145,7 @@ impl Hydra {
     }
     async fn restore(&self,auth:&mut AuthState)->Result<()>{
         if auth.session.is_some()||auth.restore_attempted{return Ok(());}
-        auth.restore_attempted=true;
-        let Some(refresh)=self.credentials.load()? else{return Ok(());};
+        let Some(refresh)=self.credentials.load()? else{auth.restore_attempted=true;return Ok(());};
         let result=self.request(&json!({"method":"post","url":"/auth/refresh","data":{"refreshToken":refresh}}),None).await;
         let mut data=match result{
             Ok(v)=>v,
@@ -158,7 +159,7 @@ impl Hydra {
         if profile["id"].as_str().filter(|s|!s.is_empty()).is_none(){return Err("Invalid Hydra profile".into());}
         session.profile=profile;
         let _=self.credentials.save(&session.refresh);
-        auth.session=Some(session);
+        auth.session=Some(session);auth.restore_attempted=true;
         Ok(())
     }
     async fn ensure_session<'a>(&self,auth:&'a mut AuthState)->Result<&'a mut Session>{
