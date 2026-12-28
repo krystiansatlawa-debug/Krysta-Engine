@@ -55,3 +55,8 @@ Public network probes exercise a known Steam app's metadata and the configured p
 
 - Historic `krysta:game-news` reads publisher announcements with identity validation, bounded cache, and publisher-provided Polish text when available. Cached patch announcements are available to the home rail. No build detection, pending update badge, update installation, or local ML translation is claimed.
 - `getUnlockedAchievements` reads the real Hydra catalogue and authenticated account awards for Steam/Epic, merging only explicit dated unlocks. No local file watching, achievement uploads, combined-platform progress, or screenshot/recording triggers are claimed yet. Remote request failures do not become fabricated locked-account results.
+
+### Native Google Drive and manual save snapshots
+
+- Historic cloud provider/config/selection contracts persist in the native DB. Google Desktop OAuth uses an external browser with PKCE and loopback state validation, a user-selected Desktop OAuth JSON if no configured client exists, and Windows Credential Manager. The connection test verifies actual Drive read/write access and deletes only its own test file.
+- Manually select a game-specific save folder, confirm the preview and upload a new SHA-256 verified snapshot with the historic folder/manifest conventions. Read existing legacy and current Google histories and export verified recovery files (including gzip payloads) to a new directory without following remote paths. No previous cloud snapshots are automatically deleted. In-place restore, Hydra save transport, Synology, auto-sync/launch conflict handling and Google media replication remain gated.
