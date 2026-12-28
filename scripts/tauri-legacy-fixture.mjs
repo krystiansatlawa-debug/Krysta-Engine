@@ -1,0 +1,12 @@
+import { ClassicLevel } from "classic-level";
+import { mkdirSync, rmSync } from "node:fs";
+import { resolve } from "node:path";
+const dir=resolve("out/tauri-classic-fixture");
+rmSync(dir,{recursive:true,force:true}); mkdirSync(dir,{recursive:true});
+const db=new ClassicLevel(dir,{valueEncoding:"json"});
+await db.open();
+await db.sublevel("games",{valueEncoding:"json"}).put("steam:123",{shop:"steam",objectId:"123",title:"Compatibility game",remoteId:"legacy-id"});
+await db.put("userPreferences",{language:"pl"});
+await db.put("auth",{refreshToken:"fixture-not-a-real-credential"});
+await db.close();
+console.log(dir);

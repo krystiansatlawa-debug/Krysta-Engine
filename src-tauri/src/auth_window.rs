@@ -1,13 +1,106 @@
-// The external login page gets no main-window capability, Node integration,
-// token IPC or access to the local database. Accept callbacks only from the
-// dedicated auth window after navigation to the configured HTTPS auth origin.
+// Auth windows have no main-window capability. Only accept custom callbacks
+// from this isolated flow after navigation to the configured HTTPS auth origin.
 use crate::{Backend,hydra::Hydra};
-use std::sync::{Arc,atomic::{AtomicBool,Ordering}};
-use tauri::{Emitter,Manager,WebviewUrl,WebviewWindow,WebviewWindowBuilder};
+use std::sync::{Arc,atomic::{AtomicBool,AtomicUsize,Ordering}};
+use tauri::{AppHandle,Emitter,Manager,WebviewUrl,WebviewWindow,WebviewWindowBuilder,Wry};
+use tauri::webview::NewWindowResponse;
 use serde_json::json;
 use reqwest::Url;
 type Result<T>=std::result::Result<T,String>;
 const FALLBACK:&str="https://auth.hydra.losbroxas.org";
+
+#[derive(Clone)]
+struct Flow{
+    app:AppHandle,
+    origin:Url,
+    login:bool,
+    generation:u64,
+    handled:Arc<AtomicBool>,
+    popups:Arc<AtomicUsize>,
+}
+fn callback_allowed(next:&Url,login:bool,trusted:bool)->bool{
+    trusted&&next.scheme()=="hydralauncher"&&matches!(next.path(),""|"/")&&
+       ((login&&next.host_str()==Some("auth"))||(!login&&next.host_str()==Some("update-account")))
+}
+pub fn status(app:&AppHandle,stage:&str,message:&str){
+    if let Some(main)=app.get_webview_window("main"){let _=main.emit("krysta-auth-status",json!([{"stage":stage,"message":message}]));}
+}
+pub async fn refresh_account_library(app:AppHandle){
+    let state=app.state::<Backend>();
+    if !state.hydra.needs_library_sync().await{return;}
+    if let Some(main)=app.get_webview_window("main"){let _=main.emit("on-remote-library-sync-state",json!([true]));}
+    let result=state.hydra.refresh_library().await;
+    if let Some(main)=app.get_webview_window("main"){
+        let _=main.emit("on-remote-library-sync-state",json!([false]));
+        if result.is_ok(){let _=main.emit("on-library-batch-complete",json!([]));}
+    }
+    if result.is_err(){status(&app,"error","Nie udało się pobrać biblioteki konta Hydra. Spróbuj ponownie po sprawdzeniu połączenia.");}
+}
+impl Flow{
+    fn callback(&self,next:&Url,trusted:bool)->bool{
+        if next.scheme()!="hydralauncher"{return false;}
+        if !callback_allowed(next,self.login,trusted) {
+            status(&self.app,"error","Odrzucono nieprawidłowy callback logowania Hydra.");
+            return true;
+        }
+        if self.handled.swap(true,Ordering::AcqRel){return true;}
+        let flow=self.clone();let next=next.clone();
+        status(&self.app,"verifying","Hydra: weryfikowanie konta…");
+        tauri::async_runtime::spawn(async move{
+            let state=flow.app.state::<Backend>();
+            let result=if flow.login{state.hydra.finish_signin(&next,flow.generation).await.map(|_|())}else{Ok(())};
+            match result{
+                Ok(())=>{
+                    if let Some(main)=flow.app.get_webview_window("main"){let _=main.emit(if flow.login{"on-signin"}else{"on-account-updated"},json!([]));}
+                    for (label,window) in flow.app.webview_windows(){
+                        if label=="hydra-auth"||label.starts_with("hydra-auth-popup-"){let _=window.close();}
+                    }
+                    status(&flow.app,"success","Hydra: konto zweryfikowane.");
+                    if flow.login{refresh_account_library(flow.app.clone()).await;}
+                }
+                Err(error)=>{
+                    // Fixed messages only, never URL, token or server body.
+                    let message=if error.contains("HTTP 401") {"Hydra odrzuciła sesję. Zaloguj się ponownie."}
+                    else if error.contains("connection")||error.contains("timeout"){"Nie udało się połączyć z API Hydra."}
+                    else if error.contains("magazynu"){"Nie można zapisać sesji w magazynie poświadczeń Windows."}
+                    else{"Nie udało się zweryfikować logowania Hydra."};
+                    status(&flow.app,"error",message);
+                    if let Some(window)=flow.app.get_webview_window("hydra-auth"){let _=window.set_title(format!("Krysta — {message}"));}
+                    flow.handled.store(false,Ordering::Release);
+                }
+            }
+        });
+        true
+    }
+    fn attach<'a>(&self,builder:WebviewWindowBuilder<'a,Wry,AppHandle<Wry>>,initial_trusted:bool)->WebviewWindowBuilder<'a,Wry,AppHandle<Wry>>{
+        let trusted=Arc::new(AtomicBool::new(initial_trusted));
+        let nav=self.clone();let state=trusted.clone();
+        let popup=self.clone();let opener=trusted.clone();
+        builder.on_navigation(move|next|{
+            if nav.callback(next,state.load(Ordering::Acquire)){return false;}
+            if next.scheme()=="about"&&next.as_str()=="about:blank"{return true;}
+            if next.scheme()!="https"{return false;}
+            state.store(next.origin()==nav.origin.origin(),Ordering::Release);
+            true
+        }).on_new_window(move|next,features|{
+            if popup.callback(&next,opener.load(Ordering::Acquire)){return NewWindowResponse::Deny;}
+            if next.scheme()!="https"&&next.as_str()!="about:blank"{return NewWindowResponse::Deny;}
+            let n=popup.popups.fetch_add(1,Ordering::AcqRel);
+            if n>=8{return NewWindowResponse::Deny;}
+            let label=format!("hydra-auth-popup-{}-{n}",popup.generation);
+            // Share the opener WebView2 environment so OAuth cookies and
+            // window.opener callbacks work; attach the same navigation guard.
+            let builder=WebviewWindowBuilder::new(&popup.app,label,WebviewUrl::External("about:blank".parse().unwrap()))
+                .window_features(features).title("Krysta — Hydra").inner_size(600.0,720.0);
+            let initially_trusted=next.origin()==popup.origin.origin() ||
+                (next.as_str()=="about:blank"&&opener.load(Ordering::Acquire));
+            match popup.attach(builder,initially_trusted).build(){
+                Ok(window)=>NewWindowResponse::Create{window},
+                Err(_)=>{status(&popup.app,"error","Nie można otworzyć dodatkowego okna logowania.");NewWindowResponse::Deny}
+            }
+        })
+    }
+}
 pub async fn open(main:&WebviewWindow,hydra:&Hydra,page:&str,language:String)->Result<()> {
     if !["/","/update-email","/update-password"].contains(&page){return Err("Invalid Hydra auth page".into());}
     let base=option_env!("MAIN_VITE_AUTH_URL").filter(|s|!s.trim().is_empty()).unwrap_or(FALLBACK);
@@ -15,54 +108,29 @@ pub async fn open(main:&WebviewWindow,hydra:&Hydra,page:&str,language:String)->R
     if origin.scheme()!="https"||origin.host_str().is_none()||!origin.username().is_empty()||origin.password().is_some()||origin.query().is_some()||origin.fragment().is_some(){return Err("Invalid Hydra auth configuration".into());}
     let mut url=Url::parse(&format!("{}{}",base.trim_end_matches('/'),page)).map_err(|_|"Invalid Hydra auth URL")?;
     if url.origin()!=origin.origin(){return Err("Invalid Hydra auth origin".into());}
-    let token=if page!="/"{Some(hydra.account_token().await?)}else{None};
-    url.query_pairs_mut().append_pair("lng",&language);
-    if let Some(token)=token{url.query_pairs_mut().append_pair("token",&token);}
     if let Some(existing)=main.app_handle().get_webview_window("hydra-auth"){
         existing.set_focus().map_err(|e|e.to_string())?;
         return Ok(());
     }
+    let token=if page!="/"{Some(hydra.account_token().await?)}else{None};
+    url.query_pairs_mut().append_pair("lng",&language);
+    if let Some(token)=token{url.query_pairs_mut().append_pair("token",&token);}
     let generation=hydra.begin_signin().await;
-    let app=main.app_handle().clone();
-    let trusted=Arc::new(AtomicBool::new(true));
-    let handled=Arc::new(AtomicBool::new(false));
-    let login=page=="/";
-    WebviewWindowBuilder::new(main.app_handle(),"hydra-auth",WebviewUrl::External(url))
-        .title("Krysta — Hydra").inner_size(540.0,720.0).resizable(true)
-        .on_navigation(move |next|{
-            if next.scheme()=="hydralauncher"{
-                let accepted=trusted.load(Ordering::Acquire)&&
-                    ((login&&next.host_str()==Some("auth"))||(!login&&next.host_str()==Some("update-account")));
-                if accepted && !handled.swap(true,Ordering::AcqRel){
-                    let app=app.clone();let next=next.clone();
-                    tauri::async_runtime::spawn(async move{
-                        let state=app.state::<Backend>();
-                        let result=if login{state.hydra.finish_signin(&next,generation).await}else{Ok(())};
-                        match result{
-                            Ok(())=>{
-                                if let Some(main)=app.get_webview_window("main"){let _=main.emit(if login{"on-signin"}else{"on-account-updated"},json!([]));}
-                                if let Some(window)=app.get_webview_window("hydra-auth"){let _=window.close();}
-                                if login{
-                                    if let Some(main)=app.get_webview_window("main"){let _=main.emit("on-remote-library-sync-state",json!([true]));}
-                                    let synced=state.hydra.refresh_library().await.is_ok();
-                                    if let Some(main)=app.get_webview_window("main"){
-                                        let _=main.emit("on-remote-library-sync-state",json!([false]));
-                                        if synced{let _=main.emit("on-library-batch-complete",json!([]));}
-                                    }
-                                }
-                            }
-                            Err(_)=>{
-                                if let Some(window)=app.get_webview_window("hydra-auth"){let _=window.set_title("Krysta — logowanie nie powiodło się; zamknij okno i spróbuj ponownie");}
-                            }
-                        }
-                    });
-                }
-                return false;
-            }
-            if next.scheme()!="https"{return false;}
-            trusted.store(next.origin()==origin.origin(),Ordering::Release);
-            true
-        })
-        .build().map_err(|e|e.to_string())?;
+    let flow=Flow{app:main.app_handle().clone(),origin,login:page=="/",generation,handled:Arc::new(AtomicBool::new(false)),popups:Arc::new(AtomicUsize::new(0))};
+    status(&flow.app,"opening","Hydra: otwieranie okna logowania…");
+    let builder=WebviewWindowBuilder::new(main.app_handle(),"hydra-auth",WebviewUrl::External(url))
+        .title("Krysta — Hydra").inner_size(540.0,720.0).resizable(true);
+    flow.attach(builder,true).build().map_err(|e|e.to_string())?;
     Ok(())
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn callbacks_require_trusted_page_and_matching_flow(){
+        let login=Url::parse("hydralauncher://auth?payload=test").unwrap();
+        let update=Url::parse("hydralauncher://update-account").unwrap();
+        assert!(callback_allowed(&login,true,true));assert!(!callback_allowed(&login,true,false));
+        assert!(!callback_allowed(&login,false,true));assert!(callback_allowed(&update,false,true));
+        assert!(!callback_allowed(&Url::parse("hydralauncher://auth/other").unwrap(),true,true));
+    }
 }

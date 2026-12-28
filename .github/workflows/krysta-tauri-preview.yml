@@ -3,6 +3,11 @@ on:
   push:
     branches: [migration/krysta-tauri-1.0.77]
   workflow_dispatch:
+    inputs:
+      prepare_release:
+        description: 'Prepare a full release candidate (requires verified parity)'
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -26,6 +31,11 @@ jobs:
           workspaces: src-tauri
       - name: Enable Yarn
         run: corepack enable
+      - name: Report migration parity
+        run: node scripts/tauri-parity.mjs --report
+      - name: Require full verified parity for a release candidate
+        if: github.event_name == 'workflow_dispatch' && inputs.prepare_release
+        run: node scripts/tauri-parity.mjs --require-complete
       - name: Test full preload compatibility
         run: yarn tauri:check
       - name: Install original renderer dependencies only
@@ -37,9 +47,13 @@ jobs:
         env:
           NODE_OPTIONS: --max-old-space-size=8192
           RENDERER_VITE_EXTERNAL_RESOURCES_URL: ${{ vars.EXTERNAL_RESOURCES_URL }}
+      - name: Generate original ClassicLevel compatibility fixture
+        run: |
+          node scripts/tauri-legacy-fixture.mjs
+          "KRYSTA_CLASSIC_LEVEL_FIXTURE=$PWD/out/tauri-classic-fixture" >> $env:GITHUB_ENV
       - name: Test native Rust backend
         run: cargo test --manifest-path src-tauri/Cargo.toml --features custom-protocol
-      - name: Compile native Windows migration preview
+      - name: Compile native Windows backend
         run: cargo build --manifest-path src-tauri/Cargo.toml --features custom-protocol --release
       - name: Smoke test actual Windows EXE and WebView2
         run: node scripts/tauri-windows-smoke.mjs
@@ -50,9 +64,10 @@ jobs:
           name: krysta-startup-diagnostics
           path: out/tauri-smoke/
           if-no-files-found: ignore
-      # This is deliberately not a public release or full parity candidate.
+      # Never distribute a partially implemented migration.
       - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' && inputs.prepare_release && success()
         with:
-          name: krysta-1.0.77-tauri-migration-preview
+          name: krysta-1.0.77-tauri-release-candidate
           path: src-tauri/target/release/krysta-tauri.exe
           if-no-files-found: error

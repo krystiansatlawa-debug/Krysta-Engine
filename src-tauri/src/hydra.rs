@@ -1,5 +1,6 @@
 // Hydra transport with a session confined to Rust. Never expose tokens to React.
 use reqwest::{Client, Url, Method};
+use crate::credentials::Credentials;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use tokio::sync::Mutex;
 use std::time::{SystemTime,UNIX_EPOCH};
@@ -11,8 +12,8 @@ const MAX_RESPONSE: usize = 8 * 1024 * 1024;
 
 #[derive(Clone)]
 struct Session { access: String, refresh: String, expires: u64, profile: Value }
-struct AuthState { generation: u64, session: Option<Session>, remote: Vec<Value> }
-pub struct Hydra { client: Client, base: Url, auth: Mutex<AuthState> }
+struct AuthState { generation: u64, session: Option<Session>, remote: Vec<Value>, restore_attempted: bool, library_synced: bool, library_syncing: bool }
+pub struct Hydra { client: Client, base: Url, auth: Mutex<AuthState>, credentials: Credentials }
 fn seconds()->u64 {SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()}
 fn session_from_payload(data:&Value)->Result<Session>{
     let access=data["accessToken"].as_str().filter(|s|!s.is_empty()&&s.len()<16384).ok_or("Invalid Hydra callback")?;
@@ -38,13 +39,14 @@ impl Hydra {
         let client=Client::builder().user_agent(concat!("Hydra Launcher v",env!("CARGO_PKG_VERSION")))
             .timeout(Duration::from_secs(20)).redirect(reqwest::redirect::Policy::none())
             .build().map_err(|e|e.to_string())?;
-        Ok(Self{client,base,auth:Mutex::new(AuthState{generation:0,session:None,remote:Vec::new()})})
+        let credentials=Credentials::new(base.as_str())?;
+        Ok(Self{client,base,credentials,auth:Mutex::new(AuthState{generation:0,session:None,remote:Vec::new(),restore_attempted:false,library_synced:false,library_syncing:false})})
     }
     pub fn is_staging(&self)->bool { self.base.as_str().contains("staging") }
     pub async fn begin_signin(&self)->u64 {
-        let mut auth=self.auth.lock().await;auth.generation+=1;auth.generation
+        let mut auth=self.auth.lock().await;auth.generation+=1;auth.restore_attempted=true;auth.library_syncing=false;auth.generation
     }
-    pub async fn finish_signin(&self,url:&Url,generation:u64)->Result<()> {
+    pub async fn finish_signin(&self,url:&Url,generation:u64)->Result<bool> {
         let data=callback_payload(url)?;
         let mut session=session_from_payload(&data)?;
         let profile=self.profile_for(&session.access).await?;
@@ -52,7 +54,8 @@ impl Hydra {
         session.profile=profile;
         let mut auth=self.auth.lock().await;
         if auth.generation!=generation{return Err("Hydra sign-in superseded".into());}
-        auth.remote.clear();auth.session=Some(session);Ok(())
+        self.credentials.save(&session.refresh)?;let saved=true;
+        auth.remote.clear();auth.library_synced=false;auth.library_syncing=false;auth.session=Some(session);Ok(saved)
     }
     async fn profile_for(&self,token:&str)->Result<Value>{
         self.request(&json!({"method":"get","url":"/profile/me"}),Some(token)).await
@@ -66,14 +69,34 @@ impl Hydra {
         };
         match result {
             Ok(profile)=>{if let Some(s)=auth.session.as_mut(){s.profile=profile.clone();}Ok(profile)},
-            Err(e)=>{if e=="Hydra API HTTP 401"{auth.session=None;}Err(e)}
+            Err(e)=>{if e=="Hydra API HTTP 401"{self.invalidate(&mut auth);}Err(e)}
         }
     }
     // Read remote games into an account-scoped, memory-only snapshot. No upload,
     // removal or legacy profile mutation occurs during this migration stage.
     pub async fn refresh_library(&self)->Result<()> {
+        let (token,generation)={
+            let mut auth=self.auth.lock().await;
+            if auth.library_syncing||auth.library_synced {return Ok(());}
+            let token=self.ensure_session(&mut auth).await?.access.clone();
+            auth.library_syncing=true;
+            (token,auth.generation)
+        };
+        let result=self.fetch_library(&token).await;
         let mut auth=self.auth.lock().await;
-        let token=self.ensure_session(&mut auth).await?.access.clone();
+        if auth.generation!=generation||auth.session.is_none(){return Err("Hydra account changed during library sync".into());}
+        auth.library_syncing=false;
+        match result{
+            Ok(rows)=>{auth.remote=rows;auth.library_synced=true;Ok(())}
+            Err(e)=>Err(e)
+        }
+    }
+    pub async fn library_syncing(&self)->bool{self.auth.lock().await.library_syncing}
+    pub async fn needs_library_sync(&self)->bool {
+        let auth=self.auth.lock().await;
+        auth.session.is_some()&&!auth.library_synced&&!auth.library_syncing
+    }
+    async fn fetch_library(&self,token:&str)->Result<Vec<Value>>{
         let mut next=Vec::<Value>::new();
         let mut seen=std::collections::HashSet::new();
         for (path,shop,hidden) in [("/profile/games",None,false),("/profile/games",Some("launchbox"),false),("/profile/games/hidden",None,true),("/profile/games/hidden",Some("launchbox"),true)] {
@@ -81,7 +104,7 @@ impl Hydra {
             for page in 0..50 {
                 let mut params=json!({"take":100,"skip":page*100});
                 if let Some(shop)=shop{params["shop"]=json!(shop);}
-                let data=match self.request(&json!({"method":"get","url":path,"params":params}),Some(&token)).await{
+                let data=match self.request(&json!({"method":"get","url":path,"params":params}),Some(token)).await{
                     Ok(v)=>v,
                     Err(e) if e=="Hydra API HTTP 404" && (hidden||shop.is_some())=>{finished=true;break;}
                     Err(e)=>return Err(e),
@@ -96,7 +119,7 @@ impl Hydra {
             }
             if !finished{return Err("Hydra library pagination limit reached".into());}
         }
-        auth.remote=next;Ok(())
+        Ok(next)
     }
     pub async fn remote_library(&self,include_hidden:bool)->Vec<Value>{
         let auth=self.auth.lock().await;
@@ -107,22 +130,49 @@ impl Hydra {
         let mut auth=self.auth.lock().await;
         Ok(self.ensure_session(&mut auth).await?.access.clone())
     }
-    pub async fn signout(&self){
+    pub async fn signout(&self)->Result<()>{
         let mut auth=self.auth.lock().await;
+        self.credentials.clear()?;
         auth.generation+=1;
-        auth.session=None;auth.remote.clear();
+        auth.session=None;auth.remote.clear();auth.restore_attempted=true;auth.library_synced=false;auth.library_syncing=false;
+        Ok(())
+    }
+    fn invalidate(&self,auth:&mut AuthState){
+        auth.generation+=1;auth.session=None;auth.remote.clear();auth.restore_attempted=true;auth.library_synced=false;auth.library_syncing=false;
+        let _=self.credentials.clear();
+    }
+    async fn restore(&self,auth:&mut AuthState)->Result<()>{
+        if auth.session.is_some()||auth.restore_attempted{return Ok(());}
+        auth.restore_attempted=true;
+        let Some(refresh)=self.credentials.load()? else{return Ok(());};
+        let result=self.request(&json!({"method":"post","url":"/auth/refresh","data":{"refreshToken":refresh}}),None).await;
+        let mut data=match result{
+            Ok(v)=>v,
+            Err(e) if e=="Hydra API HTTP 401" =>{self.invalidate(auth);return Ok(());}
+            Err(e)=>return Err(e)
+        };
+        if !data.is_object(){return Err("Invalid Hydra refresh response".into());}
+        if data["refreshToken"].as_str().is_none(){data["refreshToken"]=json!(refresh);}
+        let mut session=session_from_payload(&data)?;
+        let profile=self.profile_for(&session.access).await?;
+        if profile["id"].as_str().filter(|s|!s.is_empty()).is_none(){return Err("Invalid Hydra profile".into());}
+        session.profile=profile;
+        let _=self.credentials.save(&session.refresh);
+        auth.session=Some(session);
+        Ok(())
     }
     async fn ensure_session<'a>(&self,auth:&'a mut AuthState)->Result<&'a mut Session>{
+        self.restore(auth).await?;
         if auth.session.is_none(){return Err("user not logged in".into());}
         let current=auth.session.as_ref().unwrap();
         if current.expires<=seconds(){
             let result=self.request(&json!({"method":"post","url":"/auth/refresh","data":{"refreshToken":current.refresh}}),None).await;
-            let data=match result{Ok(data)=>data,Err(e)=>{if e=="Hydra API HTTP 401"{auth.session=None;}return Err(e);}};
+            let data=match result{Ok(data)=>data,Err(e)=>{if e=="Hydra API HTTP 401"{self.invalidate(auth);}return Err(e);}};
             let current=auth.session.as_mut().unwrap();
             let access=data["accessToken"].as_str().filter(|s|!s.is_empty()&&s.len()<16384).ok_or("Invalid Hydra refresh")?;
             let expiry=data["expiresIn"].as_u64().filter(|n|*n>0&&*n<=31_536_000).ok_or("Invalid Hydra refresh expiry")?;
             current.access=access.to_owned();
-            if let Some(refresh)=data["refreshToken"].as_str().filter(|s|!s.is_empty()&&s.len()<16384){current.refresh=refresh.to_owned();}
+            if let Some(refresh)=data["refreshToken"].as_str().filter(|s|!s.is_empty()&&s.len()<16384){current.refresh=refresh.to_owned();let _=self.credentials.save(&current.refresh);}
             current.expires=seconds().saturating_add(expiry).saturating_sub(expiry.min(60));
         }
         Ok(auth.session.as_mut().unwrap())
@@ -141,7 +191,7 @@ impl Hydra {
             if !active_subscription(&session.profile){return Err("user does not have hydra cloud subscription".into());}
         }
         let result=self.request(payload,Some(&session.access)).await;
-        if matches!(&result,Err(e) if e=="Hydra API HTTP 401"){auth.session=None;}
+        if matches!(&result,Err(e) if e=="Hydra API HTTP 401"){self.invalidate(&mut auth);}
         result
     }
     async fn request(&self,payload:&Value,token:Option<&str>)->Result<Value>{
@@ -240,6 +290,29 @@ mod tests{
         let h=Hydra::new().unwrap();
         assert_eq!(h.call(&json!({"method":"get","url":"/profile/me"})).await.unwrap_err(),"user not logged in");
         assert!(h.call(&json!({"method":"post","url":"/profile/me","options":{"needsAuth":false}})).await.is_err());
+    }
+    #[tokio::test] async fn mock_login_restore_and_logout(){
+        use wiremock::{MockServer,Mock,ResponseTemplate,matchers::{method,path,header,body_json}};
+        let server=MockServer::start().await;
+        let mut h=Hydra::new().unwrap();
+        h.base=Url::parse(&server.uri()).unwrap();
+        Mock::given(method("GET")).and(path("/profile/me")).and(header("authorization","Bearer test-access"))
+          .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id":"fixture-account","displayName":"Fixture"}))).mount(&server).await;
+        Mock::given(method("POST")).and(path("/auth/refresh")).and(body_json(json!({"refreshToken":"test-refresh"})))
+          .respond_with(ResponseTemplate::new(200).set_body_json(json!({"accessToken":"test-access","refreshToken":"rotated-refresh","expiresIn":3600}))).expect(1).mount(&server).await;
+        let mut url=Url::parse("hydralauncher://auth").unwrap();
+        url.query_pairs_mut().append_pair("payload",&STANDARD.encode(json!({"accessToken":"test-access","refreshToken":"test-refresh","expiresIn":3600}).to_string()));
+        let generation=h.begin_signin().await;
+        assert!(h.finish_signin(&url,generation).await.unwrap());
+        assert_eq!(h.me().await.unwrap()["id"],"fixture-account");
+        assert_eq!(h.credentials.load().unwrap().as_deref(),Some("test-refresh"));
+        {let mut auth=h.auth.lock().await;auth.session=None;auth.restore_attempted=false;}
+        assert_eq!(h.me().await.unwrap()["id"],"fixture-account");
+        assert_eq!(h.credentials.load().unwrap().as_deref(),Some("rotated-refresh"));
+        h.signout().await.unwrap();
+        assert!(h.credentials.load().unwrap().is_none());
+        assert!(h.me().await.unwrap().is_null());
+        server.verify().await;
     }
     #[test] fn respects_origin_auth_and_params(){
         let base=Url::parse(FALLBACK_API).unwrap();

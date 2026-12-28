@@ -76,6 +76,25 @@ impl Store {
         }
         Ok(Value::Array(rows))
     }
+    // Atomic, non-overwriting import into the separate Tauri database.
+    pub fn import_legacy(&self,rows:&[crate::migration::Record])->Result<Value>{
+        let tx=self.0.unchecked_transaction().map_err(err)?;
+        let mut inserted=0usize;let mut skipped=0usize;
+        for (ns,key,value) in rows{
+            if ns.is_empty()&&key=="userPreferences"{
+                let base:Option<String>=tx.query_row("SELECT value FROM kv WHERE namespace='' AND key=?1",params![key],|r|r.get(0)).optional().map_err(err)?;
+                let mut existing=base.as_deref().map(serde_json::from_str::<Value>).transpose().map_err(err)?.and_then(|v|v.as_object().cloned()).unwrap_or_default();
+                if let Some(obj)=value.as_object(){for(k,v)in obj{existing.entry(k.clone()).or_insert_with(||v.clone());}}
+                tx.execute("INSERT INTO kv(namespace,key,value) VALUES ('',?1,?2) ON CONFLICT(namespace,key) DO UPDATE SET value=excluded.value",params![key,Value::Object(existing).to_string()]).map_err(err)?;
+                inserted+=1;
+            }else{
+                let changed=tx.execute("INSERT OR IGNORE INTO kv(namespace,key,value) VALUES (?1,?2,?3)",params![ns,key,value.to_string()]).map_err(err)?;
+                inserted+=changed;skipped+=1-changed;
+            }
+        }
+        tx.commit().map_err(err)?;
+        Ok(json!({"inserted":inserted,"skipped":skipped}))
+    }
     pub fn update_preferences(&self, patch: &Value) -> Result<Value> {
         let patch = patch.as_object().ok_or("Expected preference object")?;
         // Never pretend that preferences with unported service side effects work.
@@ -123,6 +142,13 @@ mod tests {
         assert_eq!(visible[0]["id"],"steam:1");
         assert_eq!(visible[0]["coverImageUrl"],"cover.jpg");
         assert_eq!(s.library(true).unwrap().as_array().unwrap().len(),2);
+    }
+    #[test] fn import_is_non_overwriting_and_repeatable(){
+        let s=store();s.put("games","steam:1",&json!({"title":"Native"})).unwrap();
+        let records=vec![("games".into(),"steam:1".into(),json!({"title":"Old"})),("games".into(),"steam:2".into(),json!({"title":"Imported"}))];
+        assert_eq!(s.import_legacy(&records).unwrap(),json!({"inserted":1,"skipped":1}));
+        assert_eq!(s.get("games","steam:1").unwrap()["title"],"Native");
+        assert_eq!(s.import_legacy(&records).unwrap(),json!({"inserted":0,"skipped":2}));
     }
     #[test] fn preferences_merge_and_reject_unported_side_effects() {
         let s=store();

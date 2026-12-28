@@ -3,6 +3,8 @@ mod store;
 mod steam;
 mod hydra;
 mod auth_window;
+mod credentials;
+mod migration;
 use serde_json::{json, Value};
 use std::{sync::{Mutex, OnceLock}, path::PathBuf};
 use tauri::{Emitter, Manager, State, WebviewWindow};
@@ -66,9 +68,19 @@ async fn legacy_invoke(window: WebviewWindow, state: State<'_,Backend>, channel:
             let db=state.store.lock().map_err(err)?;
             db.get("","userPreferences")?["language"].as_str().unwrap_or("pl").to_string()
         };
-        return auth_window::open(&window, &state.hydra, arg_str(&args,0)?,language).await.map(|_|Value::Null);
+        let result=auth_window::open(&window, &state.hydra, arg_str(&args,0)?,language).await;
+        if result.is_err(){auth_window::status(window.app_handle(),"error","Nie udało się otworzyć logowania Hydra.");}
+        return result.map(|_|Value::Null);
     }
-    if channel == "getMe" {return state.hydra.me().await;}
+    if channel == "getMe" {
+        let me=state.hydra.me().await?;
+        if !me.is_null()&&state.hydra.needs_library_sync().await{
+            let app=window.app_handle().clone();
+            tauri::async_runtime::spawn(auth_window::refresh_account_library(app));
+        }
+        return Ok(me);
+    }
+    if channel == "getRemoteLibrarySyncState" {return Ok(json!(state.hydra.library_syncing().await));}
     if channel == "getLibrary" {
         let all=args.first().and_then(Value::as_bool).unwrap_or(false);
         let mut rows={
@@ -81,7 +93,7 @@ async fn legacy_invoke(window: WebviewWindow, state: State<'_,Backend>, channel:
         return Ok(Value::Array(rows));
     }
     if channel == "signOut" {
-        state.hydra.signout().await;
+        state.hydra.signout().await?;
         window.emit("on-signout",json!([])).map_err(err)?;
         window.emit("on-library-batch-complete",json!([])).map_err(err)?;
         return Ok(Value::Null);
@@ -91,6 +103,18 @@ async fn legacy_invoke(window: WebviewWindow, state: State<'_,Backend>, channel:
             if channel=="closeAuthWindow"{auth.close().map_err(err)?;}else{auth.minimize().map_err(err)?;}
         }
         return Ok(Value::Null);
+    }
+    if channel == "krysta:legacy-profiles" {
+        return Ok(migration::candidates(&window.path().data_dir().map_err(err)?));
+    }
+    if channel == "krysta:import-legacy" {
+        let path=migration::selected_path(&window.path().data_dir().map_err(err)?,arg_str(&args,0)?)?;
+        let rows=tauri::async_runtime::spawn_blocking(move||migration::read_legacy(&path)).await.map_err(err)??;
+        let result={let db=state.store.lock().map_err(err)?;db.import_legacy(&rows)?};
+        window.emit("on-library-batch-complete",json!([])).map_err(err)?;
+        let prefs={let db=state.store.lock().map_err(err)?;db.get("","userPreferences")?};
+        window.emit("on-user-preferences-updated",json!([prefs])).map_err(err)?;
+        return Ok(result);
     }
     if channel == "hydraApiCall" { return state.hydra.call(args.first().ok_or("Missing Hydra API payload")?).await; }
     if channel == "krysta:boot-report" {

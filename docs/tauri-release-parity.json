@@ -1,0 +1,23 @@
+{
+  "baseline": "1.0.76",
+  "target": "1.0.77",
+  "verifiedChannels": {
+    "ping": "Windows WebView2 smoke, requires re-verification on each build",
+    "getVersion": "Windows WebView2 smoke, requires re-verification on each build"
+  },
+  "dynamicInvocationsVerified": false,
+  "requiredChecks": {
+    "production-auth-and-persistent-session": null,
+    "library-launch-and-playtime": null,
+    "library-data-migration": null,
+    "catalog-and-daily-import": null,
+    "downloads-and-installation": null,
+    "achievements": null,
+    "multimedia": null,
+    "cloud-sync": null,
+    "emulators-and-game-integrations": null,
+    "settings-and-protocols": null,
+    "upgrade-and-rollback": null,
+    "real-windows-account-end-to-end": null
+  }
+}
