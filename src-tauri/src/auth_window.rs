@@ -65,7 +65,7 @@ impl Flow{
                     else if error.contains("magazynu"){"Nie można zapisać sesji w magazynie poświadczeń Windows."}
                     else{"Nie udało się zweryfikować logowania Hydra."};
                     status(&flow.app,"error",message);
-                    if let Some(window)=flow.app.get_webview_window("hydra-auth"){let _=window.set_title(format!("Krysta — {message}"));}
+                    if let Some(window)=flow.app.get_webview_window("hydra-auth"){let _=window.set_title(&format!("Krysta — {message}"));}
                     flow.handled.store(false,Ordering::Release);
                 }
             }
