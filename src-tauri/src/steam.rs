@@ -16,6 +16,20 @@ impl Catalogue {
             .user_agent("Krysta/1.0.77 (Windows Steam catalogue)").build().map_err(err)?;
         Ok(Self { client,cache:Mutex::new(HashMap::new()) })
     }
+    pub async fn details(&self,id:&str,language:&str)->Result<Value>{
+        if !valid_id(id){return Err("Invalid Steam app id".into());}
+        let mut url=Url::parse("https://store.steampowered.com/api/appdetails").map_err(err)?;
+        url.query_pairs_mut().append_pair("appids",id).append_pair("l",steam_language(language)).append_pair("cc","PL");
+        let mut response=self.client.get(url).send().await.map_err(err)?.error_for_status().map_err(err)?;
+        if response.content_length().unwrap_or(0)>4_000_000{return Err("Steam app response too large".into());}
+        let mut body=Vec::new();
+        while let Some(chunk)=response.chunk().await.map_err(err)?{
+            if body.len()+chunk.len()>4_000_000{return Err("Steam app response too large".into());}
+            body.extend_from_slice(&chunk);
+        }
+        let raw:Value=serde_json::from_slice(&body).map_err(err)?;
+        parse_details(id,steam_language(language),&raw)
+    }
     pub async fn page(&self, args: &[Value]) -> Result<Value> {
         let mode=args.first().and_then(Value::as_str).ok_or("Missing catalogue mode")?;
         let query=args.get(1).and_then(Value::as_str).ok_or("Missing search query")?;
@@ -52,6 +66,14 @@ impl Catalogue {
             Err(e)=>cached.ok_or(e),
         }
     }
+}
+pub fn page_cache_key(args:&[Value])->Result<String>{
+    let mode=args.first().and_then(Value::as_str).ok_or("Missing catalogue mode")?;
+    let query=args.get(1).and_then(Value::as_str).ok_or("Missing search query")?;
+    let offset=args.get(2).and_then(Value::as_u64).filter(|n|*n<=1_000_000).ok_or("Invalid offset")? as usize;
+    let tag=match args.get(3){None|Some(Value::Null)=>None,Some(v)=>Some(v.as_u64().filter(|n|*n>0&&*n<=1_000_000).ok_or("Invalid tag")?)};
+    let lang=if args.get(4).and_then(Value::as_str)==Some("polish"){"polish"}else{"english"};
+    Ok(format!("{}#{offset}",make_url(mode,query,offset,tag,lang)?))
 }
 fn make_url(mode:&str,query:&str,offset:usize,tag:Option<u64>,lang:&str)->Result<Url>{
     if query.chars().count()>200 || !["featured","trending","new","upcoming","top","played","rated","alphabetical","all"].contains(&mode){return Err("Invalid catalogue request".into());}
@@ -150,9 +172,109 @@ fn parse_page(mode:&str,raw:&str,offset:usize)->Result<(Vec<Value>,usize)> {
     }
     Ok((games,total))
 }
+pub fn steam_language(lang:&str)->&'static str{
+    match lang.to_ascii_lowercase().split(['-','_']).next().unwrap_or("en"){
+        "pl"|"polish"=>"polish","de"|"german"=>"german","fr"|"french"=>"french",
+        "es"|"spanish"=>"spanish","it"|"italian"=>"italian","pt"|"portuguese"=>"portuguese",
+        "ru"|"russian"=>"russian","uk"|"ukrainian"=>"ukrainian","ja"|"japanese"=>"japanese",
+        "ko"|"koreana"=>"koreana","zh"|"schinese"=>"schinese","tr"|"turkish"=>"turkish",
+        "cs"|"czech"=>"czech","nl"|"dutch"=>"dutch","sv"|"swedish"=>"swedish",
+        "fi"|"finnish"=>"finnish","no"|"norwegian"=>"norwegian","da"|"danish"=>"danish",
+        "hu"|"hungarian"=>"hungarian","ro"|"romanian"=>"romanian","bg"|"bulgarian"=>"bulgarian",
+        "el"|"greek"=>"greek","th"|"thai"=>"thai","vi"|"vietnamese"=>"vietnamese",
+        _=>"english"
+    }
+}
+fn official_media(value:&Value)->Option<String>{
+    let s=value.as_str()?;
+    let candidate=if s.starts_with("//"){format!("https:{s}")}else{s.to_owned()};
+    let u=Url::parse(&candidate).ok()?;
+    let host=u.host_str()?;
+    let steam_host=host=="steamstatic.com"||host.ends_with(".steamstatic.com")||
+      matches!(host,"steamcdn-a.akamaihd.net"|"media.steampowered.com"|"video.steampowered.com"|"cdn.steamstatic.com");
+    if u.scheme()!="https"||!u.username().is_empty()||u.password().is_some()||u.port().is_some()||!steam_host{return None;}
+    Some(u.to_string())
+}
+fn safe_html(value:&Value)->String{
+    // Strip scripts, handlers, executable URI schemes and unsafe markup before
+    // retaining rich text in the legacy game's HTML description controls.
+    ammonia::clean(value.as_str().unwrap_or(""))
+}
+fn plain_list(value:&Value)->Vec<String>{
+    value.as_array().into_iter().flatten().filter_map(Value::as_str).take(100)
+      .map(|s|s.chars().take(250).collect()).collect()
+}
+fn requirements(value:&Value)->Value{
+    json!({"minimum":safe_html(&value["minimum"]),"recommended":safe_html(&value["recommended"])})
+}
+fn parse_details(id:&str,language:&str,raw:&Value)->Result<Value>{
+    let entry=&raw[id];
+    if entry["success"].as_bool()!=Some(true){return Ok(Value::Null);}
+    let data=&entry["data"];
+    if data["steam_appid"].as_u64().map(|n|n.to_string()).as_deref()!=Some(id){return Err("Steam returned a different app".into());}
+    if data["type"].as_str()!=Some("game"){return Ok(Value::Null);}
+    let name=data["name"].as_str().filter(|s|!s.trim().is_empty()).ok_or("Steam game name unavailable")?;
+    let genres=data["genres"].as_array().into_iter().flatten().filter_map(|row|Some(json!({"id":row["id"].as_str()?,"name":row["description"].as_str()?}))).take(100).collect::<Vec<_>>();
+    let categories=data["categories"].as_array().into_iter().flatten().filter_map(|row|Some(json!({"id":row["id"].as_u64()?,"description":row["description"].as_str()?}))).take(100).collect::<Vec<_>>();
+    let screenshots=data["screenshots"].as_array().into_iter().flatten().filter_map(|s|Some(json!({"id":s["id"].as_u64()?,"path_thumbnail":official_media(&s["path_thumbnail"])?,"path_full":official_media(&s["path_full"])?}))).take(64).collect::<Vec<_>>();
+    let movies=data["movies"].as_array().into_iter().flatten().filter_map(|m|{
+        let thumbnail=official_media(&m["thumbnail"])?;
+        let mut movie=json!({"id":m["id"].as_u64()?,"thumbnail":thumbnail,"name":m["name"].as_str().unwrap_or(""),"highlight":m["highlight"].as_bool().unwrap_or(false)});
+        let mut playable=false;
+        for kind in ["mp4","webm"]{
+            let max=official_media(&m[kind]["max"]);let small=official_media(&m[kind]["480"]);
+            if let Some(max)=max.or_else(||small.clone()){
+                let small=small.unwrap_or_else(||max.clone());
+                movie[kind]=json!({"max":max,"480":small});playable=true;
+            }
+        }
+        for kind in ["dash_av1","dash_h264","hls_h264"]{
+            if let Some(url)=official_media(&m[kind]){movie[kind]=json!(url);playable=true;}
+        }
+        // Only metadata is returned; the backend never downloads or embeds trailers.
+        playable.then_some(movie)
+    }).take(24).collect::<Vec<_>>();
+    let header=official_media(&data["header_image"]);
+    let capsule=official_media(&data["capsule_imagev5"]).or_else(||official_media(&data["capsule_image"])).or_else(||header.clone());
+    let hero=official_media(&data["background_raw"]).or_else(||header.clone());
+    let assets=json!({"objectId":id,"shop":"steam","title":name,"iconUrl":null,"libraryHeroImageUrl":hero,
+        "libraryImageUrl":capsule,"logoImageUrl":null,"logoPosition":null,"coverImageUrl":capsule,"downloadSources":[],"updatedAt":now()});
+    // Deliberately keep only game information, no prices, packages or discounts.
+    Ok(json!({"objectId":id,"name":name,"steam_appid":data["steam_appid"],"descriptionLanguage":language,
+        "detailed_description":safe_html(&data["detailed_description"]),"about_the_game":safe_html(&data["about_the_game"]),
+        "short_description":safe_html(&data["short_description"]),"supported_languages":safe_html(&data["supported_languages"]),
+        "developers":plain_list(&data["developers"]),"publishers":plain_list(&data["publishers"]),
+        "genres":genres,"categories":categories,"screenshots":screenshots,"movies":movies,
+        "controller_support":data["controller_support"].as_str().filter(|s|matches!(*s,"full"|"partial")),
+        "pc_requirements":requirements(&data["pc_requirements"]),"mac_requirements":requirements(&data["mac_requirements"]),
+        "linux_requirements":requirements(&data["linux_requirements"]),
+        "release_date":{"coming_soon":data["release_date"]["coming_soon"].as_bool().unwrap_or(false),"date":data["release_date"]["date"].as_str().unwrap_or("")},
+        "content_descriptors":{"ids":data["content_descriptors"]["ids"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect::<Vec<_>>()},
+        "assets":assets,"updatedAt":now()}))
+}
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[tokio::test]
+    #[ignore="requires the live public Steam store; run separately"]
+    async fn live_public_steam_details(){
+        let result=Catalogue::new().unwrap().details("620","polish").await.expect("Public Steam appdetails unavailable");
+        assert_eq!(result["steam_appid"],620,"Steam didn't return the known public app");
+        assert!(result["name"].as_str().is_some_and(|s|!s.is_empty()));
+    }
+    #[test]fn details_only_verified_app_fields_no_prices_or_script(){
+        let data=json!({"123":{"success":true,"data":{"type":"game","steam_appid":123,"name":"Fixture","detailed_description":"<p>Description</p><script>bad()</script><a href='javascript:bad()'>x</a>",
+            "genres":[{"id":"1","description":"Action"}],"header_image":"https://cdn.akamai.steamstatic.com/steam/apps/123/header.jpg",
+            "price_overview":{"final":999},"screenshots":[{"id":1,"path_thumbnail":"https://not-steam.invalid/image.jpg","path_full":"https://not-steam.invalid/image.jpg"}]}}});
+        let detail=parse_details("123","polish",&data).unwrap();
+        assert_eq!(detail["objectId"],"123");assert_eq!(detail["genres"][0]["name"],"Action");
+        assert!(!detail["detailed_description"].as_str().unwrap().contains("<script"));
+        assert!(!detail["detailed_description"].as_str().unwrap().contains("javascript:"));
+        assert!(detail.get("price_overview").is_none());assert_eq!(detail["screenshots"],json!([]));
+        assert!(detail["assets"]["libraryHeroImageUrl"].as_str().unwrap().starts_with("https://cdn.akamai.steamstatic.com/"));
+        assert!(parse_details("999","english",&data).unwrap().is_null());
+        assert_eq!(steam_language("pl-PL"),"polish");
+    }
     #[test] fn only_steam_games_and_no_prices(){
         let html=r#"<a class="search_result_row" href="https://store.steampowered.com/app/123/Game/"><span class="title">Real &amp; Game</span><div class="search_released">2026</div><div>19 PLN</div></a><a class="search_result_row" href="https://other.invalid/app/12/"><span class="title">Bad</span></a>"#;
         let (g,t)=parse_page("all",&json!({"results_html":html,"total_count":1}).to_string(),0).unwrap();

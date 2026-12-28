@@ -74,9 +74,16 @@ impl Store {
                 (!include_concealed && game.get("isConcealed").and_then(Value::as_bool)==Some(true)) {continue;}
             let mut row=game.clone();
             let catalogue_key=game.get("catalogueGame").and_then(|v|Some(format!("{}:{}",v["shop"].as_str()?,v["objectId"].as_str()?))).unwrap_or_else(||key.to_owned());
-            let assets=self.get("gameShopAssets",&catalogue_key)?;
+            let assets=crate::catalogue_details::compose_artwork(self.get("gameShopAssets",&catalogue_key)?,&self.get("artworkSelection",key)?);
             if let Some(assets)=assets.as_object() {
-                for (k,v) in assets { if !v.is_null() && k!="shop" && k!="objectId" { row.insert(k.clone(),v.clone()); } }
+                for (k,v) in assets {
+                    // Shop artwork is untrusted metadata, never a source of
+                    // executable paths, account identity or launch options.
+                    if !v.is_null()&&["title","iconUrl","libraryHeroImageUrl","libraryImageUrl","logoImageUrl","logoPosition",
+                        "coverImageUrl","downloadSources","selectedArtworkTypes","images","epicArtworkUpdatedAtByType"].contains(&k.as_str()){
+                        row.insert(k.clone(),v.clone());
+                    }
+                }
             }
             row.insert("id".into(),json!(key));
             row.insert("download".into(),self.get("downloads",key)?);
@@ -148,11 +155,12 @@ mod tests {
         s.put("games","steam:1",&json!({"shop":"steam","objectId":"1","title":"Game","isConcealed":false})).unwrap();
         s.put("games","steam:2",&json!({"title":"Hidden","isConcealed":true})).unwrap();
         s.put("games","steam:3",&json!({"isDeleted":true})).unwrap();
-        s.put("gameShopAssets","steam:1",&json!({"coverImageUrl":"cover.jpg"})).unwrap();
+        s.put("gameShopAssets","steam:1",&json!({"coverImageUrl":"cover.jpg","executablePath":"UNTRUSTED","remoteId":"UNTRUSTED"})).unwrap();
         let visible=s.library(false).unwrap();
         assert_eq!(visible.as_array().unwrap().len(),1);
         assert_eq!(visible[0]["id"],"steam:1");
         assert_eq!(visible[0]["coverImageUrl"],"cover.jpg");
+        assert!(visible[0]["executablePath"].is_null());assert!(visible[0]["remoteId"].is_null());
         assert_eq!(s.library(true).unwrap().as_array().unwrap().len(),2);
     }
     #[test] fn import_is_non_overwriting_and_repeatable(){

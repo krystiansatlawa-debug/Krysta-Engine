@@ -293,6 +293,14 @@ fn append_param(out:&mut Vec<(String,String)>,key:&str,v:&Value,depth:usize)->Re
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[tokio::test]
+    #[ignore="requires the configured live public Hydra API; no account or credential"]
+    async fn live_public_hydra_assets(){
+        let h=Hydra::new().unwrap();
+        let data=h.call(&json!({"method":"get","url":"/games/steam/620/assets","options":{"needsAuth":false}})).await.expect("Public Hydra assets endpoint unavailable");
+        assert!(data.is_object(),"Hydra returned no public game assets");
+        assert_eq!(data["shop"],"steam");assert_eq!(data["objectId"],"620");
+    }
     #[test] fn remote_runtime_parts_match_legacy_units(){
         let row=remote_row(&json!({"shop":"steam","objectId":"12","runtime":100,"runtimeByPlatform":{"steam":30,"epic":10}}),false).unwrap();
         assert_eq!(row["playTimeInMilliseconds"],60000);

@@ -53,6 +53,9 @@ jobs:
           "KRYSTA_CLASSIC_LEVEL_FIXTURE=$PWD/out/tauri-classic-fixture" >> $env:GITHUB_ENV
       - name: Test native Rust backend
         run: cargo test --manifest-path src-tauri/Cargo.toml --features custom-protocol
+      - name: Probe actual public Steam and Hydra endpoints
+        continue-on-error: ${{ github.event_name != 'workflow_dispatch' || !inputs.prepare_release }}
+        run: cargo test --manifest-path src-tauri/Cargo.toml --features custom-protocol live_public -- --ignored --nocapture
       - name: Compile native Windows backend
         run: cargo build --manifest-path src-tauri/Cargo.toml --features custom-protocol --release
       - name: Smoke test actual Windows EXE and WebView2

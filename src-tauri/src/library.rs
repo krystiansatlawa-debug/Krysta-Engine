@@ -31,7 +31,8 @@ pub fn game(store:&Store,key:&str)->Result<Value>{
 fn local_editable(game:&Value)->Result<()>{
     if !matches!(game["shop"].as_str(),Some("custom"|"steam"))||!game["remoteId"].is_null()||
        game["objectId"].as_str().is_some_and(|id|id.starts_with("ubisoft-")) ||
-       game["source"].as_str().is_some_and(|source|matches!(source,"steam"|"epic")){
+       game["source"].as_str().is_some_and(|source|matches!(source,"steam"|"epic"))||
+       game["hasActiveSteamImport"].as_bool()==Some(true)||game["hasActiveEpicImport"].as_bool()==Some(true){
         return Err("Ta gra wymaga jeszcze przeniesienia integracji konta/sklepu".into());
     }
     Ok(())

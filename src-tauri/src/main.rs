@@ -8,6 +8,7 @@ mod migration;
 mod library;
 mod processes;
 mod desktop;
+mod catalogue_details;
 use serde_json::{json, Value};
 use std::{sync::{Mutex, OnceLock}, path::PathBuf};
 use tauri::{Emitter, Manager, State, WebviewWindow};
@@ -83,7 +84,11 @@ mod contract_tests{
 #[tauri::command]
 async fn legacy_invoke(window: WebviewWindow, state: State<'_,Backend>, channel: String, args: Vec<Value>) -> Result<Value> {
     if window.label() != "main" { return Err("Untrusted window".into()); }
-    if channel == "krysta:steam-live-catalogue" { return state.steam.page(&args).await; }
+    if channel == "krysta:steam-live-catalogue" { return catalogue_details::page(&state,&args).await; }
+    if channel == "getGameShopDetails" { return catalogue_details::game_details(&state,&args).await; }
+    if channel == "getGameAssets" { return catalogue_details::game_assets(&state,&args).await; }
+    if channel == "getGameStats" { return catalogue_details::game_stats(&state,&args).await; }
+    if channel == "getCatalogueNames" { return catalogue_details::catalogue_names(&state,&args).await; }
     if channel == "openAuthWindow" {
         let language={
             let db=state.store.lock().map_err(err)?;
@@ -331,6 +336,7 @@ fn main() {
             report("creating-window",Value::Null);
             tauri::WebviewWindowBuilder::from_config(app,config)?.build()?;
             monitor_processes(app.handle().clone());
+            catalogue_details::start_daily_refresh(app.handle().clone());
             Ok(())
         })
         .on_window_event(|window,event| {
