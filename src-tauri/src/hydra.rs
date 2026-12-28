@@ -128,6 +128,15 @@ impl Hydra {
         if auth.session.is_none(){return vec![];}
         auth.remote.iter().filter(|v|include_hidden||v["isConcealed"].as_bool()!=Some(true)).cloned().collect()
     }
+    pub fn current_owner(&self)->Option<String>{
+        match self.auth.try_lock(){
+            Ok(auth)=>auth.session.as_ref().and_then(|s|s.profile["id"].as_str().map(str::to_owned)),
+            Err(_)=>Some("__krysta_auth_busy".into())
+        }
+    }
+    pub async fn owner_scope(&self)->Option<(u64,String)>{
+        let auth=self.auth.lock().await;auth.session.as_ref().and_then(|s|s.profile["id"].as_str().map(|id|(auth.generation,id.to_owned())))
+    }
     pub async fn account_token(&self)->Result<String>{
         let mut auth=self.auth.lock().await;
         Ok(self.ensure_session(&mut auth).await?.access.clone())
@@ -375,6 +384,19 @@ mod tests{
         h.signout().await.unwrap();
         assert!(h.credentials.load().unwrap().is_none());
         assert!(h.me().await.unwrap().is_null());
+        server.verify().await;
+    }
+    #[tokio::test] async fn authenticated_achievement_snapshot_uses_only_current_owner(){
+        use wiremock::{MockServer,Mock,ResponseTemplate,matchers::{method,path,header,query_param}};
+        let server=MockServer::start().await;let mut h=Hydra::new().unwrap();h.base=Url::parse(&server.uri()).unwrap();
+        Mock::given(method("GET")).and(path("/profile/me")).and(header("authorization","Bearer test-access")).respond_with(ResponseTemplate::new(200).set_body_json(json!({"id":"fixture-owner"}))).mount(&server).await;
+        Mock::given(method("GET")).and(path("/games/steam/620/achievements")).and(query_param("language","pl")).and(header("authorization","Bearer test-access")).respond_with(ResponseTemplate::new(200).set_body_json(json!([{"name":"a","displayName":"A"}]))).expect(1).mount(&server).await;
+        Mock::given(method("GET")).and(path("/users/fixture-owner/games/achievements")).and(query_param("objectId","620")).and(query_param("shop","steam")).and(header("authorization","Bearer test-access")).respond_with(ResponseTemplate::new(200).set_body_json(json!([{"name":"a","unlockTime":123}]))).expect(1).mount(&server).await;
+        let mut url=Url::parse("hydralauncher://auth").unwrap();
+        url.query_pairs_mut().append_pair("payload",&STANDARD.encode(json!({"accessToken":"test-access","refreshToken":"test-refresh","expiresIn":3600}).to_string()));
+        let generation=h.begin_signin().await;h.finish_signin(&url,generation).await.unwrap();
+        let (defs,awards)=h.achievement_snapshot("steam","620","pl").await.unwrap();
+        assert_eq!(defs.unwrap()[0]["name"],"a");assert_eq!(awards.unwrap()[0]["unlockTime"],123);
         server.verify().await;
     }
     #[test] fn respects_origin_auth_and_params(){

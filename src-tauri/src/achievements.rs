@@ -72,3 +72,44 @@ pub async fn get(state:&Backend,args:&[Value])->Result<Value>{
         assert_eq!(result[0]["name"],"c");assert_eq!(result[1]["displayName"],"Localized");assert_eq!(result[1]["unlocked"],true);assert_eq!(result[1]["imageUrl"],"image");assert_eq!(result[1]["icongray"],"icon");assert_eq!(result[2]["unlocked"],false);
     }
 }
+
+// Poll actual account awards only for locally running owned games. Baseline
+// established at first successful read; never treat old/unavailable awards as new.
+pub fn start_watch(app:tauri::AppHandle){
+    use tauri::{Manager,Emitter};
+    if std::env::var_os("KRYSTA_SMOKE_REPORT_PATH").is_some(){return;}
+    tauri::async_runtime::spawn(async move{
+        let mut baseline:HashMap<(u64,String,u32),std::collections::HashSet<String>>=HashMap::new();
+        loop{
+            tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+            let state=app.state::<Backend>();
+            let Some((generation,_))=state.hydra.owner_scope().await else{baseline.clear();continue;};
+            let games=match state.processes.lock(){Ok(p)=>p.owned_games(),Err(_)=>continue};
+            baseline.retain(|(g,key,pid),_|*g==generation&&games.iter().any(|(k,p)|k==key&&p==pid));
+            for (key,pid) in games{
+                let Some((shop,id))=key.split_once(':')else{continue};
+                if !["steam","epic"].contains(&shop){continue;}
+                let Ok(data)=get(&state,&[json!(id),json!(shop),json!(true)]).await else{continue};
+                if state.hydra.owner_scope().await.as_ref().map(|v|v.0)!=Some(generation){break;}
+                if !state.processes.lock().ok().is_some_and(|mut p|p.key_for_pid(pid).as_deref()==Some(key.as_str())){continue;}
+                let Some(rows)=data.as_array()else{continue;};
+                let current=rows.iter().filter(|r|r["unlocked"]==true&&time(r).is_some()).filter_map(|r|name(r).map(|n|n.to_uppercase())).collect::<std::collections::HashSet<_>>();
+                let slot=(generation,key.clone(),pid);
+                if let Some(previous)=baseline.get_mut(&slot){
+                    let new=rows.iter().filter(|r|r["unlocked"]==true&&time(r).is_some()&&name(r).is_some_and(|n|!previous.contains(&n.to_uppercase()))).collect::<Vec<_>>();
+                    // Retain already-seen awards despite temporarily partial
+                    // server reads; do not generate duplicate capture events.
+                    previous.extend(current);
+                    if !new.is_empty(){
+                        if let Some(window)=app.get_webview_window("main"){
+                            let _=window.emit(&format!("on-account-achievements-{id}-{shop}"),json!([data]));
+                            let _=window.emit(&format!("on-update-achievements-{id}-{shop}"),json!([data]));
+                        }
+                        let title=new.iter().filter_map(|r|r["displayName"].as_str()).collect::<Vec<_>>().join(", ");
+                        crate::media::on_achievement(app.clone(),&key,&title);
+                    }
+                }else{baseline.insert(slot,current);}
+            }
+        }
+    });
+}

@@ -37,6 +37,8 @@ struct Session{child:Child,started:Instant,checkpoint:Instant,wall_started:Strin
 pub struct Processes{sessions:BTreeMap<String,Session>}
 impl Processes{
     pub fn running(&self,key:&str)->bool{self.sessions.contains_key(key)}
+    pub fn key_for_pid(&mut self,pid:u32)->Option<String>{self.sessions.iter_mut().find_map(|(key,s)|if s.child.id()==pid&&s.child.try_wait().ok()==Some(None){Some(key.clone())}else{None})}
+    pub fn owned_games(&self)->Vec<(String,u32)>{self.sessions.iter().map(|(key,s)|(key.clone(),s.child.id())).collect()}
     pub fn rows(&self)->Value{
         let now=Instant::now();
         json!(self.sessions.iter().map(|(key,s)|json!({"id":key,"sessionDurationInMillis":now.saturating_duration_since(s.started).as_millis() as u64})).collect::<Vec<_>>())

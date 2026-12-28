@@ -121,6 +121,7 @@ impl Store {
             match k.as_str() {
                 "language" if v.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 32) => {},
                 "persistFiltersAndSorting" if v.is_boolean() => {},
+                _ if crate::media::validate_preference(k,v) => {},
                 _ => return Err(format!("KRYSTA_NOT_MIGRATED: preference {k}")),
             }
         }
@@ -175,7 +176,7 @@ mod tests {
         s.update_preferences(&json!({"language":"pl"})).unwrap();
         let p=s.update_preferences(&json!({"persistFiltersAndSorting":true})).unwrap();
         assert_eq!(p,json!({"language":"pl","persistFiltersAndSorting":true}));
-        assert!(s.update_preferences(&json!({"language":"en","screenshotsEnabled":true})).is_err());
+        assert!(s.update_preferences(&json!({"language":"en","screenshotCaptureSoundEnabled":true})).is_err());
         assert_eq!(s.get("","userPreferences").unwrap(),p);
     }
 }

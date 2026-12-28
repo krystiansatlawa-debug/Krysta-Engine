@@ -104,6 +104,147 @@ fn stage(window:&WebviewWindow,folder:&Path)->Result<(tempfile::TempDir,Value)>{
     let manifest=json!({"id":uuid::Uuid::new_v4().to_string(),"createdAt":now(),"kind":"manual","files":entries});
     Ok((temp,manifest))
 }
+
+// Target paths are independently enumerated from the confirmed local folder.
+// No creation at a remote path, and every original is copied into a persistent
+// safety snapshot before replacement. If any replace fails, restore originals.
+fn restore_exact(window:&WebviewWindow,folder:&Path,source:&Path)->Result<()>{
+    let root=save_dir(window,folder)?;
+    let files=scan(&root)?;
+    let manifest:Value=serde_json::from_slice(&std::fs::read(source.join("manifest.json")).map_err(err)?).map_err(err)?;
+    let id=manifest["id"].as_str().ok_or("Missing restore ID")?;
+    google::verify_manifest(&manifest,id)?;
+    let mut plans=Vec::<(PathBuf,PathBuf,String)>::new();
+    let mut seen=std::collections::HashSet::new();
+    for row in manifest["files"].as_array().unwrap(){
+        let original=row["original"].as_str().ok_or("Missing original path")?;
+        let path=files.iter().find(|p|same_path(p,Path::new(original))).ok_or("Backup is from a different save folder or a missing file. Export recovery instead.")?;
+        if !seen.insert(path.clone()){return Err("Duplicate restore target".into());}
+        let media=source.join(row["name"].as_str().unwrap());
+        let hash=google::digest(&std::fs::read(&media).map_err(err)?);
+        if row["sha256"].as_str()!=Some(hash.as_str()){return Err("Invalid recovery checksum".into());}
+        let original_hash=google::digest(&std::fs::read(path).map_err(err)?);
+        plans.push((path.clone(),media,original_hash));
+    }
+    let safety=window.path().app_data_dir().map_err(err)?.join("pre-restore-backups").join(uuid::Uuid::new_v4().to_string());
+    std::fs::create_dir_all(&safety).map_err(err)?;
+    let mut records=Vec::new();
+    for (i,(dst,_,hash)) in plans.iter().enumerate(){
+        let bytes=std::fs::read(dst).map_err(err)?;
+        if google::digest(&bytes)!=*hash{return Err("Local save changed before restore".into());}
+        std::fs::write(safety.join(i.to_string()),bytes).map_err(err)?;
+        records.push(json!({"name":i.to_string(),"original":dst.to_string_lossy(),"sha256":hash}));
+    }
+    std::fs::write(safety.join("manifest.json"),json!({"kind":"before-restore","createdAt":now(),"files":records}).to_string()).map_err(err)?;
+    let mut changed:Vec<usize>=Vec::new();
+    let apply=(||->Result<()>{
+        for (i,(dst,src,hash)) in plans.iter().enumerate(){
+            let info=std::fs::symlink_metadata(dst).map_err(err)?;
+            if unsafe_link(&info)||!info.is_file()||!std::fs::canonicalize(dst).map_err(err)?.starts_with(&root)||google::digest(&std::fs::read(dst).map_err(err)?)!=*hash{return Err("Local save changed before restore".into());}
+            let parent=dst.parent().ok_or("Invalid restore destination")?;
+            let mut temp=tempfile::NamedTempFile::new_in(parent).map_err(err)?;
+            use std::io::Write;
+            temp.write_all(&std::fs::read(src).map_err(err)?).map_err(err)?;
+            temp.as_file().sync_all().map_err(err)?;
+            temp.persist(dst).map_err(err)?;
+            changed.push(i);
+        }
+        Ok(())
+    })();
+    if let Err(e)=apply{
+        let mut rollback_ok=true;
+        for i in changed.into_iter().rev(){
+            let dst=&plans[i].0;
+            let rollback=(||->Result<()>{
+                if !std::fs::canonicalize(dst).map_err(err)?.starts_with(&root){return Err("Unsafe rollback target".into());}
+                let mut temp=tempfile::NamedTempFile::new_in(dst.parent().ok_or("Missing rollback parent")?).map_err(err)?;
+                use std::io::Write;
+                temp.write_all(&std::fs::read(safety.join(i.to_string())).map_err(err)?).map_err(err)?;
+                temp.as_file().sync_all().map_err(err)?;
+                temp.persist(dst).map_err(err)?;Ok(())
+            })();
+            if rollback.is_err(){rollback_ok=false;}
+        }
+        return Err(format!("{e}. {} Safety backup: {}",if rollback_ok{"Previous saves restored."}else{"Rollback incomplete; use safety backup."},safety.display()));
+    }
+    Ok(())
+}
+fn same_path(a:&Path,b:&Path)->bool{
+    // Path is compared as data, never used to open a file from the manifest.
+    #[cfg(windows)]{let a=a.to_string_lossy();let b=b.to_string_lossy();a.trim_start_matches(r"\\?\").eq_ignore_ascii_case(b.trim_start_matches(r"\\?\"))}
+    #[cfg(not(windows))]{a==b}
+}
+
+fn manifests_equal(a:&Value,b:&Value)->bool{
+    let (Some(a),Some(b))=(a["files"].as_array(),b["files"].as_array())else{return false;};
+    !a.is_empty()&&a.len()==b.len()&&a.iter().all(|l|l["sha256"].as_str().is_some()&&b.iter().any(|r|l["original"]==r["original"]&&l["size"]==r["size"]&&l["sha256"]==r["sha256"]))
+}
+async fn latest(state:&Backend,keys:&[String])->Result<Option<Value>>{
+    let mut snapshots=Vec::new();
+    for key in keys{snapshots.extend(state.google.snapshots(key).await?);}
+    snapshots.sort_by(|a,b|b["createdAt"].as_str().cmp(&a["createdAt"].as_str()));
+    Ok(snapshots.into_iter().next())
+}
+fn receipt_key(identity:&str,key:&str)->String{format!("{identity}:{key}")}
+fn set_receipt(state:&Backend,key:&str,manifest:&Value)->Result<()>{
+    let identity=state.google.identity()?;let db=state.store.lock().map_err(err)?;
+    db.put("nativeCloudReceipts",&receipt_key(&identity,key),&manifest["id"])
+}
+pub async fn before_launch(window:&WebviewWindow,state:&Backend,key:&str)->Result<()>{
+    let (cfg,game,folder,enabled)={let db=state.store.lock().map_err(err)?;let cfg=config(&db)?;let game=crate::library::game(&db,key)?;let folder=db.get(FOLDERS,key)?;let enabled=selection(&db,&cfg,Some(key))?["effective"]["backupSaves"]==true;(cfg,game,folder,enabled)};
+    if cfg["provider"]!="google"||cfg["syncBeforeLaunch"]!=true||!enabled{return Ok(());}
+    let Some(folder)=folder.as_str().map(str::to_owned)else{return Ok(());};
+    let win=window.clone();let (_temp,local)=tauri::async_runtime::spawn_blocking(move||stage(&win,Path::new(&folder))).await.map_err(err)??;
+    if let Some(remote)=latest(state,&keys(&game,key)).await?{
+        if !manifests_equal(&local,&remote){return Err("SAVE_CONFLICT: Lokalne i zdalne zapisy są różne. Wybierz kopię ręcznie przed uruchomieniem gry.".into());}
+        set_receipt(state,key,&remote)?;
+    }
+    Ok(())
+}
+async fn auto_exit(window:&WebviewWindow,state:&Backend,key:&str)->Result<&'static str>{
+    let _guard=state.cloud_busy.try_lock().map_err(|_|"Cloud operation already running")?;
+    no_game_running(state)?;
+    let (cfg,game,folder,enabled)={let db=state.store.lock().map_err(err)?;let cfg=config(&db)?;let game=crate::library::game(&db,key)?;let folder=db.get(FOLDERS,key)?;let enabled=selection(&db,&cfg,Some(key))?["effective"]["backupSaves"]==true;(cfg,game,folder,enabled)};
+    if cfg["provider"]!="google"||cfg["autoBackup"]!=true||!enabled{return Ok("skipped");}
+    let Some(folder)=folder.as_str().map(str::to_owned)else{return Ok("skipped");};
+    let win=window.clone();let (staged,manifest)=tauri::async_runtime::spawn_blocking(move||stage(&win,Path::new(&folder))).await.map_err(err)??;
+    let keys=keys(&game,key);
+    if let Some(remote)=latest(state,&keys).await?{
+        if manifests_equal(&manifest,&remote){set_receipt(state,key,&remote)?;return Ok("skipped");}
+        let identity=state.google.identity()?;
+        let expected={let db=state.store.lock().map_err(err)?;db.get("nativeCloudReceipts",&receipt_key(&identity,key))?};
+        if expected!=remote["id"]{return Err("SAVE_CONFLICT: Google Drive changed independently; choose a version manually".into());}
+    }
+    no_game_running(state)?;
+    state.google.upload_snapshot(&keys[0],game["title"].as_str().unwrap_or("Game"),&manifest,staged.path()).await?;
+    set_receipt(state,key,&manifest)?;
+    Ok("saved")
+}
+pub fn start_worker(app:tauri::AppHandle){
+    if std::env::var_os("KRYSTA_SMOKE_REPORT_PATH").is_some(){return;}
+    tauri::async_runtime::spawn(async move{
+        let mut previous=std::collections::HashSet::<String>::new();
+        let mut pending=std::collections::HashSet::<String>::new();
+        loop{
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            let state=app.state::<Backend>();
+            let current=match state.processes.lock(){Ok(p)=>p.owned_games().into_iter().map(|(key,_)|key).collect::<std::collections::HashSet<_>>(),Err(_)=>continue};
+            let auto=match state.store.lock(){Ok(db)=>config(&db).is_ok_and(|c|c["provider"]=="google"&&c["autoBackup"]==true),Err(_)=>false};
+            if auto{pending.extend(previous.difference(&current).cloned());}else{pending.clear();}
+            previous=current;
+            if !previous.is_empty()||!auto{continue;}
+            let Some(key)=pending.iter().next().cloned()else{continue;};
+            let Some(window)=app.get_webview_window("main")else{continue;};
+            let status=match auto_exit(&window,&state,&key).await{
+                Ok(code)=>json!({"state":code,"at":now()}),
+                Err(e) if e=="Cloud operation already running"=>continue,
+                Err(e)=>json!({"state":"error","at":now(),"message":e})
+            };
+            pending.remove(&key);
+            if let Ok(db)=state.store.lock(){let _=db.put("nativeCloudAutoStatus",&key,&status);};
+        }
+    });
+}
 fn history_row(m:&Value,location:&str)->Value{
     let files=m["files"].as_array().expect("verified manifest");
     json!({"id":m["id"],"createdAt":m["createdAt"],"files":files.len(),"sizeBytes":files.iter().filter_map(|f|f["size"].as_u64()).sum::<u64>(),"kind":m["kind"],"location":location})
@@ -146,11 +287,20 @@ pub async fn handle(window:&WebviewWindow,state:&Backend,channel:&str,args:&[Val
             let (field,val)=if channel=="krysta:cloud-media"{(arg(args,0)?,args.get(1))}else if channel=="krysta:cloud-auto"{("autoBackup",args.first())}else{("syncBeforeLaunch",args.first())};
             let enabled=val.and_then(Value::as_bool).ok_or("Invalid cloud preference")?;
             if !KINDS.contains(&field)&&field!="autoBackup"&&field!="syncBeforeLaunch"{return Err("Invalid cloud preference".into());}
-            if enabled&&["autoBackup","syncBeforeLaunch"].contains(&field){return Err("Automatic sync is not verified yet; use manual backup".into());}
+            if enabled&&["autoBackup","syncBeforeLaunch"].contains(&field){
+                let current={let db=state.store.lock().map_err(err)?;config(&db)?};
+                if current["provider"]!="google"||state.google.status()?["google"]!=true{return Err("Connect Google Drive first".into());}
+                if field=="autoBackup"{
+                    let win=window.clone();
+                    let approved=tauri::async_runtime::spawn_blocking(move||confirm(win,"Włączyć automatyczne kopie wybranych folderów zapisów gier po zakończeniu rozgrywki? Krysta zachowa historię i zatrzyma się przy konflikcie. Kopie multimediów i osiągnięć nie są jeszcze automatyczne.".into())).await.map_err(err)?;
+                    if !approved{return Ok(current);}
+                }
+            }
             let db=state.store.lock().map_err(err)?;let mut cfg=config(&db)?;
             if KINDS.contains(&field)&&cfg["provider"]!="google"{return Err("Select Google Drive".into());}
             cfg[field]=json!(enabled);db.put(NS,"config",&cfg)?;Ok(cfg)
         }
+        "krysta:cloud-auto-status"=>{let db=state.store.lock().map_err(err)?;let (key,_)=game(&db,args)?;db.get("nativeCloudAutoStatus",&key)}
         "krysta:cloud-indicator"=>{
             let db=state.store.lock().map_err(err)?;let cfg=config(&db)?;
             let (key,_)=game(&db,args)?;
@@ -178,11 +328,33 @@ pub async fn handle(window:&WebviewWindow,state:&Backend,channel:&str,args:&[Val
             let db=state.store.lock().map_err(err)?;db.put(FOLDERS,&key,&value)?;db.del("nativeCloudSavePreviews",&key)?;
             Ok(json!({"folder":value}))
         }
+        "krysta:save-folder-open"=>{
+            let folder=PathBuf::from(arg(args,2)?);let db=state.store.lock().map_err(err)?;let (key,_)=game(&db,args)?;
+            let preview=db.get("nativeCloudSavePreviews",&key)?;
+            let allowed=preview["files"].as_array().is_some_and(|files|files.iter().filter_map(Value::as_str).any(|s|Path::new(s).parent().is_some_and(|p|same_path(p,&folder))));
+            if !allowed{return Ok(json!(false));}
+            let actual=normal_dir(&folder)?;open::that(actual).map_err(err)?;Ok(json!(true))
+        }
         "krysta:save-folder-scan"=>{
             no_game_running(state)?;
             let (key,folder)={let db=state.store.lock().map_err(err)?;let(k,_)=game(&db,args)?;let folder=db.get(FOLDERS,&k)?.as_str().map(str::to_owned).ok_or("Choose the game's save folder first")?;(k,folder)};
             let win=window.clone();let result=tauri::async_runtime::spawn_blocking(move||preview(&win,Path::new(&folder))).await.map_err(err)??;
             let db=state.store.lock().map_err(err)?;db.put("nativeCloudSavePreviews",&key,&result)?;Ok(result)
+        }
+        "krysta:cloud-restore"=>{
+            no_game_running(state)?;
+            let (key,game,cfg,folder)={let db=state.store.lock().map_err(err)?;let(k,g)=game(&db,args)?;let cfg=config(&db)?;let f=db.get(FOLDERS,&k)?;(k,g,cfg,f)};
+            if cfg["provider"]!="google"{return Err("Select Google Drive".into());}
+            let folder=folder.as_str().ok_or("Choose the game's save folder first")?.to_owned();
+            let id=arg(args,2)?.to_owned();let temp=tempfile::tempdir().map_err(err)?;
+            state.google.export_snapshot(&keys(&game,&key),&id,temp.path()).await?;
+            let source=temp.path().join(format!("Krysta-Recovery-{id}"));
+            let win=window.clone();let msg="Przywrócić zapisy z tej kopii Google Drive? Zmienione pliki zostaną zastąpione wyłącznie w wybranym folderze zapisów. Krysta zachowa lokalną kopię bezpieczeństwa.".to_owned();
+            if !tauri::async_runtime::spawn_blocking(move||confirm(win,msg)).await.map_err(err)?{return Ok(json!(false));}
+            no_game_running(state)?;
+            let win=window.clone();tauri::async_runtime::spawn_blocking(move||{let _temp=temp;restore_exact(&win,Path::new(&folder),&source)}).await.map_err(err)??;
+            set_receipt(state,&key,&json!({"id":id}))?;
+            Ok(json!(true))
         }
         "krysta:cloud-recovery-export"=>{
             no_game_running(state)?;
@@ -208,7 +380,8 @@ pub async fn handle(window:&WebviewWindow,state:&Backend,channel:&str,args:&[Val
             let remote_files=remote["files"].as_array().unwrap();
             // Compare by full path + size + hash. Never infer equality from a
             // filename on a different PC, a timestamp, or an incomplete hash.
-            let equal=files.len()==remote_files.len()&&files.iter().all(|l|remote_files.iter().any(|r|l["original"]==r["original"]&&l["size"]==r["size"]&&l["sha256"]==r["sha256"]));
+            let equal=manifests_equal(&local,remote);
+            if equal{set_receipt(state,&key,remote)?;}
             Ok(json!({"state":if equal{"same"}else{"different"},"version":remote["id"],"createdAt":remote["createdAt"],"localFiles":files.len(),"cloudFiles":remote_files.len()}))
         }
         "krysta:cloud-list"|"krysta:cloud-backup"=>{
@@ -227,6 +400,7 @@ pub async fn handle(window:&WebviewWindow,state:&Backend,channel:&str,args:&[Val
             if !tauri::async_runtime::spawn_blocking(move||confirm(win,msg)).await.map_err(err)?{return Ok(json!(false));}
             no_game_running(state)?;
             state.google.upload_snapshot(&keys[0],game["title"].as_str().unwrap_or("Game"),&manifest,staged.path()).await?;
+            set_receipt(state,&key,&manifest)?;
             Ok(json!(true))
         }
         _=>Err(format!("KRYSTA_NOT_MIGRATED: {channel}"))
@@ -244,6 +418,12 @@ fn confirm(window:WebviewWindow,msg:String)->bool{
         db.put("nativeCloudOverrides","steam:620",&json!({"backupScreenshots":false,"backupArtwork":true})).unwrap();
         let s=selection(&db,&config(&db).unwrap(),Some("steam:620")).unwrap();
         assert_eq!(s["global"]["backupScreenshots"],true);assert_eq!(s["effective"]["backupScreenshots"],false);assert_eq!(s["effective"]["backupArtwork"],false);
+    }
+    #[test]fn comparison_requires_exact_identity_and_checksum(){
+        let a=json!({"files":[{"original":"C:/game/save","size":1,"sha256":"abc"}]});
+        assert!(manifests_equal(&a,&a));
+        assert!(!manifests_equal(&a,&json!({"files":[{"original":"D:/game/save","size":1,"sha256":"abc"}]})));
+        assert!(!manifests_equal(&a,&json!({"files":[{"original":"C:/game/save","size":1}]})));
     }
     #[test]fn bounded_scan_rejects_executables(){
         let temp=tempfile::tempdir().unwrap();let root=std::fs::canonicalize(temp.path()).unwrap();

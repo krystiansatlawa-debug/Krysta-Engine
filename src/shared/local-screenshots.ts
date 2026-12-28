@@ -6,8 +6,10 @@ export const resolveScreenshotUploadQuality = (
 
 const encodeLocalPath = (path: string) => encodeURI(path);
 
-export const toLocalScreenshotUrl = (path: string) =>
-  `local:${encodeLocalPath(path)}`;
+export const toLocalScreenshotUrl = (path: string) => {
+  const native = (globalThis as typeof globalThis & { __TAURI__?: { core?: { convertFileSrc?: (file: string) => string } } }).__TAURI__;
+  return native?.core?.convertFileSrc ? native.core.convertFileSrc(path) : `local:${encodeLocalPath(path)}`;
+};
 
 const SETTLED_LOCAL_SCREENSHOT_STATES = new Set(["uploaded", "deleted"]);
 

@@ -273,6 +273,11 @@ export function SettingsContextScreenshots() {
             }
           />
 
+          {Boolean((globalThis as typeof globalThis & { __TAURI__?: unknown }).__TAURI__) && (
+            <CheckboxField label={pl ? "Automatyczne zdjęcie przy nowym osiągnięciu" : "Capture an automatic screenshot on a new achievement"} checked={Boolean((userPreferences as (UserPreferences & { achievementScreenshotEnabled?: boolean }) | null)?.achievementScreenshotEnabled)} disabled={isCaptureDisabled}
+              onChange={() => void updateUserPreferences({ achievementScreenshotEnabled: !(userPreferences as (UserPreferences & { achievementScreenshotEnabled?: boolean }) | null)?.achievementScreenshotEnabled } as Partial<UserPreferences>)} />
+          )}
+
           <SettingsScreenshotsHotkey
             binding={form.hotkey}
             disabled={isCaptureDisabled}

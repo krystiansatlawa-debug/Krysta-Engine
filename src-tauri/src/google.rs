@@ -105,6 +105,11 @@ impl Google{
         let v=self.stored()?;
         Ok(client_pair(v["clientId"].as_str().unwrap_or(""),v["clientSecret"].as_str().unwrap_or("")).ok().or_else(built_in))
     }
+    pub fn identity(&self)->Result<String>{
+        let v=self.stored()?;
+        if v["refreshToken"].as_str().is_none(){return Err("Google Drive is not connected".into());}
+        Ok(digest(v.to_string().as_bytes()))
+    }
     pub fn status(&self)->Result<Value>{
         let v=self.stored()?;
         Ok(json!({"google":v["refreshToken"].as_str().is_some_and(|s|!s.is_empty()),"synology":false,"googleConfigured":self.saved_client()?.is_some()}))
@@ -352,6 +357,13 @@ impl Google{
 }
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn manifest_rejects_malicious_blob_names(){
+        let id="00000000-0000-4000-8000-000000000001";
+        let base=json!({"id":id,"createdAt":"2026-01-01T00:00:00Z","files":[{"name":"0","original":"C:/game/save","size":1,"sha256":"a".repeat(64)}]});
+        assert!(verify_manifest(&base,id).is_ok());
+        let mut bad=base.clone();bad["files"][0]["name"]=json!("../other");assert!(verify_manifest(&bad,id).is_err());
+        let mut bad=base;bad["files"][0]["encoding"]=json!("gzip");bad["files"][0]["storedSize"]=json!(100);assert!(verify_manifest(&bad,id).is_err());
+    }
     #[test]fn desktop_credentials_and_callback_validate(){
         assert!(from_json(&json!({"web":{}})).is_err());
         assert!(from_json(&json!({"installed":{"client_id":"test.apps.googleusercontent.com","client_secret":"abc","token_uri":TOKEN}})).is_ok());

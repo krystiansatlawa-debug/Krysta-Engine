@@ -13,12 +13,13 @@ mod news;
 mod achievements;
 mod google;
 mod cloud;
+mod media;
 use serde_json::{json, Value};
 use std::{sync::{Mutex, OnceLock}, path::PathBuf};
 use tauri::{Emitter, Manager, State, WebviewWindow};
 use store::Store;
 
-struct Backend { store: Mutex<Store>, session_id: String, steam: steam::Catalogue, hydra: hydra::Hydra, processes: Mutex<processes::Processes>, selections: Mutex<desktop::Selections>, google: google::Google, cloud_busy: tokio::sync::Mutex<()> }
+struct Backend { store: Mutex<Store>, session_id: String, steam: steam::Catalogue, hydra: hydra::Hydra, processes: Mutex<processes::Processes>, selections: Mutex<desktop::Selections>, google: google::Google, cloud_busy: tokio::sync::Mutex<()>, media: media::Media }
 type Result<T> = std::result::Result<T,String>;
 fn err(e: impl std::fmt::Display) -> String { e.to_string() }
 fn arg_str(args: &[Value], i: usize) -> Result<&str> {
@@ -88,6 +89,7 @@ mod contract_tests{
 #[tauri::command]
 async fn legacy_invoke(window: WebviewWindow, state: State<'_,Backend>, channel: String, args: Vec<Value>) -> Result<Value> {
     if window.label() != "main" { return Err("Untrusted window".into()); }
+    if channel.starts_with("krysta:record")||matches!(channel.as_str(),"krysta:game-media-status"|"getPublishedScreenshotIdsForGame"|"getScreenshotInputStatus"|"getScreenshotsFolderPath"|"getScreenshotsPath"|"openScreenshotsFolder"|"getLocalScreenshots"|"getLocalScreenshotsForGame"|"countLocalScreenshotFilesForGame"|"deleteLocalScreenshot"){return media::handle(&window,&state,&channel,&args);}
     if channel.starts_with("krysta:cloud-")||channel.starts_with("krysta:save-folder-"){return cloud::handle(&window,&state,&channel,&args).await;}
     if channel == "krysta:game-news" { return news::read(&state,&args).await; }
     if channel == "krysta:game-watch-news-history" {
@@ -157,6 +159,7 @@ async fn legacy_invoke(window: WebviewWindow, state: State<'_,Backend>, channel:
     if channel == "openGame" || channel=="closeGame" {
         let _cloud_guard=state.cloud_busy.try_lock().map_err(|_|"Cloud operation in progress; wait before launching a game")?;
         let key=library::key(arg_str(&args,0)?,arg_str(&args,1)?)?;
+        if channel=="openGame"{cloud::before_launch(&window,&state,&key).await?;}
         let rows={
             let mut games=state.processes.lock().map_err(err)?;
             let db=state.store.lock().map_err(err)?;
@@ -341,13 +344,16 @@ fn main() {
             report("native-setup",Value::Null);
             let store=Store::open(&folder.join("migration-preview.sqlite3"))
                 .map_err(std::io::Error::other)?;
-            app.manage(Backend { store: Mutex::new(store), session_id: uuid::Uuid::new_v4().to_string(), steam: steam::Catalogue::new().map_err(std::io::Error::other)?, hydra: hydra::Hydra::new().map_err(std::io::Error::other)?, processes: Mutex::new(processes::Processes::default()), selections: Mutex::new(desktop::Selections::default()), google: google::Google::new().map_err(std::io::Error::other)?, cloud_busy: tokio::sync::Mutex::new(()) });
+            app.manage(Backend { store: Mutex::new(store), session_id: uuid::Uuid::new_v4().to_string(), steam: steam::Catalogue::new().map_err(std::io::Error::other)?, hydra: hydra::Hydra::new().map_err(std::io::Error::other)?, processes: Mutex::new(processes::Processes::default()), selections: Mutex::new(desktop::Selections::default()), google: google::Google::new().map_err(std::io::Error::other)?, cloud_busy: tokio::sync::Mutex::new(()), media: media::Media::default() });
             // Build after managed state exists; first IPC cannot race setup.
             let config=app.config().app.windows.iter().find(|w|w.label=="main").ok_or_else(||std::io::Error::other("Missing main window config"))?;
             report("creating-window",Value::Null);
             tauri::WebviewWindowBuilder::from_config(app,config)?.build()?;
             monitor_processes(app.handle().clone());
             catalogue_details::start_daily_refresh(app.handle().clone());
+            media::start(app.handle().clone());
+            achievements::start_watch(app.handle().clone());
+            cloud::start_worker(app.handle().clone());
             Ok(())
         })
         .on_window_event(|window,event| {
