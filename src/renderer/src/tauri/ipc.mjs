@@ -33,7 +33,7 @@ export function createIpc(api, reportError = console.error.bind(console)) {
   return {
     invoke(channel, ...args) {
       // Undefined positional arguments must remain positional after JSON transport.
-      return api.core.invoke("legacy_invoke", { channel, args: args.map(value => value === undefined ? null : value) });
+      return api.core.invoke("legacy_invoke", { channel, args: args.map(value => value === undefined ? null : value) }).catch(error => { throw error instanceof Error ? error : new Error(String(error)); });
     },
     on, removeListener, off: removeListener,
   };

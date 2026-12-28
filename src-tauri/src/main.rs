@@ -1,12 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod store;
 mod steam;
+mod hydra;
 use serde_json::{json, Value};
-use std::sync::Mutex;
+use std::{sync::{Mutex, OnceLock}, path::PathBuf};
 use tauri::{Emitter, Manager, State, WebviewWindow};
 use store::Store;
 
-struct Backend { store: Mutex<Store>, session_id: String, steam: steam::Catalogue }
+struct Backend { store: Mutex<Store>, session_id: String, steam: steam::Catalogue, hydra: hydra::Hydra }
 type Result<T> = std::result::Result<T,String>;
 fn err(e: impl std::fmt::Display) -> String { e.to_string() }
 fn arg_str(args: &[Value], i: usize) -> Result<&str> {
@@ -59,10 +60,17 @@ fn data_command(store: &Store, channel: &str, args: &[Value]) -> Result<Value> {
 async fn legacy_invoke(window: WebviewWindow, state: State<'_,Backend>, channel: String, args: Vec<Value>) -> Result<Value> {
     if window.label() != "main" { return Err("Untrusted window".into()); }
     if channel == "krysta:steam-live-catalogue" { return state.steam.page(&args).await; }
+    if channel == "hydraApiCall" { return state.hydra.call(args.first().ok_or("Missing Hydra API payload")?).await; }
+    if channel == "krysta:boot-report" {
+        let stage=arg_str(&args,0)?;
+        if !["bridge-ready","ready","failed"].contains(&stage){return Err("Invalid startup stage".into());}
+        report(stage,args.get(1).cloned().unwrap_or(Value::Null));
+        return Ok(Value::Null);
+    }
     match channel.as_str() {
         "ping" => Ok(json!("pong")),
         "getVersion" => Ok(json!(env!("CARGO_PKG_VERSION"))),
-        "isStaging" => Ok(json!(false)),
+        "isStaging" => Ok(json!(state.hydra.is_staging())),
         "getAppSessionId" => Ok(json!(state.session_id.as_str())),
         "getDefaultDownloadsPath" => Ok(json!(window.path().download_dir().map_err(err)?.to_string_lossy())),
         "isMainWindowOpen" => Ok(json!(true)),
@@ -88,16 +96,32 @@ async fn legacy_invoke(window: WebviewWindow, state: State<'_,Backend>, channel:
     }
 }
 
+static REPORT: OnceLock<PathBuf> = OnceLock::new();
+fn report(stage:&str,detail:Value){
+    if let Some(path)=REPORT.get() {
+        let value=json!({"stage":stage,"detail":detail});
+        let _=std::fs::write(path,value.to_string());
+    }
+}
 fn main() {
-    tauri::Builder::default()
+    if let Some(path)=std::env::var_os("KRYSTA_SMOKE_REPORT_PATH"){let _=REPORT.set(PathBuf::from(path));}
+    report("native-start",Value::Null);
+    std::panic::set_hook(Box::new(|_|report("native-panic",json!("Native panic"))));
+    let result=tauri::Builder::default()
         .setup(|app| {
             // Different application identifier and DB file: never open, migrate,
             // or overwrite the user's existing Electron profile in a preview.
             let folder=app.path().app_data_dir()?;
             std::fs::create_dir_all(&folder)?;
+            let _=REPORT.set(folder.join("startup-status.json"));
+            report("native-setup",Value::Null);
             let store=Store::open(&folder.join("migration-preview.sqlite3"))
                 .map_err(std::io::Error::other)?;
-            app.manage(Backend { store: Mutex::new(store), session_id: uuid::Uuid::new_v4().to_string(), steam: steam::Catalogue::new().map_err(std::io::Error::other)? });
+            app.manage(Backend { store: Mutex::new(store), session_id: uuid::Uuid::new_v4().to_string(), steam: steam::Catalogue::new().map_err(std::io::Error::other)?, hydra: hydra::Hydra::new().map_err(std::io::Error::other)? });
+            // Build after managed state exists; first IPC cannot race setup.
+            let config=app.config().app.windows.iter().find(|w|w.label=="main").ok_or_else(||std::io::Error::other("Missing main window config"))?;
+            report("creating-window",Value::Null);
+            tauri::WebviewWindowBuilder::from_config(app,config)?.build()?;
             Ok(())
         })
         .on_window_event(|window,event| {
@@ -110,6 +134,10 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![legacy_invoke])
-        .run(tauri::generate_context!())
-        .expect("Krysta Tauri migration preview failed");
+        .run(tauri::generate_context!());
+    if let Err(error)=result {
+        report("native-error",json!(error.to_string()));
+        eprintln!("Krysta native startup failed: {error}");
+        std::process::exit(1);
+    }
 }

@@ -46,3 +46,8 @@ test("event arguments and duplicate handler unsubscription match legacy semantic
   assert.deepEqual(seen,[[null,"steam","123",50]]);
   assert.equal(entries[1].stopped,true);
 });
+
+test("native error is exposed to legacy UI as an Error with message",async()=>{
+  const ipc=createIpc({core:{invoke:async()=>{throw "Hydra API HTTP 503";}}});
+  await assert.rejects(ipc.invoke("hydraApiCall",{}),/Hydra API HTTP 503/);
+});
