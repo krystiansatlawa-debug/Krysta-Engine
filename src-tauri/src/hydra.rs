@@ -1,13 +1,35 @@
-// Explicitly public Hydra API transport. Account tokens and subscription
-// authorization are not migrated yet; never silently downgrade an auth request.
-use reqwest::{Client, Url};
+// Hydra transport with a session confined to Rust. Never expose tokens to React.
+use reqwest::{Client, Url, Method};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use tokio::sync::Mutex;
+use std::time::{SystemTime,UNIX_EPOCH};
 use serde_json::{json, Value};
 use std::time::Duration;
 type Result<T> = std::result::Result<T,String>;
 const FALLBACK_API: &str = "https://hydra-api-us-east-1.losbroxas.org";
 const MAX_RESPONSE: usize = 8 * 1024 * 1024;
 
-pub struct Hydra { client: Client, base: Url }
+#[derive(Clone)]
+struct Session { access: String, refresh: String, expires: u64, profile: Value }
+struct AuthState { generation: u64, session: Option<Session>, remote: Vec<Value> }
+pub struct Hydra { client: Client, base: Url, auth: Mutex<AuthState> }
+fn seconds()->u64 {SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()}
+fn session_from_payload(data:&Value)->Result<Session>{
+    let access=data["accessToken"].as_str().filter(|s|!s.is_empty()&&s.len()<16384).ok_or("Invalid Hydra callback")?;
+    let refresh=data["refreshToken"].as_str().filter(|s|!s.is_empty()&&s.len()<16384).ok_or("Invalid Hydra callback")?;
+    let expiry=data["expiresIn"].as_u64().filter(|n|*n>0&&*n<=31_536_000).ok_or("Invalid Hydra callback expiry")?;
+    Ok(Session{access:access.into(),refresh:refresh.into(),expires:seconds().saturating_add(expiry).saturating_sub(expiry.min(60)),profile:Value::Null})
+}
+fn callback_payload(url:&Url)->Result<Value>{
+    if url.scheme()!="hydralauncher"||url.host_str()!=Some("auth")||!matches!(url.path(),""|"/") {return Err("Invalid Hydra sign-in callback".into());}
+    let raw=url.query_pairs().find(|(k,_)|k=="payload").map(|(_,v)|v.into_owned()).ok_or("Missing Hydra sign-in payload")?;
+    if raw.len()>65536{return Err("Hydra sign-in payload too large".into());}
+    let decoded=STANDARD.decode(raw.replace(' ',"+")).map_err(|_|"Invalid Hydra sign-in payload")?;
+    serde_json::from_slice(&decoded).map_err(|_|"Invalid Hydra sign-in payload".into())
+}
+fn active_subscription(profile:&Value)->bool{
+    profile["subscription"]["expiresAt"].as_str().and_then(|s|chrono::DateTime::parse_from_rfc3339(s).ok()).is_some_and(|date|date.timestamp()>seconds() as i64)
+}
 impl Hydra {
     pub fn new() -> Result<Self> {
         let endpoint=option_env!("MAIN_VITE_API_URL").filter(|s|!s.trim().is_empty()).unwrap_or(FALLBACK_API);
@@ -16,14 +38,120 @@ impl Hydra {
         let client=Client::builder().user_agent(concat!("Hydra Launcher v",env!("CARGO_PKG_VERSION")))
             .timeout(Duration::from_secs(20)).redirect(reqwest::redirect::Policy::none())
             .build().map_err(|e|e.to_string())?;
-        Ok(Self{client,base})
+        Ok(Self{client,base,auth:Mutex::new(AuthState{generation:0,session:None,remote:Vec::new()})})
     }
     pub fn is_staging(&self)->bool { self.base.as_str().contains("staging") }
+    pub async fn begin_signin(&self)->u64 {
+        let mut auth=self.auth.lock().await;auth.generation+=1;auth.generation
+    }
+    pub async fn finish_signin(&self,url:&Url,generation:u64)->Result<()> {
+        let data=callback_payload(url)?;
+        let mut session=session_from_payload(&data)?;
+        let profile=self.profile_for(&session.access).await?;
+        if profile["id"].as_str().filter(|s|!s.is_empty()).is_none(){return Err("Hydra returned invalid account".into());}
+        session.profile=profile;
+        let mut auth=self.auth.lock().await;
+        if auth.generation!=generation{return Err("Hydra sign-in superseded".into());}
+        auth.remote.clear();auth.session=Some(session);Ok(())
+    }
+    async fn profile_for(&self,token:&str)->Result<Value>{
+        self.request(&json!({"method":"get","url":"/profile/me"}),Some(token)).await
+    }
+    pub async fn me(&self)->Result<Value>{
+        let mut auth=self.auth.lock().await;
+        let result=match self.ensure_session(&mut auth).await {
+            Ok(session)=>self.profile_for(&session.access).await,
+            Err(e) if e=="user not logged in"=>return Ok(Value::Null),
+            Err(e)=>return Err(e),
+        };
+        match result {
+            Ok(profile)=>{if let Some(s)=auth.session.as_mut(){s.profile=profile.clone();}Ok(profile)},
+            Err(e)=>{if e=="Hydra API HTTP 401"{auth.session=None;}Err(e)}
+        }
+    }
+    // Read remote games into an account-scoped, memory-only snapshot. No upload,
+    // removal or legacy profile mutation occurs during this migration stage.
+    pub async fn refresh_library(&self)->Result<()> {
+        let mut auth=self.auth.lock().await;
+        let token=self.ensure_session(&mut auth).await?.access.clone();
+        let mut next=Vec::<Value>::new();
+        let mut seen=std::collections::HashSet::new();
+        for (path,shop,hidden) in [("/profile/games",None,false),("/profile/games",Some("launchbox"),false),("/profile/games/hidden",None,true),("/profile/games/hidden",Some("launchbox"),true)] {
+            let mut finished=false;
+            for page in 0..50 {
+                let mut params=json!({"take":100,"skip":page*100});
+                if let Some(shop)=shop{params["shop"]=json!(shop);}
+                let data=match self.request(&json!({"method":"get","url":path,"params":params}),Some(&token)).await{
+                    Ok(v)=>v,
+                    Err(e) if e=="Hydra API HTTP 404" && (hidden||shop.is_some())=>{finished=true;break;}
+                    Err(e)=>return Err(e),
+                };
+                let rows=data.as_array().ok_or("Invalid Hydra library response")?;
+                for game in rows {
+                    if let Some(row)=remote_row(game,hidden) {
+                        if seen.insert(row["id"].as_str().unwrap_or("").to_string()){next.push(row);}
+                    }
+                }
+                if rows.len()<100 {finished=true;break;}
+            }
+            if !finished{return Err("Hydra library pagination limit reached".into());}
+        }
+        auth.remote=next;Ok(())
+    }
+    pub async fn remote_library(&self,include_hidden:bool)->Vec<Value>{
+        let auth=self.auth.lock().await;
+        if auth.session.is_none(){return vec![];}
+        auth.remote.iter().filter(|v|include_hidden||v["isConcealed"].as_bool()!=Some(true)).cloned().collect()
+    }
+    pub async fn account_token(&self)->Result<String>{
+        let mut auth=self.auth.lock().await;
+        Ok(self.ensure_session(&mut auth).await?.access.clone())
+    }
+    pub async fn signout(&self){
+        let mut auth=self.auth.lock().await;
+        auth.generation+=1;
+        auth.session=None;auth.remote.clear();
+    }
+    async fn ensure_session<'a>(&self,auth:&'a mut AuthState)->Result<&'a mut Session>{
+        if auth.session.is_none(){return Err("user not logged in".into());}
+        let current=auth.session.as_ref().unwrap();
+        if current.expires<=seconds(){
+            let result=self.request(&json!({"method":"post","url":"/auth/refresh","data":{"refreshToken":current.refresh}}),None).await;
+            let data=match result{Ok(data)=>data,Err(e)=>{if e=="Hydra API HTTP 401"{auth.session=None;}return Err(e);}};
+            let current=auth.session.as_mut().unwrap();
+            let access=data["accessToken"].as_str().filter(|s|!s.is_empty()&&s.len()<16384).ok_or("Invalid Hydra refresh")?;
+            let expiry=data["expiresIn"].as_u64().filter(|n|*n>0&&*n<=31_536_000).ok_or("Invalid Hydra refresh expiry")?;
+            current.access=access.to_owned();
+            if let Some(refresh)=data["refreshToken"].as_str().filter(|s|!s.is_empty()&&s.len()<16384){current.refresh=refresh.to_owned();}
+            current.expires=seconds().saturating_add(expiry).saturating_sub(expiry.min(60));
+        }
+        Ok(auth.session.as_mut().unwrap())
+    }
     pub async fn call(&self,payload:&Value)->Result<Value>{
+        let opts=&payload["options"];
+        if opts["needsAuth"].as_bool()==Some(false)&&opts["needsSubscription"].as_bool()!=Some(true) {
+            // Public mutations are intentionally not enabled; verified account requests use the full method contract.
+            if !matches!(payload["method"].as_str(),Some("get"|"getResponse")){return Err("Public Hydra write requests are not enabled".into());}
+            return self.request(payload,None).await;
+        }
+        let mut auth=self.auth.lock().await;
+        let session=self.ensure_session(&mut auth).await?;
+        if opts["needsSubscription"].as_bool()==Some(true){
+            session.profile=self.profile_for(&session.access).await?;
+            if !active_subscription(&session.profile){return Err("user does not have hydra cloud subscription".into());}
+        }
+        let result=self.request(payload,Some(&session.access)).await;
+        if matches!(&result,Err(e) if e=="Hydra API HTTP 401"){auth.session=None;}
+        result
+    }
+    async fn request(&self,payload:&Value,token:Option<&str>)->Result<Value>{
         let (url,method)=prepare(&self.base,payload)?;
         let options=&payload["options"];
         let timeout=options["timeout"].as_u64().unwrap_or(20_000).clamp(1000,60_000);
-        let mut request=self.client.get(url).timeout(Duration::from_millis(timeout));
+        let verb=match method {"get"|"getResponse"=>Method::GET,"post"|"postResponse"=>Method::POST,"put"=>Method::PUT,"patch"=>Method::PATCH,"delete"=>Method::DELETE,_=>return Err("Invalid Hydra API method".into())};
+        let mut request=self.client.request(verb.clone(),url).timeout(Duration::from_millis(timeout));
+        if let Some(token)=token{request=request.bearer_auth(token);}
+        if verb==Method::POST||verb==Method::PUT||verb==Method::PATCH{request=request.json(&payload["data"]);}
         if let Some(s)=options["ifModifiedSince"].as_str(){
             let timestamp=chrono::DateTime::parse_from_rfc3339(s).map_err(|_|"Invalid Hydra timestamp")?;
             request=request.header("Hydra-If-Modified-Since",timestamp.with_timezone(&chrono::Utc).format("%a, %d %b %Y %H:%M:%S GMT").to_string());
@@ -43,15 +171,30 @@ impl Hydra {
             return Err(format!("Hydra API HTTP {status}"));
         }
         let data=if result.is_empty(){Value::Null}else{serde_json::from_slice(&result).map_err(|_|"Invalid Hydra API JSON response".to_string())?};
-        Ok(if method=="getResponse"{json!({"status":status,"data":data})}else{data})
+        Ok(if method=="getResponse"||method=="postResponse"{json!({"status":status,"data":data})}else{data})
     }
 }
+fn remote_row(game:&Value,hidden:bool)->Option<Value>{
+    let source=game.as_object()?;
+    let shop=game["shop"].as_str()?;
+    let object=game["objectId"].as_str()?;
+    if !["steam","epic","custom","launchbox"].contains(&shop)||object.is_empty()||object.len()>512{return None;}
+    let mut row=source.clone();
+    row.insert("id".into(),json!(format!("{shop}:{object}")));
+    row.insert("remoteId".into(),game["id"].clone());
+    row.insert("isConcealed".into(),json!(hidden||game["isConcealed"].as_bool()==Some(true)));
+    row.insert("isDeleted".into(),json!(false));
+    row.insert("favorite".into(),json!(game["isFavorite"].as_bool().unwrap_or(false)));
+    row.insert("addedToLibraryAt".into(),game["createdAt"].clone());
+    row.insert("download".into(),Value::Null);
+    row.insert("executablePath".into(),Value::Null);
+    // Remote data never authorizes a local executable path.
+    if game["title"].as_str().is_none(){row.insert("title".into(),json!(object));}
+    Some(Value::Object(row))
+}
 fn prepare<'a>(base:&Url,payload:&'a Value)->Result<(Url,&'a str)> {
-    let opts=&payload["options"];
-    if opts["needsAuth"].as_bool()!=Some(false){return Err("user-not-logged-in".into());}
-    if opts["needsSubscription"].as_bool()==Some(true){return Err("subscription-required".into());}
     let method=payload["method"].as_str().ok_or("Missing Hydra API method")?;
-    if method!="get"&&method!="getResponse"{return Err("KRYSTA_NOT_MIGRATED: Hydra write requests".into());}
+    if !["get","getResponse","post","postResponse","put","patch","delete"].contains(&method){return Err("Invalid Hydra API method".into());}
     let path=payload["url"].as_str().ok_or("Missing Hydra API path")?;
     if !path.starts_with('/') || path.starts_with("//") || path.len()>2048 || path.contains('\\') || path.contains('#') || path.chars().any(char::is_control) {return Err("Invalid Hydra API path".into());}
     let mut url=Url::parse(&format!("{}{}",base.as_str().trim_end_matches('/'),path)).map_err(|_|"Invalid Hydra API URL")?;
@@ -80,6 +223,24 @@ fn append_param(out:&mut Vec<(String,String)>,key:&str,v:&Value,depth:usize)->Re
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test] fn remote_library_rows_cannot_supply_local_executables(){
+        let row=remote_row(&json!({"shop":"steam","objectId":"123","id":"server-id","title":"Game","executablePath":"bad","isFavorite":true}),true).unwrap();
+        assert_eq!(row["id"],"steam:123");assert_eq!(row["remoteId"],"server-id");
+        assert_eq!(row["executablePath"],Value::Null);assert_eq!(row["isConcealed"],true);
+    }
+    #[test] fn callback_is_bounded_and_validated(){
+        let payload=STANDARD.encode(json!({"accessToken":"test-access","refreshToken":"test-refresh","expiresIn":3600}).to_string());
+        let mut url=Url::parse("hydralauncher://auth").unwrap();
+        url.query_pairs_mut().append_pair("payload",&payload);
+        let s=session_from_payload(&callback_payload(&url).unwrap()).unwrap();
+        assert_eq!(s.access,"test-access");
+        assert!(callback_payload(&Url::parse("https://example.com/auth").unwrap()).is_err());
+    }
+    #[tokio::test] async fn protected_calls_cannot_be_made_without_login(){
+        let h=Hydra::new().unwrap();
+        assert_eq!(h.call(&json!({"method":"get","url":"/profile/me"})).await.unwrap_err(),"user not logged in");
+        assert!(h.call(&json!({"method":"post","url":"/profile/me","options":{"needsAuth":false}})).await.is_err());
+    }
     #[test] fn respects_origin_auth_and_params(){
         let base=Url::parse(FALLBACK_API).unwrap();
         let p=json!({"method":"getResponse","url":"/games","params":{"query":"a&b","tags":[1,2]},"options":{"needsAuth":false}});
@@ -91,8 +252,7 @@ mod tests{
         for bad in ["https://example.com/","//example.com/","/\\example.com/"]{
             let mut p=p.clone();p["url"]=json!(bad);assert!(prepare(&base,&p).is_err());
         }
-        let mut p=p.clone();p["options"]=json!({});assert_eq!(prepare(&base,&p).unwrap_err(),"user-not-logged-in");
-        p["options"]=json!({"needsAuth":false,"needsSubscription":true});assert_eq!(prepare(&base,&p).unwrap_err(),"subscription-required");
-        p["options"]=json!({"needsAuth":false});p["method"]=json!("post");assert!(prepare(&base,&p).is_err());
+        let mut p=p.clone();p["method"]=json!("put");assert_eq!(prepare(&base,&p).unwrap().1,"put");
+        p["method"]=json!("invalid");assert!(prepare(&base,&p).is_err());
     }
 }

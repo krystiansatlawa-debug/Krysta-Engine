@@ -26,3 +26,10 @@ This branch is an engineering preview, not a feature-complete release.
 
 Unported calls are not simulated. Some screens may fail or be incomplete in the preview.
 The old package.json version was 4.4.3 even at v1.0.76; this branch consistently uses 1.0.77.
+
+## Account milestone
+- Native external Hydra login window, restricted to its own window scope; no tokens in the React bridge or SQLite.
+- Authenticated request methods and session refresh in Rust; subscription requests check actual profile expiry.
+- Account library read snapshot (memory-only, no old profile overwrite or remote write during import).
+- Account tokens intentionally remain in memory; secure persistent credential storage, complete sync workflows, and manual sign-in verification are still required.
+- Release remains gated on parity, not merely success of the startup smoke test.

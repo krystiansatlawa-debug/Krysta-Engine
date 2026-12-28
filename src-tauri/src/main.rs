@@ -2,6 +2,7 @@
 mod store;
 mod steam;
 mod hydra;
+mod auth_window;
 use serde_json::{json, Value};
 use std::{sync::{Mutex, OnceLock}, path::PathBuf};
 use tauri::{Emitter, Manager, State, WebviewWindow};
@@ -48,7 +49,7 @@ fn data_command(store: &Store, channel: &str, args: &[Value]) -> Result<Value> {
         "leveldbValues" | "leveldbIterator" => store.list(arg_str(args,0)?,channel=="leveldbIterator"),
         "getLibrary" => store.library(args.first().and_then(Value::as_bool).unwrap_or(false)),
         // No authenticated account, remote sync, or background imports exist in this isolated preview.
-        "getMe" | "getActiveClassicsImport" | "getActiveRetroArchImport" => Ok(Value::Null),
+        "getActiveClassicsImport" | "getActiveRetroArchImport" => Ok(Value::Null),
         "getRemoteLibrarySyncState" => Ok(json!(false)),
         "getUserPreferences" => store.get("","userPreferences"),
         "updateUserPreferences" => store.update_preferences(args.first().ok_or("Missing preferences")?),
@@ -60,6 +61,37 @@ fn data_command(store: &Store, channel: &str, args: &[Value]) -> Result<Value> {
 async fn legacy_invoke(window: WebviewWindow, state: State<'_,Backend>, channel: String, args: Vec<Value>) -> Result<Value> {
     if window.label() != "main" { return Err("Untrusted window".into()); }
     if channel == "krysta:steam-live-catalogue" { return state.steam.page(&args).await; }
+    if channel == "openAuthWindow" {
+        let language={
+            let db=state.store.lock().map_err(err)?;
+            db.get("","userPreferences")?["language"].as_str().unwrap_or("pl").to_string()
+        };
+        return auth_window::open(&window, &state.hydra, arg_str(&args,0)?,language).await.map(|_|Value::Null);
+    }
+    if channel == "getMe" {return state.hydra.me().await;}
+    if channel == "getLibrary" {
+        let all=args.first().and_then(Value::as_bool).unwrap_or(false);
+        let mut rows={
+            let db=state.store.lock().map_err(err)?;
+            db.library(all)?.as_array().cloned().unwrap_or_default()
+        };
+        let remote=state.hydra.remote_library(all).await;
+        let mut known=rows.iter().filter_map(|row|row["id"].as_str().map(str::to_owned)).collect::<std::collections::HashSet<_>>();
+        rows.extend(remote.into_iter().filter(|row|row["id"].as_str().is_some_and(|id|known.insert(id.to_owned()))));
+        return Ok(Value::Array(rows));
+    }
+    if channel == "signOut" {
+        state.hydra.signout().await;
+        window.emit("on-signout",json!([])).map_err(err)?;
+        window.emit("on-library-batch-complete",json!([])).map_err(err)?;
+        return Ok(Value::Null);
+    }
+    if channel == "closeAuthWindow" || channel == "minimizeAuthWindow" {
+        if let Some(auth)=window.app_handle().get_webview_window("hydra-auth") {
+            if channel=="closeAuthWindow"{auth.close().map_err(err)?;}else{auth.minimize().map_err(err)?;}
+        }
+        return Ok(Value::Null);
+    }
     if channel == "hydraApiCall" { return state.hydra.call(args.first().ok_or("Missing Hydra API payload")?).await; }
     if channel == "krysta:boot-report" {
         let stage=arg_str(&args,0)?;

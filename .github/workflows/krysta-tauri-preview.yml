@@ -12,6 +12,7 @@ jobs:
   verify-windows:
     runs-on: windows-latest
     env:
+      MAIN_VITE_AUTH_URL: ${{ vars.MAIN_VITE_AUTH_URL || 'https://auth.hydra.losbroxas.org' }}
       MAIN_VITE_API_URL: ${{ vars.MAIN_VITE_API_URL || 'https://hydra-api-us-east-1.losbroxas.org' }}
     steps:
       - uses: actions/checkout@v4
