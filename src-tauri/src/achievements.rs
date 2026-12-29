@@ -48,7 +48,9 @@ pub async fn get(state:&Backend,args:&[Value])->Result<Value>{
     let language={let db=state.store.lock().map_err(err)?;language(&db)?};
     let cache_key=format!("{key}:{language}");
     let cached={let db=state.store.lock().map_err(err)?;db.get("achievementDefinitionsNative",&cache_key)?};
-    let (definitions,remote)=state.hydra.achievement_snapshot(shop,id,&language).await?;
+    let (definitions,remote,account)=state.hydra.achievement_snapshot(shop,id,&language).await?;
+    // Guest-mode Steam cache is isolated from authenticated Hydra profiles.
+    let local=if shop=="steam"&&account.is_none(){crate::steam_local::active_user().and_then(|u|crate::steam_local::read(id,u).map(|r|(u,r)))}else{None};
     let definitions=match definitions{
         Ok(v) if v.is_array()=>{
             let db=state.store.lock().map_err(err)?;
@@ -56,6 +58,7 @@ pub async fn get(state:&Backend,args:&[Value])->Result<Value>{
             v
         }
         _ if cached.is_array()=>cached,
+        _ if local.is_some()=>json!([]),
         Ok(_)=>return Err("Invalid achievement catalogue".into()),
         Err(e)=>return Err(e)
     };
@@ -63,6 +66,11 @@ pub async fn get(state:&Backend,args:&[Value])->Result<Value>{
     // are invented. Network errors for a logged-in user are not silently
     // converted into an all-locked account.
     let remote=remote?;
+    if state.hydra.owner_scope().await!=account{return Err("Achievement account changed; retry".into());}
+    if let Some((user,awards))=local{
+        if crate::steam_local::active_user()!=Some(user)||state.hydra.owner_scope().await.is_some(){return Err("Achievement account changed; retry".into());}
+        return merge(&definitions,&json!(awards));
+    }
     merge(&definitions,&remote)
 }
 #[cfg(test)]mod tests{
@@ -73,30 +81,38 @@ pub async fn get(state:&Backend,args:&[Value])->Result<Value>{
     }
 }
 
+#[derive(Clone,Debug,Hash,PartialEq,Eq)]
+enum Scope { Hydra(u64,String), Steam(u32) }
+async fn scope(state:&Backend)->Option<Scope>{
+    match state.hydra.owner_scope().await{Some((g,owner))=>Some(Scope::Hydra(g,owner)),None=>crate::steam_local::active_user().map(Scope::Steam)}
+}
+
 // Poll actual account awards only for locally running owned games. Baseline
 // established at first successful read; never treat old/unavailable awards as new.
 pub fn start_watch(app:tauri::AppHandle){
     use tauri::{Manager,Emitter};
     if std::env::var_os("KRYSTA_SMOKE_REPORT_PATH").is_some(){return;}
     tauri::async_runtime::spawn(async move{
-        let mut baseline:HashMap<(u64,String,u32),std::collections::HashSet<String>>=HashMap::new();
+        let mut baseline:HashMap<(Scope,String,u32),(u64,std::collections::HashSet<String>)>=HashMap::new();
         loop{
             tokio::time::sleep(std::time::Duration::from_secs(15)).await;
             let state=app.state::<Backend>();
-            let Some((generation,_))=state.hydra.owner_scope().await else{baseline.clear();continue;};
+            let Some(identity)=scope(&state).await else{baseline.clear();continue;};
             let games=match state.processes.lock(){Ok(p)=>p.owned_games(),Err(_)=>continue};
-            baseline.retain(|(g,key,pid),_|*g==generation&&games.iter().any(|(k,p)|k==key&&p==pid));
+            baseline.retain(|(g,key,pid),_|g==&identity&&games.iter().any(|(k,p)|k==key&&p==pid));
             for (key,pid) in games{
                 let Some((shop,id))=key.split_once(':')else{continue};
                 if !["steam","epic"].contains(&shop){continue;}
+                if let Scope::Steam(user)=&identity{if shop!="steam"||crate::steam_local::read(id,*user).is_none(){continue;}}
                 let Ok(data)=get(&state,&[json!(id),json!(shop),json!(true)]).await else{continue};
-                if state.hydra.owner_scope().await.as_ref().map(|v|v.0)!=Some(generation){break;}
+                if scope(&state).await.as_ref()!=Some(&identity){break;}
+                if let Scope::Steam(user)=&identity{if crate::steam_local::read(id,*user).is_none(){continue;}}
                 if !state.processes.lock().ok().is_some_and(|mut p|p.key_for_pid(pid).as_deref()==Some(key.as_str())){continue;}
                 let Some(rows)=data.as_array()else{continue;};
                 let current=rows.iter().filter(|r|r["unlocked"]==true&&time(r).is_some()).filter_map(|r|name(r).map(|n|n.to_uppercase())).collect::<std::collections::HashSet<_>>();
-                let slot=(generation,key.clone(),pid);
-                if let Some(previous)=baseline.get_mut(&slot){
-                    let new=rows.iter().filter(|r|r["unlocked"]==true&&time(r).is_some()&&name(r).is_some_and(|n|!previous.contains(&n.to_uppercase()))).collect::<Vec<_>>();
+                let slot=(identity.clone(),key.clone(),pid);
+                if let Some((started,previous))=baseline.get_mut(&slot){
+                    let new=rows.iter().filter(|r|r["unlocked"]==true&&time(r).is_some()&&name(r).is_some_and(|n|!previous.contains(&n.to_uppercase()))&&(!matches!(&identity,Scope::Steam(_))||time(r).is_some_and(|t|t>=started.saturating_sub(5000)))).collect::<Vec<_>>();
                     // Retain already-seen awards despite temporarily partial
                     // server reads; do not generate duplicate capture events.
                     previous.extend(current);
@@ -108,7 +124,7 @@ pub fn start_watch(app:tauri::AppHandle){
                         let title=new.iter().filter_map(|r|r["displayName"].as_str()).collect::<Vec<_>>().join(", ");
                         crate::media::on_achievement(app.clone(),&key,&title);
                     }
-                }else{baseline.insert(slot,current);}
+                }else{baseline.insert(slot,(crate::steam_local::now_ms(),current));}
             }
         }
     });

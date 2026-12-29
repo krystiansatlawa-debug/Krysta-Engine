@@ -68,3 +68,7 @@ Public network probes exercise a known Steam app's metadata and the configured p
 Manual Drive restoration now supports exact local save-folder matches only; it creates a persistent local before-restore safety copy and rolls back replaced files on error. Cross-machine relocated saves must use verified recovery export until mapping parity is implemented.
 
 Optional automatic Google save-only copies of explicitly chosen folders on tracked-game exit are conflict-safe: a changed cloud head must be reconciled manually. Optional prelaunch check blocks conflicting versions rather than silently overwriting. Automatic achievements/media replication remains unimplemented; the enable dialog explicitly discloses this limitation.
+
+### Steam local guest achievement milestone
+
+- Reads Steam's currently active Windows user's own legacy librarycache in guest mode, with bounded reads, reparse-point rejection, explicit unlock flags and dates, identity rechecks, and case-insensitive deduplication. No Steam account credentials or other account files are read; nothing is written to Steam or Hydra. Authenticated Hydra views remain isolated. Guest capture watches valid local snapshots only, establishes a baseline and refuses stale historical unlocks. Steam cache availability/refresh is controlled by Steam; native Steam account linking, direct API sync and uploading achievements to Hydra are still pending.

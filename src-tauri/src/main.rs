@@ -11,6 +11,7 @@ mod desktop;
 mod catalogue_details;
 mod news;
 mod achievements;
+mod steam_local;
 mod google;
 mod cloud;
 mod media;

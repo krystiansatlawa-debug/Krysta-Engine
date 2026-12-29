@@ -190,7 +190,7 @@ impl Hydra {
 
     // Keep both requests on one session generation. Never read another
     // account after a concurrent sign-out or expose the bearer token to JS.
-    pub async fn achievement_snapshot(&self,shop:&str,id:&str,language:&str)->Result<(Result<Value>,Result<Value>)>{
+    pub async fn achievement_snapshot(&self,shop:&str,id:&str,language:&str)->Result<(Result<Value>,Result<Value>,Option<(u64,String)>)>{
         crate::library::key(shop,id)?;
         let mut path=Url::parse("https://example.invalid/").map_err(|_|"Invalid URL")?;
         path.path_segments_mut().map_err(|_|"Invalid path")?.pop_if_empty().push("games").push(shop).push(id).push("achievements");
@@ -200,19 +200,20 @@ impl Hydra {
             Ok(s)=>s,
             Err(e) if e=="user not logged in"=>{
                 let defs=self.request(&catalogue,None).await;
-                return Ok((defs,Ok(json!([]))));
+                return Ok((defs,Ok(json!([])),None));
             }
             Err(e)=>return Err(e)
         };
         let owner=session.profile["id"].as_str().filter(|s|!s.is_empty()&&s.len()<=512).ok_or("Invalid Hydra account")?;
         let mut url=Url::parse("https://example.invalid/").map_err(|_|"Invalid URL")?;
         url.path_segments_mut().map_err(|_|"Invalid path")?.pop_if_empty().push("users").push(owner).push("games").push("achievements");
+        let owner=owner.to_owned();
         let awards=json!({"method":"get","url":url.path(),"params":{"shop":shop,"objectId":id,"language":language}});
         let (defs,remote)=tokio::join!(self.request(&catalogue,Some(&session.access)),self.request(&awards,Some(&session.access)));
         if matches!(&defs,Err(e) if e=="Hydra API HTTP 401")||matches!(&remote,Err(e) if e=="Hydra API HTTP 401"){
             self.invalidate(&mut auth);return Err("Hydra session expired; sign in again".into());
         }
-        Ok((defs,remote))
+        Ok((defs,remote,Some((auth.generation,owner))))
     }
 
     pub async fn call(&self,payload:&Value)->Result<Value>{
@@ -395,7 +396,8 @@ mod tests{
         let mut url=Url::parse("hydralauncher://auth").unwrap();
         url.query_pairs_mut().append_pair("payload",&STANDARD.encode(json!({"accessToken":"test-access","refreshToken":"test-refresh","expiresIn":3600}).to_string()));
         let generation=h.begin_signin().await;h.finish_signin(&url,generation).await.unwrap();
-        let (defs,awards)=h.achievement_snapshot("steam","620","pl").await.unwrap();
+        let (defs,awards,scope)=h.achievement_snapshot("steam","620","pl").await.unwrap();
+        assert_eq!(scope,h.owner_scope().await);
         assert_eq!(defs.unwrap()[0]["name"],"a");assert_eq!(awards.unwrap()[0]["unlockTime"],123);
         server.verify().await;
     }
