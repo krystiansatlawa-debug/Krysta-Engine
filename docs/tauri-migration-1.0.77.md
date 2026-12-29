@@ -80,3 +80,7 @@ Optional automatic Google save-only copies of explicitly chosen folders on track
 ### Read-only Hydra Cloud V2 recovery
 
 - Authenticated Steam/Epic active snapshot listing and export, using the original subscription-protected V2 list, manifest and download-URL contracts. Checks account and game identity, manifest aggregate hash using the historic V1 canonical structure, file identity/count/size/hash, and rechecks the active remote version before publishing a new recovery folder. Download URLs are limited to HTTPS object storage without redirects or authorization forwarding. Media/emulator state metadata and install-path mappings are not migrated here. No cloud snapshot is modified and no game files are overwritten. Real subscription, blob hosts and user account acceptance still require verification. The existing Electron interface is unchanged; the Tauri Hydra option explicitly labels this recovery-only mode.
+
+### Recording process-specific audio
+
+- Optional PCM game audio captured through Windows process loopback only for the verified foreground tracked game PID; audio encoder uses AAC, stereo 44.1 kHz. No system-wide audio or microphone fallback. Bounded buffer, timed against video capture timestamps, with silence for missing frames and explicit errors for activation/fatal read failures. Windows process-loopback support and real game audio/video synchronization require manual acceptance; microphone and replay buffer remain unported.

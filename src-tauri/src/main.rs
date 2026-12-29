@@ -16,6 +16,8 @@ mod google;
 mod cloud;
 mod hydra_recovery;
 mod media;
+#[cfg(windows)]
+mod game_audio;
 use serde_json::{json, Value};
 use std::{sync::{Mutex, OnceLock}, path::PathBuf};
 use tauri::{Emitter, Manager, State, WebviewWindow};

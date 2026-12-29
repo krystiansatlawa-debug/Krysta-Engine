@@ -28,8 +28,8 @@ fn normalize(v:&Value)->Result<Value>{
     let hotkey=v["hotkey"].as_str().filter(|s|["","F9","Alt+F9","Control+Shift+F9","Control+Shift+F8"].contains(s)).ok_or("Invalid recording shortcut")?;
     let combo=v["controllerCombo"].as_array().ok_or("Invalid controller combo")?;
     if !combo.is_empty()&&combo_mask(&v["controllerCombo"]).is_none(){return Err("Invalid controller combo".into());}
-    if s["enabled"]==true&&(s["audio"]==true||s["microphone"]==true||s["preSeconds"]!=0||s["hardwareOnly"]==true||codec=="av1"){
-        return Err("Native capture currently supports silent H.264/HEVC clips; audio, microphone, instant replay, AV1 and hardware-only selection are not verified".into());
+    if s["enabled"]==true&&(s["microphone"]==true||s["preSeconds"]!=0||s["hardwareOnly"]==true||codec=="av1"){
+        return Err("Native capture currently supports H.264/HEVC clips with optional game-process audio; microphone, instant replay, AV1 and hardware-only selection are not verified".into());
     }
     s["codec"]=json!(codec);s["hotkey"]=json!(hotkey);s["controllerCombo"]=json!(combo);
     s["hotkeyVersion"]=json!(1);s["encoderPreferenceVersion"]=json!(1);Ok(s)
@@ -150,10 +150,11 @@ mod native{
     use super::*;
     use windows_capture::{capture::{Context,GraphicsCaptureApiHandler},encoder::{AudioSettingsBuilder,ContainerSettingsBuilder,ImageFormat,VideoEncoder,VideoSettingsBuilder,VideoSettingsSubType},frame::Frame,graphics_capture_api::InternalCaptureControl,settings::{ColorFormat,CursorCaptureSettings,DirtyRegionSettings,DrawBorderSettings,MinimumUpdateIntervalSettings,SecondaryWindowSettings,Settings},window::Window};
     type CaptureResult<T>=std::result::Result<T,Box<dyn std::error::Error+Send+Sync>>;
-    struct Flags{path:PathBuf,shot:Option<PathBuf>,video:bool,seconds:u64,fps:u32,quality:u32,hevc:bool,stop:Arc<AtomicBool>,done:Arc<AtomicBool>}
-    struct Capture{flags:Flags,encoder:Option<VideoEncoder>,started:Instant}
+    struct Flags{path:PathBuf,shot:Option<PathBuf>,video:bool,seconds:u64,fps:u32,quality:u32,hevc:bool,audio:Option<crate::game_audio::Audio>,stop:Arc<AtomicBool>,done:Arc<AtomicBool>}
+    struct Capture{flags:Flags,encoder:Option<VideoEncoder>,started:Instant,first_timestamp:Option<i64>,sent_samples:u64}
     impl Capture{
         fn finish(&mut self)->CaptureResult<()>{
+            if let Some(audio)=&self.flags.audio{audio.stop();}
             if let Some(encoder)=self.encoder.take(){encoder.finish()?;self.flags.done.store(true,Ordering::Release);}
             Ok(())
         }
@@ -161,7 +162,7 @@ mod native{
     impl GraphicsCaptureApiHandler for Capture{
         type Flags=Flags;
         type Error=Box<dyn std::error::Error+Send+Sync>;
-        fn new(ctx:Context<Flags>)->CaptureResult<Self>{Ok(Self{flags:ctx.flags,encoder:None,started:Instant::now()})}
+        fn new(ctx:Context<Flags>)->CaptureResult<Self>{Ok(Self{flags:ctx.flags,encoder:None,started:Instant::now(),first_timestamp:None,sent_samples:0})}
         fn on_frame_arrived(&mut self,frame:&mut Frame<'_>,control:InternalCaptureControl)->CaptureResult<()>{
             if !self.flags.video{
                 frame.buffer()?.save_as_image(&self.flags.path,ImageFormat::Png)?;
@@ -173,9 +174,16 @@ mod native{
                 let height=frame.height().min(self.flags.quality).max(2)&!1;
                 let width=((frame.width() as u64*height as u64/frame.height().max(1) as u64) as u32).max(2)&!1;
                 let video=VideoSettingsBuilder::new(width,height).frame_rate(frame_rate).sub_type(if self.flags.hevc{VideoSettingsSubType::HEVC}else{VideoSettingsSubType::H264});
-                self.encoder=Some(VideoEncoder::new(video,AudioSettingsBuilder::default().disabled(true),ContainerSettingsBuilder::default(),&self.flags.path)?);
+                self.encoder=Some(VideoEncoder::new(video,AudioSettingsBuilder::default().sample_rate(crate::game_audio::RATE).channel_count(2).bit_per_sample(16).disabled(self.flags.audio.is_none()),ContainerSettingsBuilder::default(),&self.flags.path)?);
+                self.started=Instant::now();
+                if let Some(audio)=&self.flags.audio{audio.arm()?;self.first_timestamp=Some(frame.timestamp()?.Duration);}
             }
             self.encoder.as_mut().unwrap().send_frame(frame)?;
+            if let (Some(audio),Some(first))=(&self.flags.audio,self.first_timestamp){
+                let target=crate::game_audio::samples_at(first,frame.timestamp()?.Duration);
+                let frames=target.saturating_sub(self.sent_samples);
+                if frames>0{let pcm=audio.take(frames)?;self.encoder.as_mut().unwrap().send_audio_buffer(&pcm,0)?;self.sent_samples=target;}
+            }
             if self.flags.stop.load(Ordering::Acquire)||self.started.elapsed().as_secs()>=self.flags.seconds{self.finish()?;control.stop();}
             Ok(())
         }
@@ -243,11 +251,20 @@ mod native{
                 let width=window.width().map_err(err)?;let height=window.height().map_err(err)?;
                 let duration=if manual{300}else{settings["seconds"].as_u64().unwrap_or(15)};
                 let extra=if video&&!manual&&prefs["achievementScreenshotEnabled"]==true&&prefs["screenshotsEnabled"]!=false{let id=uuid::Uuid::new_v4().to_string();Some((id.clone(),path_for(&app,&id,false)?))}else{None};
-                let flags=Flags{path:path.clone(),shot:extra.as_ref().map(|(_,p)|p.clone()),video,seconds:duration,fps:settings["fps"].as_u64().unwrap_or(60) as u32,quality:settings["quality"].as_u64().unwrap_or(1080) as u32,hevc:settings["codec"]=="hevc",stop:state.media.stop.clone(),done:Arc::new(AtomicBool::new(false))};
+                let with_audio=video&&settings["audio"]==true;
+                let initial_pid=window.process_id().map_err(err)?;
+                let audio=if with_audio{
+                    let pid=initial_pid;
+                    Some(crate::game_audio::Audio::start(pid)?)
+                }else{None};
+                // Activation may take several seconds; check the same owned game again.
+                let (window,current,_)=foreground(&app).ok_or("No tracked game window in foreground")?;
+                if current!=key||window.process_id().map_err(err)?!=initial_pid{return Err("Game focus changed before capture".into());}
+                let flags=Flags{path:path.clone(),shot:extra.as_ref().map(|(_,p)|p.clone()),video,seconds:duration,fps:settings["fps"].as_u64().unwrap_or(60) as u32,quality:settings["quality"].as_u64().unwrap_or(1080) as u32,hevc:settings["codec"]=="hevc",audio,stop:state.media.stop.clone(),done:Arc::new(AtomicBool::new(false))};
                 if let Err(e)=capture(window,flags){let _=std::fs::remove_file(&path);if let Some((_,p))=&extra{let _=std::fs::remove_file(p);}return Err(e);}
                 if !safe_file(&path){return Err("Capture produced no media file".into());}
                 let size=std::fs::metadata(&path).map_err(err)?.len();
-                let row=if video{json!({"id":id,"ownerId":owner,"game":game["title"],"gameKey":key,"achievement":achievement,"createdAt":chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).to_rfc3339(),"duration":started.elapsed().as_secs_f64(),"audio":false,"size":size,"format":"mp4","before":0})}
+                let row=if video{json!({"id":id,"ownerId":owner,"game":game["title"],"gameKey":key,"achievement":achievement,"createdAt":chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).to_rfc3339(),"duration":started.elapsed().as_secs_f64(),"audio":with_audio,"size":size,"format":"mp4","before":0})}
                 else{json!({"clientId":id,"ownerId":owner,"shop":game["shop"],"objectId":game["objectId"],"gameTitle":game["title"],"customGameTitle":null,"path":path.to_string_lossy(),"capturedAt":now(),"width":width,"height":height,"state":"local","isSpoiler":false,"visibility":"PRIVATE","screenshotId":null,"moderationStatus":null,"moderationReason":null,"uploadProgress":null,"lastError":null,"gameSessionId":null})};
                 let db=state.store.lock().map_err(err)?;db.put(if video{CLIPS}else{SHOTS},&id,&row)?;
                 let mut changed=!video;
@@ -315,6 +332,6 @@ pub fn on_achievement(app:AppHandle,key:&str,title:&str){
     #[test]fn capture_requires_supported_settings_and_explicit_keys(){
         assert_eq!(keycode("F10"),Some(0x79));assert!(keycode("Escape").is_none());
         let db=Store::test_memory().unwrap();let mut cfg=config(&db).unwrap();cfg["enabled"]=json!(true);
-        assert!(normalize(&cfg).is_ok());cfg["microphone"]=json!(true);assert!(normalize(&cfg).is_err());
+        assert!(normalize(&cfg).is_ok());cfg["audio"]=json!(true);assert!(normalize(&cfg).is_ok());cfg["microphone"]=json!(true);assert!(normalize(&cfg).is_err());
     }
 }
