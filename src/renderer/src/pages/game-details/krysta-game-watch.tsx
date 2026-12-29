@@ -14,6 +14,7 @@ export function KrystaGameWatch({
 }) {
   const { i18n } = useTranslation();
   const pl = i18n.language.startsWith("pl");
+  const nativeSteam = "__TAURI_INTERNALS__" in window;
   const [watch, setWatch] = useState<Watch>(null),
     [override, setOverride] = useState<"inherit" | "on" | "off">("inherit"),
     [ready, setReady] = useState(false),
@@ -82,9 +83,7 @@ export function KrystaGameWatch({
     }
   };
   const official =
-    shop === "steam" ||
-    shop === "epic" ||
-    (shop === "custom" && /^(ubi-owned-|ubisoft-)/.test(id));
+    shop === "steam" || (!nativeSteam && (shop === "epic" || (shop === "custom" && /^(ubi-owned-|ubisoft-)/.test(id))));
   const [integrity, setIntegrity] = useState("");
   const verify = async (action: "official" | "local") => {
     setBusy(true);
@@ -335,7 +334,7 @@ export function KrystaGameWatch({
             disabled={busy || autoChecking || !ready || !watch}
             onClick={() => void openClient()}
           >
-            {required && shop === "steam"
+            {required && shop === "steam" && !nativeSteam
               ? pl
                 ? "Aktualizuj w Steam"
                 : "Update in Steam"
@@ -343,7 +342,7 @@ export function KrystaGameWatch({
                 ? "Otwórz klienta"
                 : "Open client"}
           </button>
-          {required && shop === "steam" && (
+          {required && shop === "steam" && !nativeSteam && (
             <small>
               {pl
                 ? "Krysta sprawdzi kopię zapisów zgodnie z ustawieniami."
@@ -357,7 +356,7 @@ export function KrystaGameWatch({
           {pl ? "Ustawienia i szczegóły" : "Settings and details"}
         </summary>
         <div className="krysta-watch__details">
-          <label>
+          {nativeSteam?<small>{pl?"Odczyt lokalnego stanu Steam na żądanie. Automatyczny monitoring i kopia przed aktualizacją nie są jeszcze dostępne.":"On-demand local Steam status. Automatic monitoring and pre-update backup are not yet available."}</small>:<><label>
             {pl ? "Monitorowanie" : "Monitoring"}{" "}
             <select
               value={override}
@@ -382,6 +381,7 @@ export function KrystaGameWatch({
                 ? "Monitorowanie nieaktywne"
                 : "Monitoring disabled"}
           </small>
+          </>}
           {watch?.steamBuildId && <p>Steam Build ID: {watch.steamBuildId}</p>}
           {provider && (
             <small>
@@ -446,7 +446,7 @@ export function KrystaGameWatch({
               )}
               <button
                 type="button"
-                disabled={busy || autoChecking || !ready || !watch}
+                disabled={busy || autoChecking || !ready || !watch || (nativeSteam && shop!=="steam")}
                 onClick={() => void verify("local")}
               >
                 {pl ? "Sprawdź EXE (SHA-256)" : "Inspect EXE (SHA-256)"}

@@ -12,6 +12,7 @@ mod catalogue_details;
 mod news;
 mod achievements;
 mod steam_local;
+mod steam_install;
 mod google;
 mod cloud;
 mod hydra_recovery;
@@ -98,6 +99,59 @@ async fn legacy_invoke(window: WebviewWindow, state: State<'_,Backend>, channel:
     if channel == "krysta:game-news" { return news::read(&state,&args).await; }
     if channel == "krysta:game-watch-news-history" {
         let db=state.store.lock().map_err(err)?;return news::history(&db);
+    }
+    if matches!(channel.as_str(),"installGameOnSteam"|"uninstallGameOnSteam"|"isSteamAppExecutable"){
+        let id=arg_str(&args,0)?;
+        if channel=="isSteamAppExecutable"{return Ok(json!(steam_install::executable_matches(id,arg_str(&args,1)?)));}
+        let _cloud_guard=state.cloud_busy.try_lock().map_err(|_|"Cloud operation in progress")?;
+        if !state.processes.lock().map_err(err)?.owned_games().is_empty(){return Err("Close running games first".into());}
+        let action=if channel=="installGameOnSteam"{"install"}else{"uninstall"};
+        if action=="uninstall"{
+            let win=window.clone();let approved=tauri::async_runtime::spawn_blocking(move||{
+                #[cfg(windows)]{rfd::MessageDialog::new().set_title("Krysta — Steam").set_description("Przekazać odinstalowanie gry do klienta Steam? Steam usuwa pliki instalacji.").set_parent(&win).set_buttons(rfd::MessageButtons::YesNo).show()==rfd::MessageDialogResult::Yes}
+                #[cfg(not(windows))]{let _=win;false}
+            }).await.map_err(err)?;
+            if !approved{return Ok(Value::Null);}
+        }
+        steam_install::action(id,action)?;
+        return Ok(Value::Null);
+    }
+    if channel=="krysta:game-watch-get"||channel=="krysta:game-watch-check"{
+        let shop=arg_str(&args,0)?;let id=arg_str(&args,1)?;
+        if shop!="steam"{return if channel.ends_with("-get"){Ok(Value::Null)}else{Err("Only local Steam update state is migrated".into())};}
+        let key=library::key(shop,id)?;
+        if !state.processes.lock().map_err(err)?.owned_games().is_empty(){return Err("Close running games before checking updates".into());}
+        let db=state.store.lock().map_err(err)?;
+        let game=match library::game(&db,&key){Ok(g)=>g,Err(_) if channel.ends_with("-get")=>return Ok(Value::Null),Err(e)=>return Err(e)};
+        let live=steam_install::status(id,game["executablePath"].as_str());
+        let build=live.as_ref().and_then(|v|v["buildId"].as_str());
+        return Ok(json!({"shop":"steam","id":id,"gameTitle":game["title"],"enabled":false,"override":"inherit","installedVersion":"","steamBuildId":build,"updateProvider":"steam","updateState":if let Some(v)=&live{if v["updateRequired"]==true{"required"}else{"not-reported"}}else{"unknown"},"updateCheckedAt":library::timestamp(),"downloadPercent":live.as_ref().map(|v|&v["downloadPercent"]),"lastChecked":library::timestamp()}));
+    }
+    if channel=="krysta:game-watch-open-client"||channel=="krysta:game-integrity"{
+        let shop=arg_str(&args,0)?;let id=arg_str(&args,1)?;
+        if shop!="steam"{return Err("Only the official Steam client integration is migrated".into());}
+        let key=library::key(shop,id)?;
+        let _cloud_guard=state.cloud_busy.try_lock().map_err(|_|"Cloud operation in progress")?;
+        if !state.processes.lock().map_err(err)?.owned_games().is_empty(){return Err("Close running games first".into());}
+        let game={let db=state.store.lock().map_err(err)?;library::game(&db,&key)?};
+        if channel=="krysta:game-watch-open-client"{
+            // Open the official details page only; no automatic update or
+            // bypass of the original pre-update save backup requirement.
+            steam_install::action(id,"details")?;return Ok(Value::Null);
+        }
+        let action=arg_str(&args,2)?;
+        if action=="local"{
+            let path=game["executablePath"].as_str().ok_or("Choose the game's executable first")?.to_owned();
+            return tauri::async_runtime::spawn_blocking(move||steam_install::inspect_executable(&path)).await.map_err(err)?;
+        }
+        if action!="official"{return Err("Invalid verification action".into());}
+        if steam_install::status(id,game["executablePath"].as_str()).is_none(){return Err("No matching Steam installation".into());}
+        let win=window.clone();let approved=tauri::async_runtime::spawn_blocking(move||{
+            #[cfg(windows)]{rfd::MessageDialog::new().set_title("Krysta — Steam").set_description("Uruchomić oficjalną weryfikację plików Steam? Steam może naprawić zmodyfikowane pliki gry. Krysta nie tworzy tutaj kopii zapisów.").set_parent(&win).set_buttons(rfd::MessageButtons::YesNo).show()==rfd::MessageDialogResult::Yes}
+            #[cfg(not(windows))]{let _=win;false}
+        }).await.map_err(err)?;
+        if !approved{return Err("Steam verification cancelled".into());}
+        steam_install::action(id,"validate")?;return Ok(json!({"mode":"official","provider":"Steam"}));
     }
     if channel == "getUnlockedAchievements" { return achievements::get(&state,&args).await; }
     if channel == "krysta:steam-live-catalogue" { return catalogue_details::page(&state,&args).await; }
