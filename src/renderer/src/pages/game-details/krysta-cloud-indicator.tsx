@@ -71,7 +71,10 @@ function KrystaCloudPopup({shop,objectId,status,onClose}:{shop:string;objectId:s
         else if(active)setScanError(String(e).replace(/^Error: Error invoking remote method '[^']+': Error: /,""));
       }finally{running=false;if(active)setScanning(false);}
     };
-    if(nativeHydra)return()=>{active=false;};
+    if(nativeHydra){
+      void window.electron.krystaSaveFolderStatus(shop,objectId).then(value=>{if(active)setFolder(value as {folder:string|null;preview?:SavePreview|null});}).catch(()=>{});
+      return()=>{active=false;};
+    }
     void refresh();
     const timer=setInterval(()=>void refresh(),1500);
     return()=>{active=false;clearInterval(timer);};
@@ -103,6 +106,15 @@ function KrystaCloudPopup({shop,objectId,status,onClose}:{shop:string;objectId:s
       if(await window.electron.krystaCloudRecoveryExport(shop,objectId,latestCloud.id))
         setNotice(pl?"Zweryfikowana kopia została wyeksportowana do nowego folderu. Zapisy gry nie zostały zmienione.":"Verified backup exported to a new folder. Game saves were not modified.");
     }catch{setError(true);}
+    finally{setBusy(false);}
+  };
+  const restoreHydra=async()=>{
+    if(!latestCloud||!folder?.folder||busy)return;
+    setBusy(true);setError(false);setNotice("");
+    try{
+      if(await window.electron.krystaCloudRestore(shop,objectId,latestCloud.id))
+        setNotice(pl?"Przywrócono istniejące zapisy. Poprzednie pliki zachowano w lokalnej kopii bezpieczeństwa.":"Existing saves restored. Previous files preserved in a local safety backup.");
+    }catch{setError(true);setNotice(pl?"Przywracanie wymaga zgodnych istniejących plików w jednym folderze. W razie niezgodności użyj eksportu odzyskiwania.":"Restore requires matching existing files in a single folder. Use recovery export if they do not match.");}
     finally{setBusy(false);}
   };
   const synchronize=async()=>{
@@ -189,15 +201,19 @@ function KrystaCloudPopup({shop,objectId,status,onClose}:{shop:string;objectId:s
           {error&&<p className="cloud-save-v2__error" role="alert">{pl?"Nie udało się wykonać operacji.":"Operation failed."}</p>}
           <CloudSaveSnapshotCard summary={<>
             <CloudSaveSnapshotHeader title={latestCloud?t("cloud_save_v2_active_snapshot"):t("cloud_save_v2_cloud_saves")}
-              label={nativeHydra&&latestCloud?(pl?"Kopia dostępna — odczyt":"Backup available — read-only"):latestCloud||history===null||historyError?label:t("cloud_save_v2_not_created")} tone={latestCloud&&!status?.previous?view?.tone:undefined}/>
+              label={nativeHydra&&latestCloud?(pl?"Kopia dostępna":"Backup available"):latestCloud||history===null||historyError?label:t("cloud_save_v2_not_created")} tone={latestCloud&&!status?.previous?view?.tone:undefined}/>
             <div className="cloud-save-v2__snapshot-metadata">
               <span>{latestCloud?new Date(latestCloud.createdAt).toLocaleString(i18n.language):historyError?(pl?"Nie można odczytać kopii":"Unable to load backups"):history===null?t("cloud_save_v2_checking"):t("cloud_save_v2_no_cloud_saves_description")}</span>
               {nativeHydra?(latestCloud?<span>{latestCloud.files} {pl?"plików":"files"}{latestCloud.sizeBytes!==undefined?" · "+formatBytes(latestCloud.sizeBytes):""}</span>:null):latestCloud?<CloudSaveSnapshotStats count={latestCloud.files} sizeBytes={latestCloud.sizeBytes} onOpen={()=>setShowFiles(true)}/>:<button type="button" className="cloud-save-v2__snapshot-stats cloud-save-v2__snapshot-stats--interactive" onClick={()=>setShowFiles(true)}>{t("cloud_save_v2_manage_save_locations")}</button>}
             </div>
           </>}>
-            {nativeHydra?<><p className="cloud-save-v2__partial-warning">{pl?"Odzyskiwanie Hydra Cloud. Pełna synchronizacja i przywracanie do gry nie są jeszcze dostępne.":"Hydra Cloud recovery. Full sync and in-place restoration are not yet available."}</p>
+            {nativeHydra?<><p className="cloud-save-v2__partial-warning">{pl?"Hydra Cloud: eksport lub ręczne przywrócenie istniejących plików z jednego folderu (wariant domyślny). Automatyczna synchronizacja nie jest jeszcze dostępna.":"Hydra Cloud: export or manually restore existing files from a single folder (default variant). Automatic sync is not yet available."}</p>
               <Button theme="outline" disabled={busy} onClick={()=>setHistoryRevision(v=>v+1)}>{pl?"Odśwież kopię":"Refresh backup"}</Button>
-              {latestCloud&&<Button theme="primary" disabled={busy} onClick={()=>void exportRecovery()}>{pl?"Eksportuj kopię odzyskiwania":"Export recovery copy"}</Button>}
+              {latestCloud&&<><Button theme="outline" disabled={busy||folderBusy} onClick={()=>void changeFolder("choose")}>{pl?"Wybierz folder zapisów":"Choose save folder"}</Button>
+              {folder?.folder&&<p style={{overflowWrap:"anywhere",userSelect:"text"}}>{folder.folder}</p>}
+              {scanError&&<p role="alert">{scanError}</p>}
+              <Button theme="primary" disabled={busy||folderBusy||!folder?.folder} onClick={()=>void restoreHydra()}>{pl?"Przywróć istniejące zapisy":"Restore existing saves"}</Button>
+              <Button theme="outline" disabled={busy} onClick={()=>void exportRecovery()}>{pl?"Eksportuj kopię odzyskiwania":"Export recovery copy"}</Button></>}
             </>:<CloudSaveSyncAction action={status?.state==="synced"?{kind:"verify",labelKey:"cloud_save_v2_check_again",icon:"refresh"}:{kind:"sync",labelKey:"cloud_save_v2_sync_now",icon:"cloud"}}
               isLoading={!cfg} isSyncing={syncing} isGameRunning={false} progress={null}
               onSync={()=>void synchronize()} onOpenFileBrowser={()=>setShowFiles(true)} onResolveConflict={resolution=>void resolveConflict(resolution==="keep-local")}/>}

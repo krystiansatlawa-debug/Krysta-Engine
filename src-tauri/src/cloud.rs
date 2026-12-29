@@ -124,6 +124,7 @@ fn restore_exact(window:&WebviewWindow,folder:&Path,source:&Path)->Result<()>{
         let hash=google::digest(&std::fs::read(&media).map_err(err)?);
         if row["sha256"].as_str()!=Some(hash.as_str()){return Err("Invalid recovery checksum".into());}
         let original_hash=google::digest(&std::fs::read(path).map_err(err)?);
+        if let Some(expected)=row["previousSha256"].as_str(){if expected!=original_hash{return Err("Local save changed during confirmation; retry restore".into());}}
         plans.push((path.clone(),media,original_hash));
     }
     let safety=window.path().app_data_dir().map_err(err)?.join("pre-restore-backups").join(uuid::Uuid::new_v4().to_string());
@@ -169,6 +170,56 @@ fn restore_exact(window:&WebviewWindow,folder:&Path,source:&Path)->Result<()>{
     }
     Ok(())
 }
+// Map only single-root default Hydra snapshots onto existing files inside
+// the game folder explicitly selected by the user. Never use a cloud rawPath
+// as an OS destination, and never create/delete files during recovery.
+fn hydra_targets(root:&Path,local:&[PathBuf],manifest:&Value)->Result<Vec<PathBuf>>{
+    let variants=manifest["variants"].as_array().ok_or("Invalid Hydra variants")?;
+    let rows=manifest["files"].as_array().filter(|v|!v.is_empty()).ok_or("No Hydra save files")?;
+    if variants.len()!=1||variants[0]["kind"]!="default"{return Err("Hydra restore supports a single default save variant; export recovery for account-specific or multiple variants".into());}
+    let raw=rows[0]["rawPath"].as_str().ok_or("Invalid Hydra save root")?;
+    let mut matched=Vec::new();let mut seen=std::collections::HashSet::new();
+    for row in rows{
+        if row["rawPath"]!=raw||row["variantId"]!=variants[0]["variantId"]{return Err("Multiple Hydra save roots; export recovery instead".into());}
+        let relative=row["relativePath"].as_str().ok_or("Invalid Hydra relative path")?;
+        if relative.is_empty()||relative.contains(['\\',':'])||relative.split('/').any(|p|p.is_empty()||p=="."||p==".."){return Err("Unsafe Hydra relative path".into());}
+        if row["sizeBytes"].as_u64().is_none_or(|v|v>64*1024*1024){return Err("Hydra file exceeds 64 MB restore limit; export recovery instead".into());}
+        let mut candidates=local.iter().filter(|path|path.strip_prefix(root).ok().and_then(|p|p.to_str()).is_some_and(|p|{
+            let p=p.replace('\\',"/");
+            #[cfg(windows)]{p.eq_ignore_ascii_case(relative)}
+            #[cfg(not(windows))]{p==relative}
+        }));
+        let dst=candidates.next().ok_or("Save destination not recognized: create local saves first, or export recovery")?;
+        if candidates.next().is_some()||!seen.insert(dst.clone()){return Err("Ambiguous Hydra save destination".into());}
+        matched.push(dst.clone());
+    }
+    Ok(matched)
+}
+fn hydra_restore_stage(window:&WebviewWindow,folder:&Path,source:&Path)->Result<(tempfile::TempDir,Value,String,usize)>{
+    let root=save_dir(window,folder)?;let local=scan(&root)?;
+    let export:Value=serde_json::from_slice(&std::fs::read(source.join("manifest.json")).map_err(err)?).map_err(err)?;
+    if export["format"]!="krysta-hydra-recovery-v1"{return Err("Invalid Hydra recovery format".into());}
+    let manifest=&export["manifest"];let targets=hydra_targets(&root,&local,manifest)?;
+    let entries=export["entries"].as_array().filter(|v|v.len()==targets.len()).ok_or("Invalid Hydra recovery entries")?;
+    let rows=manifest["files"].as_array().ok_or("Invalid Hydra recovery manifest")?;
+    let stage=tempfile::tempdir().map_err(err)?;let mut files=Vec::new();
+    for (i,dst) in targets.iter().enumerate(){
+        let name=format!("{i:05}.saveblob");let row=&rows[i];
+        if entries[i]["name"]!=name||entries[i]["file"]!=*row{return Err("Hydra recovery entry mismatch".into());}
+        let data=std::fs::read(source.join(name)).map_err(err)?;
+        let hash=google::digest(&data);
+        if row["hash"]!=hash||row["sizeBytes"]!=data.len() as u64{return Err("Hydra recovery checksum mismatch".into());}
+        let name=i.to_string();std::fs::write(stage.path().join(&name),data).map_err(err)?;
+        let info=std::fs::symlink_metadata(dst).map_err(err)?;
+        if unsafe_link(&info)||!info.is_file()||info.len()>64*1024*1024||!std::fs::canonicalize(dst).map_err(err)?.starts_with(&root){return Err("Unsafe local restore target".into());}
+        let previous=google::digest(&std::fs::read(dst).map_err(err)?);
+        files.push(json!({"name":name,"original":dst.to_string_lossy(),"size":row["sizeBytes"],"sha256":hash,"previousSha256":previous}));
+    }
+    let out=json!({"id":uuid::Uuid::new_v4().to_string(),"createdAt":now(),"files":files});
+    std::fs::write(stage.path().join("manifest.json"),serde_json::to_vec(&out).map_err(err)?).map_err(err)?;
+    Ok((stage,export["summary"].clone(),rows[0]["rawPath"].as_str().unwrap_or("").to_owned(),targets.len()))
+}
+
 fn same_path(a:&Path,b:&Path)->bool{
     // Path is compared as data, never used to open a file from the manifest.
     #[cfg(windows)]{let a=a.to_string_lossy();let b=b.to_string_lossy();a.trim_start_matches(r"\\?\").eq_ignore_ascii_case(b.trim_start_matches(r"\\?\"))}
@@ -344,9 +395,22 @@ pub async fn handle(window:&WebviewWindow,state:&Backend,channel:&str,args:&[Val
         "krysta:cloud-restore"=>{
             no_game_running(state)?;
             let (key,game,cfg,folder)={let db=state.store.lock().map_err(err)?;let(k,g)=game(&db,args)?;let cfg=config(&db)?;let f=db.get(FOLDERS,&k)?;(k,g,cfg,f)};
-            if cfg["provider"]!="google"{return Err("Select Google Drive".into());}
             let folder=folder.as_str().ok_or("Choose the game's save folder first")?.to_owned();
             let id=arg(args,2)?.to_owned();let temp=tempfile::tempdir().map_err(err)?;
+            if cfg["provider"]=="hydra"{
+                let shop=arg(args,0)?;let object_id=arg(args,1)?;
+                let (source,identity)=crate::hydra_recovery::download(state,shop,object_id,&id,temp.path()).await?;
+                let win=window.clone();let target=folder.clone();
+                let (staged,summary,raw,count)=tauri::async_runtime::spawn_blocking(move||hydra_restore_stage(&win,Path::new(&target),&source)).await.map_err(err)??;
+                let win=window.clone();
+                let msg=format!("Przywrócić {count} istniejących plików zapisów Hydra Cloud?\\nFolder źródłowy w kopii: {raw}\\nWybrany folder lokalny: {folder}\\nZamknij grę przed kontynuacją. Krysta zachowa lokalną kopię bezpieczeństwa. Inne pliki nie zostaną zmienione.");
+                if !tauri::async_runtime::spawn_blocking(move||confirm(win,msg)).await.map_err(err)?{return Ok(json!(false));}
+                crate::hydra_recovery::check_current(state,shop,object_id,&summary,&identity).await?;
+                no_game_running(state)?;
+                let win=window.clone();tauri::async_runtime::spawn_blocking(move||restore_exact(&win,Path::new(&folder),staged.path())).await.map_err(err)??;
+                return Ok(json!(true));
+            }
+            if cfg["provider"]!="google"{return Err("Select Google Drive or Hydra Cloud".into());}
             state.google.export_snapshot(&keys(&game,&key),&id,temp.path()).await?;
             let source=temp.path().join(format!("Krysta-Recovery-{id}"));
             let win=window.clone();let msg="Przywrócić zapisy z tej kopii Google Drive? Zmienione pliki zostaną zastąpione wyłącznie w wybranym folderze zapisów. Krysta zachowa lokalną kopię bezpieczeństwa.".to_owned();
@@ -426,6 +490,16 @@ fn confirm(window:WebviewWindow,msg:String)->bool{
         assert!(manifests_equal(&a,&a));
         assert!(!manifests_equal(&a,&json!({"files":[{"original":"D:/game/save","size":1,"sha256":"abc"}]})));
         assert!(!manifests_equal(&a,&json!({"files":[{"original":"C:/game/save","size":1}]})));
+    }
+    #[test]fn hydra_restore_maps_only_existing_single_root_default_files(){
+        let root=Path::new("root");let local=vec![root.join("slot").join("save.dat"),root.join("other.dat")];
+        let mut m=json!({"variants":[{"kind":"default","variantId":"v"}],"files":[{"rawPath":"remote/path","relativePath":"slot/save.dat","variantId":"v","sizeBytes":4}]});
+        assert_eq!(hydra_targets(root,&local,&m).unwrap(),vec![local[0].clone()]);
+        m["files"][0]["relativePath"]=json!("../other.dat");assert!(hydra_targets(root,&local,&m).is_err());
+        m["files"][0]["relativePath"]=json!("missing.dat");assert!(hydra_targets(root,&local,&m).is_err());
+        m["files"][0]["relativePath"]=json!("slot/save.dat");m["variants"][0]["kind"]=json!("steam-account");assert!(hydra_targets(root,&local,&m).is_err());
+        m["variants"][0]["kind"]=json!("default");let mut other=m["files"][0].clone();other["rawPath"]=json!("different/root");m["files"].as_array_mut().unwrap().push(other);
+        assert!(hydra_targets(root,&local,&m).is_err());
     }
     #[test]fn bounded_scan_rejects_executables(){
         let temp=tempfile::tempdir().unwrap();let root=std::fs::canonicalize(temp.path()).unwrap();

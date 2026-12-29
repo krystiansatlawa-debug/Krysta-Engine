@@ -84,3 +84,7 @@ Optional automatic Google save-only copies of explicitly chosen folders on track
 ### Recording process-specific audio
 
 - Optional PCM game audio captured through Windows process loopback only for the verified foreground tracked game PID; audio encoder uses AAC, stereo 44.1 kHz. No system-wide audio or microphone fallback. Bounded buffer, timed against video capture timestamps, with silence for missing frames and explicit errors for activation/fatal read failures. Windows process-loopback support and real game audio/video synchronization require manual acceptance; microphone and replay buffer remain unported.
+
+### Manual Hydra Cloud restoration
+
+- Download and verify the active Hydra V2 snapshot in private temporary staging. The existing game synchronization popup and cloud panel allow explicit selection of a local game save directory, manual restoration after native confirmation, or recovery export. Only a single default variant with one raw save root and already-existing unambiguous relative files (64 MB per file) can be restored. Remote raw paths are displayed as context, never used as filesystem destinations; no file is created or deleted in the game folder. The previously observed local file hashes must still match after confirmation. The active cloud version and account are checked again before the existing rollback-capable restore transaction. Multi-root/account variants, missing files, cloud writes, automatic sync and real subscriber acceptance remain pending. The release gate is unchanged.

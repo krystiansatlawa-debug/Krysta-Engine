@@ -4,7 +4,7 @@ use crate::{Backend,hydra::Hydra};
 use serde::Serialize;
 use serde_json::{json,Value};
 use sha2::{Sha256,Digest};
-use std::{collections::{BTreeMap,BTreeSet},path::Path,io::Write};
+use std::{collections::{BTreeMap,BTreeSet},path::{Path,PathBuf},io::Write};
 use unicode_normalization::UnicodeNormalization;
 type Result<T>=std::result::Result<T,String>;
 const MAX_TOTAL:u64=1024*1024*1024;
@@ -101,7 +101,7 @@ fn download_url(value:&Value)->Result<reqwest::Url>{
         ![".amazonaws.com",".r2.cloudflarestorage.com",".blob.core.windows.net"].iter().any(|suffix|host.ends_with(*suffix)){return Err("Unsupported Hydra blob host".into());}
     Ok(u)
 }
-pub async fn export(state:&Backend,shop:&str,id:&str,version:&str,root:&Path)->Result<Value>{
+pub async fn download(state:&Backend,shop:&str,id:&str,version:&str,root:&Path)->Result<(PathBuf,(u64,String))>{
     let identity=owner(state).await?;
     let active=summary(state,shop,id,&identity).await?.ok_or("No active Hydra snapshot")?;
     if active["id"]!=version{return Err("Hydra snapshot has changed; reload history".into());}
@@ -134,7 +134,14 @@ pub async fn export(state:&Backend,shop:&str,id:&str,version:&str,root:&Path)->R
     let export=json!({"format":"krysta-hydra-recovery-v1","summary":active,"manifest":m,"entries":export_entries});
     std::fs::write(stage.path().join("manifest.json"),serde_json::to_vec_pretty(&export).map_err(err)?).map_err(err)?;
     let dest=root.join(format!("Krysta-Hydra-Recovery-{}",uuid::Uuid::new_v4()));
-    std::fs::rename(stage.path(),dest).map_err(err)?;Ok(json!(true))
+    std::fs::rename(stage.path(),&dest).map_err(err)?;Ok((dest,identity))
+}
+pub async fn export(state:&Backend,shop:&str,id:&str,version:&str,root:&Path)->Result<Value>{
+    download(state,shop,id,version,root).await?;Ok(json!(true))
+}
+pub async fn check_current(state:&Backend,shop:&str,id:&str,expected:&Value,identity:&(u64,String))->Result<()>{
+    let active=summary(state,shop,id,identity).await?.ok_or("Hydra snapshot disappeared")?;
+    if active["id"]!=expected["id"]||active["version"]!=expected["version"]||active["aggregateHash"]!=expected["aggregateHash"]{return Err("Hydra snapshot changed; reload history".into());}Ok(())
 }
 #[cfg(test)]mod tests{
     use super::*;
