@@ -143,10 +143,6 @@ async fn download_owned(state:&Backend,shop:&str,id:&str,version:&str,root:&Path
 pub async fn export(state:&Backend,shop:&str,id:&str,version:&str,root:&Path)->Result<Value>{
     download(state,shop,id,version,root).await?;Ok(json!(true))
 }
-pub async fn metadata(state:&Backend,shop:&str,id:&str)->Result<Option<(Value,Value)>>{
-    let identity=owner(state).await?;
-    metadata_owned(state,shop,id,&identity).await
-}
 pub async fn metadata_owned(state:&Backend,shop:&str,id:&str,identity:&(u64,String))->Result<Option<(Value,Value)>>{
     let Some(active)=summary(state,shop,id,identity).await? else{return Ok(None);};
     let version=text(&active,"id")?;
@@ -236,7 +232,7 @@ fn upload_jobs(proposal:&Value,response:&Value)->Result<(String,Vec<(reqwest::Ur
 // variants, missing files, or other roots require manual export/restore.
 fn replacement_proposal(proposal:&mut Value,active:&Value,manifest:&Value)->Result<bool>{
     let vs=array(manifest,"variants")?;let pvs=array(proposal,"variants")?;
-    if vs.len()!=1||pvs.len()!=1||vs[0]["kind"]!="default"||vs[0]["variantId"]!=pvs[0]["variantId"]{
+    if vs.len()!=1||pvs.len()!=1||vs[0]["kind"]!="default"||pvs[0]["kind"]!="default"||vs[0]["variantId"]!=pvs[0]["variantId"]{
         return Err("Hydra replacement requires the same default save variant".into());
     }
     let old=array(manifest,"files")?;let new=array(proposal,"files")?;
