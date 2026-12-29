@@ -354,6 +354,8 @@ contextBridge.exposeInMainWorld("electron", {
     ipcRenderer.invoke("krysta:cloud-restore", shop, id, version),
   krystaCloudBackup: (shop: string, id: string) =>
     ipcRenderer.invoke("krysta:cloud-backup", shop, id),
+  krystaCloudReplace: (shop: string, id: string, head: {id:string;version:number;aggregateHash:string}) =>
+    ipcRenderer.invoke("krysta:cloud-replace", shop, id, head),
   krystaFpsStatus: () => ipcRenderer.invoke("krysta:fps-status"),
   krystaSetFpsOutput: (output: "window" | "rtss") =>
     ipcRenderer.invoke("krysta:fps-set-output", output),

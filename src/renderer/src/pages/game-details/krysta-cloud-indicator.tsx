@@ -91,7 +91,7 @@ function KrystaCloudPopup({shop,objectId,status,onClose}:{shop:string;objectId:s
   const view=status&&status.state!=="native"?appearances[status.state]:null;
   const automaticEnabled=!!cfg?.autoBackup && selection?.effective.backupSaves!==false;
   const toggleAutomatic=async()=>{
-    if(!cfg?.autoBackup||provider!=="google"||!selection||toggleBusy)return;
+    if(!cfg?.autoBackup||(provider!=="google"&&!nativeHydra)||!selection||toggleBusy)return;
     setToggleBusy(true);setError(false);
     try{setSelection(await window.electron.krystaCloudGameSelection(shop,objectId,"backupSaves",!automaticEnabled));}
     catch{setError(true);}
@@ -110,12 +110,23 @@ function KrystaCloudPopup({shop,objectId,status,onClose}:{shop:string;objectId:s
   };
   const compareHydra=async()=>{
     if(!folder?.folder||busy)return;
-    setBusy(true);setError(false);setNotice("");
+    setBusy(true);setError(false);setNotice("");setComparison(null);
     try{
       const result=await window.electron.krystaCloudCompare(shop,objectId);
+      setComparison(result);
       setNotice(result.state==="same"?(pl?"Wybrany folder jest zgodny z aktywną kopią.":"Selected folder matches the active backup."):result.state==="different"?(pl?"Wykryto różnice w zapisach. Nie nadpisano żadnych plików.":"Save differences detected. No files overwritten."):result.state==="no-backup"?(pl?"Brak aktywnej kopii Hydra.":"No active Hydra backup."):(pl?"Nie można bezpiecznie dopasować folderu do tej kopii. Użyj eksportu odzyskiwania.":"Unable to safely map this backup to the folder. Use recovery export."));
     }catch{setError(true);}
     finally{setBusy(false);}
+  };
+  const replaceHydra=async()=>{
+    if(busy||!folder?.folder||comparison?.state!=="different"||!comparison.replacementAllowed||!comparison.hydraHead)return;
+    const head=comparison.hydraHead;
+    setBusy(true);setError(false);setNotice("");setComparison(null);
+    try{
+      const result=await window.electron.krystaCloudReplace(shop,objectId,head);
+      if(result.updated)setNotice((pl?"Kopia Hydra zaktualizowana i zweryfikowana. Poprzednia kopia: ":"Hydra backup updated and verified. Previous backup: ")+(result.backupFolder??""));
+    }catch(e){setError(true);setNotice(String(e));}
+    finally{setBusy(false);setHistoryRevision(v=>v+1);}
   };
   const firstHydraBackup=async()=>{
     if(!folder?.folder||busy||history===null||historyError||latestCloud)return;
@@ -130,7 +141,7 @@ function KrystaCloudPopup({shop,objectId,status,onClose}:{shop:string;objectId:s
   };
   const restoreHydra=async()=>{
     if(!latestCloud||!folder?.folder||busy)return;
-    setBusy(true);setError(false);setNotice("");
+    setBusy(true);setError(false);setNotice("");setComparison(null);
     try{
       if(await window.electron.krystaCloudRestore(shop,objectId,latestCloud.id))
         setNotice(pl?"Przywrócono istniejące zapisy. Poprzednie pliki zachowano w lokalnej kopii bezpieczeństwa.":"Existing saves restored. Previous files preserved in a local safety backup.");
@@ -210,11 +221,11 @@ function KrystaCloudPopup({shop,objectId,status,onClose}:{shop:string;objectId:s
   return <>
     <CloudSaveDialog visible={!showFiles&&!showScope} title={t("cloud_save_v2_modal_title")} description={providerName} onClose={onClose}>
         <div className="cloud-save-v2__modal">
-          {!nativeHydra&&<CloudSaveAutomaticToggle
+          {<CloudSaveAutomaticToggle
             title={toggleTitle}
             description={pl?"Synchronizuj zapisy gry automatycznie.":"Automatically synchronize game saves."}
             enabled={automaticEnabled}
-            disabled={!cfg?.autoBackup||provider!=="google"||!selection||toggleBusy||syncing}
+            disabled={!cfg?.autoBackup||(provider!=="google"&&!nativeHydra)||!selection||toggleBusy||syncing}
             hint={!cfg?.autoBackup?(pl?"Włącz automatyczną synchronizację w ustawieniach globalnych.":"Enable automatic synchronization in global settings."):undefined}
             onChange={()=>void toggleAutomatic()}
           />}
@@ -227,12 +238,13 @@ function KrystaCloudPopup({shop,objectId,status,onClose}:{shop:string;objectId:s
               {nativeHydra?(latestCloud?<span>{latestCloud.files} {pl?"plików":"files"}{latestCloud.sizeBytes!==undefined?" · "+formatBytes(latestCloud.sizeBytes):""}</span>:null):latestCloud?<CloudSaveSnapshotStats count={latestCloud.files} sizeBytes={latestCloud.sizeBytes} onOpen={()=>setShowFiles(true)}/>:<button type="button" className="cloud-save-v2__snapshot-stats cloud-save-v2__snapshot-stats--interactive" onClick={()=>setShowFiles(true)}>{t("cloud_save_v2_manage_save_locations")}</button>}
             </div>
           </>}>
-            {nativeHydra?<><p className="cloud-save-v2__partial-warning">{pl?"Hydra Cloud: pierwsza kopia, porównanie, eksport i ręczne przywracanie plików z jednego folderu. Nadpisywanie kopii w chmurze i automatyczna synchronizacja nie są dostępne.":"Hydra Cloud: first backup, comparison, export and manual restore of a single folder. Cloud overwrite and automatic sync are unavailable."}</p>
+            {nativeHydra?<><p className="cloud-save-v2__partial-warning">{pl?"Hydra Cloud: kopie i synchronizacja jednego folderu. Aktualizacja wymaga zgodnego zestawu zapisów; poprzednia kopia zostaje zachowana lokalnie.":"Hydra Cloud: single-folder backup and sync. Updates require compatible saves; the previous backup is retained locally."}</p>
               <Button theme="outline" disabled={busy} onClick={()=>setHistoryRevision(v=>v+1)}>{pl?"Odśwież kopię":"Refresh backup"}</Button>
               <Button theme="outline" disabled={busy||folderBusy} onClick={()=>void changeFolder("choose")}>{pl?"Wybierz folder zapisów":"Choose save folder"}</Button>
               {folder?.folder&&<p style={{overflowWrap:"anywhere",userSelect:"text"}}>{folder.folder}</p>}
               {scanError&&<p role="alert">{scanError}</p>}
               <Button theme="outline" disabled={busy||folderBusy||!folder?.folder} onClick={()=>void compareHydra()}>{pl?"Porównaj zapisy":"Compare saves"}</Button>
+              {comparison?.state==="different"&&comparison.replacementAllowed&&comparison.hydraHead&&<Button theme="primary" disabled={busy||folderBusy||!folder?.folder} onClick={()=>void replaceHydra()}>{pl?"Użyj lokalnych zapisów (z kopią bezpieczeństwa)":"Use local saves (with safety backup)"}</Button>}
               {!latestCloud&&history!==null&&!historyError&&<Button theme="primary" disabled={busy||folderBusy||!folder?.folder} onClick={()=>void firstHydraBackup()}>{pl?"Utwórz pierwszą kopię":"Create first backup"}</Button>}
               {latestCloud&&<><Button theme="primary" disabled={busy||folderBusy||!folder?.folder} onClick={()=>void restoreHydra()}>{pl?"Przywróć istniejące zapisy":"Restore existing saves"}</Button>
               <Button theme="outline" disabled={busy} onClick={()=>void exportRecovery()}>{pl?"Eksportuj kopię odzyskiwania":"Export recovery copy"}</Button></>}
@@ -240,7 +252,7 @@ function KrystaCloudPopup({shop,objectId,status,onClose}:{shop:string;objectId:s
               isLoading={!cfg} isSyncing={syncing} isGameRunning={false} progress={null}
               onSync={()=>void synchronize()} onOpenFileBrowser={()=>setShowFiles(true)} onResolveConflict={resolution=>void resolveConflict(resolution==="keep-local")}/>}
             {notice&&status?.state!=="synced"&&<p className="cloud-save-v2__partial-warning" role="status">{notice}</p>}
-            {provider!=="google"&&comparison?.state==="different"&&<>
+            {!nativeHydra&&provider!=="google"&&comparison?.state==="different"&&<>
               <p className="cloud-save-v2__partial-warning">{pl?"Wykryto konflikt zapisów. Wybierz właściwą wersję.":"Save conflict. Choose the correct version."}</p>
               <Button theme="outline" disabled={syncing||!comparison.localFiles} onClick={()=>void resolveConflict(true)}>{pl?"Użyj lokalnych zapisów":"Use local saves"}</Button>
               {comparison.version&&<Button theme="outline" disabled={syncing} onClick={()=>void resolveConflict(false)}>{pl?"Użyj zapisów z chmury":"Use cloud saves"}</Button>}

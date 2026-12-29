@@ -116,7 +116,7 @@ export function SettingsContextKrystaCloud() {
           <strong>{pl ? "Stan konfiguracji" : "Configuration status"}</strong>
           <p>{pl ? "Dostawca" : "Provider"}: {cfg?.provider === "google" ? "Google Drive" : cfg?.provider === "synology" ? "Synology Drive" : cfg?.provider === "local" ? (pl ? "Folder lokalny" : "Local folder") : cfg?.provider === "hydra" ? "Hydra Cloud" : "…"}</p>
           <p>{pl ? "Konfiguracja dostępu" : "Access configuration"}: {!cfg || ((cfg.provider==="google" || cfg.provider==="synology") && !accounts) ? (pl ? "Sprawdzanie…" : "Checking…") : cfg.provider==="hydra" ? (pl ? "Zarządzana przez Hydra" : "Managed by Hydra") : (cfg.provider==="google" ? accounts?.google : cfg.provider==="synology" ? accounts?.synology : !!cfg.folder) ? (pl ? "Skonfigurowana (nie oznacza testu połączenia)" : "Configured (not a connection test)") : (pl ? "Wymaga konfiguracji" : "Setup required")}</p>
-          <p>{pl ? "Automatyczne kopie po grze" : "Automatic backups after play"}: {cfg?.provider==="hydra" || !cfg ? "—" : cfg.autoBackup ? (pl ? "Włączone" : "Enabled") : (pl ? "Wyłączone" : "Disabled")}</p>
+          <p>{pl ? "Automatyczne kopie po grze" : "Automatic backups after play"}: {(cfg?.provider==="hydra" && !("__TAURI_INTERNALS__" in window)) || !cfg ? "—" : cfg.autoBackup ? (pl ? "Włączone" : "Enabled") : (pl ? "Wyłączone" : "Disabled")}</p>
           <p>{pl ? "Synchronizacja przed grą" : "Sync before play"}: {cfg?.provider==="google" || cfg?.provider==="synology" ? cfg.syncBeforeLaunch ? (pl ? "Włączona" : "Enabled") : (pl ? "Wyłączona" : "Disabled") : "—"}</p>
           <p>{pl ? "Zdjęcia / nagrania" : "Screenshots / recordings"}: {cfg?.provider==="google" ? [cfg.backupScreenshots,cfg.backupRecordings].map(v=>v?(pl?"Włączone":"Enabled"):(pl?"Wyłączone":"Disabled")).join(" / ") : "—"}</p>
           <Button theme="outline" disabled={busy} onClick={()=>{setBusy(true);setAccountError("");setError(false);void Promise.all([window.electron.krystaCloudConfig(),window.electron.krystaCloudAccountStatus()]).then(([c,a])=>{setCfg(c);setAccounts(a);}).catch(()=>setError(true)).finally(()=>setBusy(false));}}>{pl ? "Odśwież stan konfiguracji" : "Refresh configuration status"}</Button>
@@ -147,7 +147,11 @@ export function SettingsContextKrystaCloud() {
           </option>
         </select>
         {cfg?.provider === "hydra" ? (
-          <p>
+          "__TAURI_INTERNALS__" in window ? <>
+            <CheckboxField checked={cfg.autoBackup===true} disabled={busy} label={pl?"Automatyczna kopia po zakończeniu gry":"Automatic backup after game exit"} onChange={()=>void run(()=>window.electron.krystaCloudAuto(!cfg.autoBackup))}/>
+            <CheckboxField checked={cfg.syncBeforeLaunch===true} disabled={busy} label={pl?"Synchronizuj przed uruchomieniem gry":"Sync before game launch"} onChange={()=>void run(()=>window.electron.krystaCloudSyncBeforeLaunch(!cfg.syncBeforeLaunch))}/>
+            <p>{pl?"Najpierw utwórz lub porównaj zgodną kopię w wybranym folderze gry. Automatyzacja działa dla gier śledzonych przez Krystę i zatrzymuje się przy konflikcie.":"First create or compare a matching backup in a selected game folder. Automation applies to games tracked by Krysta and stops on conflicts."}</p>
+          </> : <p>
             {pl
               ? "Oryginalna usługa Hydra Cloud działa na dotychczasowych zasadach."
               : "Original Hydra Cloud maintains its existing rules."}

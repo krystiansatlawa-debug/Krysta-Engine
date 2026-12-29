@@ -381,6 +381,8 @@ declare global {
       createdAt?: string;
       localFiles: number;
       cloudFiles: number;
+      hydraHead?: {id:string;version:number;aggregateHash:string};
+      replacementAllowed?: boolean;
     }>;
     krystaCloudAccountStatus: () => Promise<{
       google: boolean;
@@ -659,6 +661,7 @@ declare global {
     ) => Promise<boolean>;
     krystaCloudRecoveryExport: (shop: string, id: string, version: string) => Promise<boolean>;
     krystaCloudBackup: (shop: string, id: string) => Promise<boolean>;
+    krystaCloudReplace: (shop:string,id:string,head:{id:string;version:number;aggregateHash:string})=>Promise<{updated:boolean;backupFolder?:string|null}>;
     krystaFpsStatus: () => Promise<{
       available: boolean;
       output: "window" | "rtss";

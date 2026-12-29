@@ -18,7 +18,7 @@ fn selection(db:&Store,cfg:&Value,key:Option<&str>)->Result<Value>{
     let global=json!({"backupSaves":cfg["backupSaves"]!=false,"backupAchievements":cfg["backupAchievements"]!=false,"backupScreenshots":cfg["backupScreenshots"]==true,"backupRecordings":cfg["backupRecordings"]==true,"backupSouvenirs":cfg["backupSouvenirs"]!=false,"backupArtwork":false});
     let overrides=match key{Some(k)=>db.get("nativeCloudOverrides",k)?.as_object().cloned().unwrap_or_default(),None=>serde_json::Map::new()};
     let mut effective=global.clone();
-    if cfg["provider"]=="google"{for(k,v)in &overrides{if KINDS.contains(&k.as_str())&&v.is_boolean(){effective[k]=v.clone();}}}
+    for(k,v)in &overrides{if (cfg["provider"]=="google"&&KINDS.contains(&k.as_str())||cfg["provider"]=="hydra"&&k=="backupSaves")&&v.is_boolean(){effective[k]=v.clone();}}
     effective["backupArtwork"]=json!(false);
     Ok(json!({"global":global,"overrides":overrides,"effective":effective}))
 }
@@ -278,10 +278,102 @@ fn set_receipt(state:&Backend,key:&str,manifest:&Value)->Result<()>{
     let identity=state.google.identity()?;let db=state.store.lock().map_err(err)?;
     db.put("nativeCloudReceipts",&receipt_key(&identity,key),&manifest["id"])
 }
+// Hydra receipts are scoped to a verified account, game and local folder.
+// They are never inferred from timestamps. Only verified matching snapshots
+// or explicitly committed updates can establish a baseline.
+fn hydra_receipt_key(identity:&str,key:&str,root:&Path)->String{
+    google::digest(format!("hydra-receipt-v1\0{identity}\0{key}\0{}",root.to_string_lossy()).as_bytes())
+}
+fn put_hydra_receipt(state:&Backend,identity:&str,key:&str,root:&Path,head:&Value)->Result<()>{
+    let db=state.store.lock().map_err(err)?;
+    db.put("nativeHydraReceipts",&hydra_receipt_key(identity,key,root),&json!({"id":head["id"],"version":head["version"],"aggregateHash":head["aggregateHash"]}))
+}
+fn get_hydra_receipt(state:&Backend,identity:&str,key:&str,root:&Path)->Result<Value>{
+    let db=state.store.lock().map_err(err)?;
+    db.get("nativeHydraReceipts",&hydra_receipt_key(identity,key,root))
+}
+fn hydra_backup_dir(window:&WebviewWindow)->Result<PathBuf>{
+    let app=window.path().app_data_dir().map_err(err)?;
+    std::fs::create_dir_all(&app).map_err(err)?;
+    let app=normal_dir(&app)?;
+    let backup=app.join("pre-cloud-update-backups");std::fs::create_dir_all(&backup).map_err(err)?;
+    let backup=normal_dir(&backup)?;
+    if !backup.starts_with(&app)||backup==app{return Err("Unsafe Hydra backup folder".into());}Ok(backup)
+}
+#[derive(Debug,PartialEq,Eq)]
+enum HydraPlan{Same,Push,Pull,Conflict}
+fn hydra_plan(receipt:&Value,active:&Value,local_hash:&Value)->HydraPlan{
+    if local_hash.as_str().is_none()||active["aggregateHash"].as_str().is_none(){return HydraPlan::Conflict;}
+    if local_hash==&active["aggregateHash"]{return HydraPlan::Same;}
+    if receipt["aggregateHash"].as_str().is_none()||receipt["id"].as_str().is_none()||receipt["id"]!=active["id"]{return HydraPlan::Conflict;}
+    let (Some(old),Some(current))=(receipt["version"].as_u64(),active["version"].as_u64())else{return HydraPlan::Conflict;};
+    if old==0||current<old{return HydraPlan::Conflict;}
+    if current==old&&receipt["aggregateHash"]==active["aggregateHash"]{return HydraPlan::Push;}
+    if current>old&&local_hash==&receipt["aggregateHash"]{return HydraPlan::Pull;}
+    HydraPlan::Conflict
+}
+async fn stage_hydra(window:&WebviewWindow,folder:&str)->Result<(PathBuf,String,tempfile::TempDir,Value)>{
+    let win=window.clone();let folder=folder.to_owned();
+    tauri::async_runtime::spawn_blocking(move||{
+        let root=save_dir(&win,Path::new(&folder))?;let raw=hydra_raw(&win,&root)?;let (temp,manifest)=stage(&win,&root)?;
+        Ok((root,raw,temp,manifest))
+    }).await.map_err(err)?
+}
+async fn hydra_auto(window:&WebviewWindow,state:&Backend,key:&str,game:&Value,folder:&str,before:bool)->Result<&'static str>{
+    use crate::hydra_recovery as hydra;
+    let shop=game["shop"].as_str().ok_or("Missing game shop")?;let id=game["objectId"].as_str().ok_or("Missing game id")?;
+    if !["steam","epic"].contains(&shop){return Ok("skipped");}
+    state.hydra.me().await?;
+    let identity=state.hydra.owner_scope().await.ok_or("Sign in to Hydra Cloud")?;
+    let Some((head,remote))=hydra::metadata_owned(state,shop,id,&identity).await? else{return Ok("skipped");};
+    let (root,raw,staged,local)=stage_hydra(window,folder).await?;
+    let (proposal,_,_)=hydra::build_proposal(shop,id,&raw,&root,staged.path(),&local).await?;
+    let names=proposal["files"].as_array().ok_or("Invalid local Hydra files")?.iter().filter_map(|v|v["relativePath"].as_str().map(str::to_owned)).collect::<Vec<_>>();
+    if !hydra::replacement_eligible(&head,&remote,shop,id,&raw,&names){return Err("SAVE_CONFLICT: Hydra save layout requires manual recovery".into());}
+    let receipt=get_hydra_receipt(state,&identity.1,key,&root)?;
+    match hydra_plan(&receipt,&head,&proposal["snapshotHash"]){
+        HydraPlan::Same=>{
+            hydra::check_current(state,shop,id,&head,&identity).await?;
+            put_hydra_receipt(state,&identity.1,key,&root,&head)?;Ok("skipped")
+        }
+        HydraPlan::Push if !before=>{
+            no_game_running(state)?;
+            let backup=hydra_backup_dir(window)?;
+            let (committed,path)=hydra::upload_update(state,shop,id,&raw,&root,staged.path(),&local,identity.clone(),&head,&backup).await?;
+            put_hydra_receipt(state,&identity.1,key,&root,&committed)?;
+            Ok(if path.is_some(){"saved"}else{"skipped"})
+        }
+        HydraPlan::Pull if before=>{
+            if names.len()!=remote["files"].as_array().map(Vec::len).unwrap_or(0){return Err("SAVE_CONFLICT: Hydra file set changed; restore manually".into());}
+            let temp=tempfile::tempdir().map_err(err)?;let version=head["id"].as_str().ok_or("Invalid Hydra snapshot")?;
+            let (source,download_identity)=hydra::download(state,shop,id,version,temp.path()).await?;
+            if download_identity!=identity{return Err("Hydra account changed".into());}
+            let win=window.clone();let folder_owned=folder.to_owned();
+            let (restore,downloaded,_,_)=tauri::async_runtime::spawn_blocking(move||hydra_restore_stage(&win,Path::new(&folder_owned),&source)).await.map_err(err)??;
+            hydra::selected_head(&downloaded,&head)?;
+            let (current_root,current_raw,current_stage,current_local)=stage_hydra(window,folder).await?;
+            let (current,_,_)=hydra::build_proposal(shop,id,&current_raw,&current_root,current_stage.path(),&current_local).await?;
+            if current_root!=root||current["snapshotHash"]!=proposal["snapshotHash"]{return Err("SAVE_CONFLICT: Local saves changed during download".into());}
+            hydra::check_current(state,shop,id,&head,&identity).await?;
+            no_game_running(state)?;
+            let win=window.clone();let folder_owned=folder.to_owned();
+            tauri::async_runtime::spawn_blocking(move||restore_exact(&win,Path::new(&folder_owned),restore.path())).await.map_err(err)??;
+            let (actual_root,actual_raw,actual_stage,actual_local)=stage_hydra(window,folder).await?;
+            let (actual,_,_)=hydra::build_proposal(shop,id,&actual_raw,&actual_root,actual_stage.path(),&actual_local).await?;
+            if actual_root!=root||actual["snapshotHash"]!=head["aggregateHash"]{return Err("Hydra restore could not be verified; local safety backup retained".into());}
+            hydra::check_current(state,shop,id,&head,&identity).await?;
+            put_hydra_receipt(state,&identity.1,key,&root,&head)?;
+            Ok("restored")
+        }
+        _=>Err("SAVE_CONFLICT: Hydra local and cloud saves require manual comparison or backup/restore".into())
+    }
+}
+
 pub async fn before_launch(window:&WebviewWindow,state:&Backend,key:&str)->Result<()>{
     let (cfg,game,folder,enabled)={let db=state.store.lock().map_err(err)?;let cfg=config(&db)?;let game=crate::library::game(&db,key)?;let folder=db.get(FOLDERS,key)?;let enabled=selection(&db,&cfg,Some(key))?["effective"]["backupSaves"]==true;(cfg,game,folder,enabled)};
-    if cfg["provider"]!="google"||cfg["syncBeforeLaunch"]!=true||!enabled{return Ok(());}
+    if !["google","hydra"].contains(&cfg["provider"].as_str().unwrap_or(""))||cfg["syncBeforeLaunch"]!=true||!enabled{return Ok(());}
     let Some(folder)=folder.as_str().map(str::to_owned)else{return Ok(());};
+    if cfg["provider"]=="hydra"{hydra_auto(window,state,key,&game,&folder,true).await?;return Ok(());}
     let win=window.clone();let (_temp,local)=tauri::async_runtime::spawn_blocking(move||stage(&win,Path::new(&folder))).await.map_err(err)??;
     if let Some(remote)=latest(state,&keys(&game,key)).await?{
         if !manifests_equal(&local,&remote){return Err("SAVE_CONFLICT: Lokalne i zdalne zapisy są różne. Wybierz kopię ręcznie przed uruchomieniem gry.".into());}
@@ -293,8 +385,9 @@ async fn auto_exit(window:&WebviewWindow,state:&Backend,key:&str)->Result<&'stat
     let _guard=state.cloud_busy.try_lock().map_err(|_|"Cloud operation already running")?;
     no_game_running(state)?;
     let (cfg,game,folder,enabled)={let db=state.store.lock().map_err(err)?;let cfg=config(&db)?;let game=crate::library::game(&db,key)?;let folder=db.get(FOLDERS,key)?;let enabled=selection(&db,&cfg,Some(key))?["effective"]["backupSaves"]==true;(cfg,game,folder,enabled)};
-    if cfg["provider"]!="google"||cfg["autoBackup"]!=true||!enabled{return Ok("skipped");}
+    if !["google","hydra"].contains(&cfg["provider"].as_str().unwrap_or(""))||cfg["autoBackup"]!=true||!enabled{return Ok("skipped");}
     let Some(folder)=folder.as_str().map(str::to_owned)else{return Ok("skipped");};
+    if cfg["provider"]=="hydra"{return hydra_auto(window,state,key,&game,&folder,false).await;}
     let win=window.clone();let (staged,manifest)=tauri::async_runtime::spawn_blocking(move||stage(&win,Path::new(&folder))).await.map_err(err)??;
     let keys=keys(&game,key);
     if let Some(remote)=latest(state,&keys).await?{
@@ -317,7 +410,7 @@ pub fn start_worker(app:tauri::AppHandle){
             tokio::time::sleep(std::time::Duration::from_secs(3)).await;
             let state=app.state::<Backend>();
             let current=match state.processes.lock(){Ok(p)=>p.owned_games().into_iter().map(|(key,_)|key).collect::<std::collections::HashSet<_>>(),Err(_)=>continue};
-            let auto=match state.store.lock(){Ok(db)=>config(&db).is_ok_and(|c|c["provider"]=="google"&&c["autoBackup"]==true),Err(_)=>false};
+            let auto=match state.store.lock(){Ok(db)=>config(&db).is_ok_and(|c|["google","hydra"].contains(&c["provider"].as_str().unwrap_or(""))&&c["autoBackup"]==true),Err(_)=>false};
             if auto{pending.extend(previous.difference(&current).cloned());}else{pending.clear();}
             previous=current;
             if !previous.is_empty()||!auto{continue;}
@@ -363,7 +456,7 @@ pub async fn handle(window:&WebviewWindow,state:&Backend,channel:&str,args:&[Val
             let key=if args.first().and_then(Value::as_str).is_some(){Some(game(&db,args)?.0)}else{None};
             if channel=="krysta:cloud-game-selection"{
                 let key=key.as_deref().ok_or("Missing game")?;let kind=arg(args,2)?;
-                if cfg["provider"]!="google"||!KINDS.contains(&kind){return Err("Invalid Google sync selection".into());}
+                if !(cfg["provider"]=="google"&&KINDS.contains(&kind)||cfg["provider"]=="hydra"&&kind=="backupSaves"){return Err("Invalid cloud sync selection".into());}
                 let value=args.get(3).ok_or("Missing sync selection")?;
                 let mut overrides=db.get("nativeCloudOverrides",key)?.as_object().cloned().unwrap_or_default();
                 if value.is_null(){overrides.remove(kind);}else if value.is_boolean(){overrides.insert(kind.to_owned(),value.clone());}else{return Err("Invalid sync selection".into());}
@@ -377,8 +470,13 @@ pub async fn handle(window:&WebviewWindow,state:&Backend,channel:&str,args:&[Val
             if !KINDS.contains(&field)&&field!="autoBackup"&&field!="syncBeforeLaunch"{return Err("Invalid cloud preference".into());}
             if enabled&&["autoBackup","syncBeforeLaunch"].contains(&field){
                 let current={let db=state.store.lock().map_err(err)?;config(&db)?};
-                if current["provider"]!="google"||state.google.status()?["google"]!=true{return Err("Connect Google Drive first".into());}
-                if field=="autoBackup"{
+                if current["provider"]=="hydra"{
+                    if state.hydra.me().await?.is_null()||state.hydra.owner_scope().await.is_none(){return Err("Sign in to Hydra Cloud first".into());}
+                    let win=window.clone();
+                    let message=if field=="autoBackup"{"Włączyć automatyczne kopie Hydra po zakończeniu śledzonej gry? Tylko po ręcznym utworzeniu lub porównaniu zgodnej kopii. Krysta zachowa poprzednią kopię lokalnie i przerwie operację przy konflikcie."}else{"Włączyć synchronizację Hydra przed uruchomieniem gry? Krysta przywróci tylko zgodny zestaw plików, jeśli lokalne zapisy nie zmieniły się od potwierdzonej kopii. Przy konflikcie wstrzyma uruchomienie. Zamknij gry uruchomione poza Krystą."};
+                    if !tauri::async_runtime::spawn_blocking(move||confirm(win,message.into())).await.map_err(err)?{return Ok(current);}
+                }else if current["provider"]!="google"||state.google.status()?["google"]!=true{return Err("Connect Google Drive first".into());}
+                else if field=="autoBackup"{
                     let win=window.clone();
                     let approved=tauri::async_runtime::spawn_blocking(move||confirm(win,"Włączyć automatyczne kopie wybranych folderów zapisów gier po zakończeniu rozgrywki? Krysta zachowa historię i zatrzyma się przy konflikcie. Kopie multimediów i osiągnięć nie są jeszcze automatyczne.".into())).await.map_err(err)?;
                     if !approved{return Ok(current);}
@@ -473,11 +571,14 @@ pub async fn handle(window:&WebviewWindow,state:&Backend,channel:&str,args:&[Val
             let (key,game,cfg,folder)={let db=state.store.lock().map_err(err)?;let(k,g)=game(&db,args)?;let cfg=config(&db)?;let f=db.get(FOLDERS,&k)?;(k,g,cfg,f)};
             if cfg["provider"]=="hydra"{
                 let folder=folder.as_str().ok_or("Choose the game's save folder first")?.to_owned();
-                let remote=crate::hydra_recovery::metadata(state,arg(args,0)?,arg(args,1)?).await?;
-                let win=window.clone();
-                return tauri::async_runtime::spawn_blocking(move||{
+                state.hydra.me().await?;
+                let identity=state.hydra.owner_scope().await.ok_or("Sign in to Hydra Cloud")?;
+                let shop=arg(args,0)?.to_owned();let id=arg(args,1)?.to_owned();
+                let remote=crate::hydra_recovery::metadata_owned(state,&shop,&id,&identity).await?;
+                let win=window.clone();let shop_copy=shop.clone();let id_copy=id.clone();
+                let (result,root,head)=tauri::async_runtime::spawn_blocking(move||{
                     let root=save_dir(&win,Path::new(&folder))?;let files=scan(&root)?;
-                    let Some((summary,manifest))=remote else{return Ok(json!({"state":"no-backup","localFiles":files.len(),"cloudFiles":0}));};
+                    let Some((summary,manifest))=remote else{return Ok((json!({"state":"no-backup","localFiles":files.len(),"cloudFiles":0}),root,Value::Null));};
                     let rows=manifest["files"].as_array().ok_or("Invalid Hydra manifest")?;
                     let comparison=match hydra_targets(&root,&files,&manifest){
                         Ok(targets)=>{
@@ -492,8 +593,16 @@ pub async fn handle(window:&WebviewWindow,state:&Backend,channel:&str,args:&[Val
                         },
                         Err(_)=>"unavailable",
                     };
-                    Ok(json!({"state":comparison,"localFiles":files.len(),"cloudFiles":rows.len(),"version":summary["id"],"createdAt":summary["updatedAt"]}))
-                }).await.map_err(err)?;
+                    let names=files.iter().map(|p|crate::hydra_recovery::relative_name(&root,p)).collect::<Result<Vec<_>>>();
+                    let eligible=if let (Ok(raw),Ok(names))=(hydra_raw(&win,&root),names){crate::hydra_recovery::replacement_eligible(&summary,&manifest,&shop_copy,&id_copy,&raw,&names)}else{false};
+                    let head=json!({"id":summary["id"],"version":summary["version"],"aggregateHash":summary["aggregateHash"]});
+                    Ok::<_,String>((json!({"state":comparison,"localFiles":files.len(),"cloudFiles":rows.len(),"version":summary["id"],"createdAt":summary["updatedAt"],"hydraHead":head,"replacementAllowed":eligible}),root,summary))
+                }).await.map_err(err)??;
+                if !head.is_null(){crate::hydra_recovery::check_current(state,&shop,&id,&head,&identity).await?;}
+                if result["state"]=="same"&&result["replacementAllowed"]==true{
+                    put_hydra_receipt(state,&identity.1,&key,&root,&head)?;
+                }
+                return Ok(result);
             }
             if cfg["provider"]!="google"{return Err("Select Google Drive or Hydra Cloud".into());}
             let folder=folder.as_str().ok_or("Choose the game's save folder first")?.to_owned();
@@ -509,6 +618,27 @@ pub async fn handle(window:&WebviewWindow,state:&Backend,channel:&str,args:&[Val
             let equal=manifests_equal(&local,remote);
             if equal{set_receipt(state,&key,remote)?;}
             Ok(json!({"state":if equal{"same"}else{"different"},"version":remote["id"],"createdAt":remote["createdAt"],"localFiles":files.len(),"cloudFiles":remote_files.len()}))
+        }
+        "krysta:cloud-replace"=>{
+            no_game_running(state)?;
+            let (key,_game,cfg,folder)={let db=state.store.lock().map_err(err)?;let(k,g)=game(&db,args)?;let cfg=config(&db)?;let f=db.get(FOLDERS,&k)?;(k,g,cfg,f)};
+            if cfg["provider"]!="hydra"{return Err("Select Hydra Cloud".into());}
+            let shop=arg(args,0)?;let id=arg(args,1)?;
+            let expected=args.get(2).filter(|v|v.is_object()).ok_or("Compare Hydra saves first")?;
+            state.hydra.me().await?;
+            let identity=state.hydra.owner_scope().await.ok_or("Sign in to Hydra Cloud")?;
+            let (head,_)=crate::hydra_recovery::metadata_owned(state,shop,id,&identity).await?.ok_or("No active Hydra snapshot")?;
+            crate::hydra_recovery::selected_head(&head,expected)?;
+            let folder=folder.as_str().ok_or("Choose the game's save folder first")?;
+            let (root,raw,staged,manifest)=stage_hydra(window,folder).await?;
+            let backup=hydra_backup_dir(window)?;
+            let win=window.clone();
+            let msg=format!("Zastąpić aktywną kopię Hydra Cloud (wersja {}) zapisami z wybranego folderu {}?\\nKrysta najpierw pobierze i zweryfikuje pełną poprzednią kopię w folderze {}. Jeśli brakuje choć jednego pliku z chmury albo jej wersja zmieni się, operacja zostanie przerwana.",head["version"],root.display(),backup.display());
+            if !tauri::async_runtime::spawn_blocking(move||confirm(win,msg)).await.map_err(err)?{return Ok(json!({"updated":false}));}
+            no_game_running(state)?;
+            let (committed,path)=crate::hydra_recovery::upload_update(state,shop,id,&raw,&root,staged.path(),&manifest,identity.clone(),&head,&backup).await?;
+            put_hydra_receipt(state,&identity.1,&key,&root,&committed)?;
+            Ok(json!({"updated":path.is_some(),"backupFolder":path.map(|p|p.to_string_lossy().to_string())}))
         }
         "krysta:cloud-list"|"krysta:cloud-backup"=>{
             let (key,game,cfg,folder)={let db=state.store.lock().map_err(err)?;let(k,g)=game(&db,args)?;let cfg=config(&db)?;let f=db.get(FOLDERS,&k)?;(k,g,cfg,f)};
@@ -528,7 +658,8 @@ pub async fn handle(window:&WebviewWindow,state:&Backend,channel:&str,args:&[Val
                 let msg=format!("Utworzyć pierwszą kopię Hydra Cloud z {} plików w folderze {}?\\nWybrane pliki zostaną przesłane do konta Hydra. Jeśli istnieje już kopia, operacja zostanie przerwana; Krysta nie nadpisze istniejącej kopii.",manifest["files"].as_array().unwrap().len(),root.display());
                 if !tauri::async_runtime::spawn_blocking(move||confirm(win,msg)).await.map_err(err)?{return Ok(json!(false));}
                 no_game_running(state)?;
-                crate::hydra_recovery::upload_first(state,shop,object_id,&raw,&root,staged.path(),&manifest,identity).await?;
+                let committed=crate::hydra_recovery::upload_first(state,shop,object_id,&raw,&root,staged.path(),&manifest,identity.clone()).await?;
+                put_hydra_receipt(state,&identity.1,&key,&root,&committed)?;
                 return Ok(json!(true));
             }
             if cfg["provider"]!="google"{return Err("Select Google Drive or Hydra Cloud".into());}
@@ -557,6 +688,16 @@ fn confirm(window:WebviewWindow,msg:String)->bool{
 }
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn hydra_auto_never_overwrites_divergent_or_unknown_baselines(){
+        let base=json!({"id":"same","version":1,"aggregateHash":"old"});
+        let next=json!({"id":"same","version":2,"aggregateHash":"new"});
+        assert_eq!(hydra_plan(&Value::Null,&base,&json!("old")),HydraPlan::Same);
+        assert_eq!(hydra_plan(&Value::Null,&base,&json!("changed")),HydraPlan::Conflict);
+        assert_eq!(hydra_plan(&base,&base,&json!("changed")),HydraPlan::Push);
+        assert_eq!(hydra_plan(&base,&next,&json!("old")),HydraPlan::Pull);
+        assert_eq!(hydra_plan(&base,&next,&json!("changed")),HydraPlan::Conflict);
+        let mut other=next.clone();other["id"]=json!("other");assert_eq!(hydra_plan(&base,&other,&json!("old")),HydraPlan::Conflict);
+    }
     #[test]fn config_and_game_overrides_are_persistent(){
         let db=Store::test_memory().unwrap();assert_eq!(config(&db).unwrap()["provider"],"hydra");
         let cfg=json!({"provider":"google","backupScreenshots":true});db.put(NS,"config",&cfg).unwrap();

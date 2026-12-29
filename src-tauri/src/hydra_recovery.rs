@@ -1,5 +1,5 @@
-// Read-only recovery from the original Hydra Cloud V2 protocol. No writes
-// to the remote active snapshot or game save paths are permitted here.
+// Original Hydra Cloud V2 protocol. Remote replacement requires an exact
+// verified active version, a complete local proposal and retained recovery.
 use crate::{Backend,hydra::Hydra};
 use serde::Serialize;
 use serde_json::{json,Value};
@@ -103,6 +103,9 @@ fn download_url(value:&Value)->Result<reqwest::Url>{
 }
 pub async fn download(state:&Backend,shop:&str,id:&str,version:&str,root:&Path)->Result<(PathBuf,(u64,String))>{
     let identity=owner(state).await?;
+    download_owned(state,shop,id,version,root,identity).await
+}
+async fn download_owned(state:&Backend,shop:&str,id:&str,version:&str,root:&Path,identity:(u64,String))->Result<(PathBuf,(u64,String))>{
     let active=summary(state,shop,id,&identity).await?.ok_or("No active Hydra snapshot")?;
     if active["id"]!=version{return Err("Hydra snapshot has changed; reload history".into());}
     let m=request(&state.hydra,"/profile/cloud-saves/snapshot-restore-manifest",json!({"snapshotId":version}),&identity).await?;
@@ -132,7 +135,8 @@ pub async fn download(state:&Backend,shop:&str,id:&str,version:&str,root:&Path)-
     let final_snapshot=summary(state,shop,id,&identity).await?.ok_or("Hydra snapshot disappeared")?;
     if final_snapshot["id"]!=active["id"]||final_snapshot["version"]!=active["version"]||final_snapshot["aggregateHash"]!=active["aggregateHash"]{return Err("Hydra snapshot changed during recovery".into());}
     let export=json!({"format":"krysta-hydra-recovery-v1","summary":active,"manifest":m,"entries":export_entries});
-    std::fs::write(stage.path().join("manifest.json"),serde_json::to_vec_pretty(&export).map_err(err)?).map_err(err)?;
+    let mut manifest_file=std::fs::OpenOptions::new().create_new(true).write(true).open(stage.path().join("manifest.json")).map_err(err)?;
+    manifest_file.write_all(&serde_json::to_vec_pretty(&export).map_err(err)?).map_err(err)?;manifest_file.sync_all().map_err(err)?;drop(manifest_file);
     let dest=root.join(format!("Krysta-Hydra-Recovery-{}",uuid::Uuid::new_v4()));
     std::fs::rename(stage.path(),&dest).map_err(err)?;Ok((dest,identity))
 }
@@ -141,27 +145,29 @@ pub async fn export(state:&Backend,shop:&str,id:&str,version:&str,root:&Path)->R
 }
 pub async fn metadata(state:&Backend,shop:&str,id:&str)->Result<Option<(Value,Value)>>{
     let identity=owner(state).await?;
-    let Some(active)=summary(state,shop,id,&identity).await? else{return Ok(None);};
+    metadata_owned(state,shop,id,&identity).await
+}
+pub async fn metadata_owned(state:&Backend,shop:&str,id:&str,identity:&(u64,String))->Result<Option<(Value,Value)>>{
+    let Some(active)=summary(state,shop,id,identity).await? else{return Ok(None);};
     let version=text(&active,"id")?;
-    let manifest=request(&state.hydra,"/profile/cloud-saves/snapshot-restore-manifest",json!({"snapshotId":version}),&identity).await?;
+    let manifest=request(&state.hydra,"/profile/cloud-saves/snapshot-restore-manifest",json!({"snapshotId":version}),identity).await?;
     manifest_matches(&manifest,&active,shop,id)?;
-    check_current(state,shop,id,&active,&identity).await?;
+    check_current(state,shop,id,&active,identity).await?;
     Ok(Some((active,manifest)))
 }
 pub async fn check_current(state:&Backend,shop:&str,id:&str,expected:&Value,identity:&(u64,String))->Result<()>{
     let active=summary(state,shop,id,identity).await?.ok_or("Hydra snapshot disappeared")?;
     if active["id"]!=expected["id"]||active["version"]!=expected["version"]||active["aggregateHash"]!=expected["aggregateHash"]{return Err("Hydra snapshot changed; reload history".into());}Ok(())
 }
-// Manual creation of the FIRST active snapshot only. The original protocol's
-// baseVersion=0 prevents replacing a pre-existing remote snapshot. No deletion,
-// merge or overwrite of active Hydra snapshots is implemented by this path.
+// Default-variant proposal. For replacement the verified active version and
+// all existing remote file identities must be retained; deletion is forbidden.
 #[derive(Serialize)]
 #[serde(rename_all="camelCase")]
 struct DefaultVariantIdentity<'a>{variant_id_version:u32,shop:&'a str,object_id:&'a str,kind:&'a str}
 fn default_variant_id(shop:&str,id:&str)->Result<String>{
     Ok(format!("{:x}",Sha256::digest(serde_json::to_vec(&DefaultVariantIdentity{variant_id_version:1,shop,object_id:id,kind:"default"}).map_err(err)?)))
 }
-fn relative_name(root:&Path,path:&Path)->Result<String>{
+pub(crate) fn relative_name(root:&Path,path:&Path)->Result<String>{
     let relative=path.strip_prefix(root).map_err(|_|"File outside chosen save directory")?.to_str().ok_or("Non-Unicode save path")?.replace('\\',"/").nfc().collect::<String>();
     if relative.is_empty()||relative.len()>4096||relative.chars().any(char::is_control)||relative.contains([':', '<','>','*','?','[',']','{','}'])||
         relative.split('/').any(|p|p.is_empty()||p=="."||p==".."||p.ends_with(['.',' '])){return Err("Unsupported Hydra relative path".into());}
@@ -225,11 +231,49 @@ fn upload_jobs(proposal:&Value,response:&Value)->Result<(String,Vec<(reqwest::Ur
     }
     Ok((pending,jobs))
 }
-pub async fn upload_first(state:&Backend,shop:&str,id:&str,raw:&str,root:&Path,stage:&Path,local:&Value,identity:(u64,String))->Result<()>{
-    if state.hydra.owner_scope().await.as_ref()!=Some(&identity){return Err("Hydra account changed".into());}
-    if summary(state,shop,id,&identity).await?.is_some(){return Err("Hydra already has an active snapshot; compare or restore it instead. Overwrite is disabled.".into());}
+// Caller may only replace the same single default portable root with a
+// complete superset of existing file identities. Case changes, account
+// variants, missing files, or other roots require manual export/restore.
+fn replacement_proposal(proposal:&mut Value,active:&Value,manifest:&Value)->Result<bool>{
+    let vs=array(manifest,"variants")?;let pvs=array(proposal,"variants")?;
+    if vs.len()!=1||pvs.len()!=1||vs[0]["kind"]!="default"||vs[0]["variantId"]!=pvs[0]["variantId"]{
+        return Err("Hydra replacement requires the same default save variant".into());
+    }
+    let old=array(manifest,"files")?;let new=array(proposal,"files")?;
+    if old.is_empty()||new.is_empty(){return Err("Hydra replacement requires existing save files".into());}
+    let mut keys=BTreeSet::new();for row in new{if !keys.insert(key(row)?){return Err("Duplicate Hydra save path".into());}}
+    for row in old{if !keys.contains(&key(row)?){return Err("Hydra replacement would remove a cloud file or change its save root; export recovery instead".into());}}
+    if !manifest["customPathRawPaths"].is_null()&&manifest["customPathRawPaths"]!=proposal["customPathRawPaths"]{return Err("Hydra custom save root changed".into());}
+    let version=number(active,"version")?;if version==0||version==u64::MAX{return Err("Invalid Hydra base version".into());}
+    let changed=active["aggregateHash"]!=proposal["snapshotHash"];
+    proposal["baseVersion"]=json!(version);Ok(changed)
+}
+pub fn replacement_eligible(active:&Value,manifest:&Value,shop:&str,id:&str,raw:&str,relative_names:&[String])->bool{
+    let Ok(variant)=default_variant_id(shop,id)else{return false;};
+    let mut proposal=json!({"variants":[{"variantId":variant,"kind":"default"}],"customPathRawPaths":[raw],
+        "files":relative_names.iter().map(|name|json!({"variantId":variant,"rawPath":raw,"relativePath":name})).collect::<Vec<_>>(),
+        "snapshotHash":active["aggregateHash"]});
+    replacement_proposal(&mut proposal,active,manifest).is_ok()
+}
+pub fn selected_head(active:&Value,expected:&Value)->Result<()>{
+    if text(expected,"id")?!=text(active,"id")?||number(expected,"version")?!=number(active,"version")?||hash(expected,"aggregateHash")?!=hash(active,"aggregateHash")?{
+        return Err("SAVE_CONFLICT: Hydra cloud changed since comparison; compare again".into());
+    }Ok(())
+}
+async fn expect_head(state:&Backend,shop:&str,id:&str,identity:&(u64,String),previous:Option<&Value>)->Result<()>{
+    let current=summary(state,shop,id,identity).await?;
+    match (current,previous){
+        (None,None)=>Ok(()),
+        (Some(active),Some(previous))=>selected_head(&active,previous),
+        _=>Err("SAVE_CONFLICT: Hydra snapshot changed; compare again".into())
+    }
+}
+pub(crate) async fn build_proposal(shop:&str,id:&str,raw:&str,root:&Path,stage:&Path,local:&Value)->Result<(Value,BTreeMap<(String,String,String),String>,u64)>{
     let input=(shop.to_owned(),id.to_owned(),raw.to_owned(),root.to_path_buf(),stage.to_path_buf(),local.clone());
-    let (proposal,sources,total)=tauri::async_runtime::spawn_blocking(move||first_proposal(&input.0,&input.1,&input.2,&input.3,&input.4,&input.5)).await.map_err(err)??;
+    tauri::async_runtime::spawn_blocking(move||first_proposal(&input.0,&input.1,&input.2,&input.3,&input.4,&input.5)).await.map_err(err)?
+}
+async fn commit_proposal(state:&Backend,shop:&str,id:&str,stage:&Path,identity:(u64,String),proposal:Value,sources:BTreeMap<(String,String,String),String>,total:u64,previous:Option<&Value>)->Result<Value>{
+    expect_head(state,shop,id,&identity,previous).await?;
     let prepare=state.hydra.call_owned(&json!({"method":"post","url":"/profile/cloud-saves/prepare-snapshot","data":proposal,"options":{"needsAuth":true,"needsSubscription":true}}),&identity).await?;
     let (pending,jobs)=upload_jobs(&proposal,&prepare)?;
     let client=reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(std::time::Duration::from_secs(120)).build().map_err(|_|"Cannot create upload client")?;
@@ -241,18 +285,55 @@ pub async fn upload_first(state:&Backend,shop:&str,id:&str,raw:&str,root:&Path,s
         let response=client.put(url).header("Content-Length",size).header("x-amz-checksum-sha256",checksum).body(data).send().await.map_err(|_|"Hydra blob upload failed")?;
         if !response.status().is_success(){return Err("Hydra blob upload HTTP error".into());}
     }
-    if summary(state,shop,id,&identity).await?.is_some(){return Err("Hydra snapshot created elsewhere; refusing overwrite".into());}
+    expect_head(state,shop,id,&identity,previous).await?;
     let committed=state.hydra.call_owned(&json!({"method":"post","url":"/profile/cloud-saves/commit-snapshot","data":{"pendingSnapshotId":pending},"options":{"needsAuth":true,"needsSubscription":true}}),&identity).await?;
     let active=summary(state,shop,id,&identity).await?.ok_or("Hydra commit could not be verified; reload history")?;
-    if committed["version"]!=1||committed["snapshotId"]!=active["id"]||active["version"]!=1||committed["aggregateHash"]!=proposal["snapshotHash"]||active["aggregateHash"]!=proposal["snapshotHash"]||
+    let next=number(&proposal,"baseVersion")?.checked_add(1).ok_or("Hydra snapshot version overflow")?;
+    if committed["version"]!=next||committed["snapshotId"]!=active["id"]||active["version"]!=next||
+        previous.is_some_and(|p|p["id"]!=active["id"])||committed["aggregateHash"]!=proposal["snapshotHash"]||active["aggregateHash"]!=proposal["snapshotHash"]||
         committed["fileCount"]!=proposal["files"].as_array().unwrap().len() as u64||active["fileCount"]!=committed["fileCount"]||committed["totalSizeBytes"]!=total||active["totalSizeBytes"]!=total{
         return Err("Hydra commit could not be verified; reload history before retrying".into());
     }
-    Ok(())
+    Ok(active)
+}
+pub async fn upload_first(state:&Backend,shop:&str,id:&str,raw:&str,root:&Path,stage:&Path,local:&Value,identity:(u64,String))->Result<Value>{
+    expect_head(state,shop,id,&identity,None).await?;
+    let (proposal,sources,total)=build_proposal(shop,id,raw,root,stage,local).await?;
+    commit_proposal(state,shop,id,stage,identity,proposal,sources,total,None).await
+}
+pub async fn upload_update(state:&Backend,shop:&str,id:&str,raw:&str,root:&Path,stage:&Path,local:&Value,identity:(u64,String),expected:&Value,backup_root:&Path)->Result<(Value,Option<PathBuf>)>{
+    let (active,manifest)=metadata_owned(state,shop,id,&identity).await?.ok_or("No active Hydra snapshot")?;
+    selected_head(&active,expected)?;
+    let (mut proposal,sources,total)=build_proposal(shop,id,raw,root,stage,local).await?;
+    if !replacement_proposal(&mut proposal,&active,&manifest)?{return Ok((active,None));}
+    // Keep an independently downloaded, checksum-verified copy of the exact
+    // old active snapshot on disk before requesting any remote mutation.
+    let old_id=text(&active,"id")?;
+    let (backup,backup_identity)=download_owned(state,shop,id,old_id,backup_root,identity.clone()).await?;
+    if backup_identity!=identity{return Err("Hydra account changed".into());}
+    let exported:Value=serde_json::from_slice(&std::fs::read(backup.join("manifest.json")).map_err(err)?).map_err(err)?;
+    selected_head(&exported["summary"],&active)?;
+    let result=commit_proposal(state,shop,id,stage,identity,proposal,sources,total,Some(&active)).await;
+    let committed=result.map_err(|e|format!("{e}. Previous cloud backup preserved at {}",backup.display()))?;
+    Ok((committed,Some(backup)))
 }
 
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn replacement_refuses_missing_remote_path_changed_root_and_stale_head(){
+        let variant=default_variant_id("steam","620").unwrap();
+        let raw="<custom><windows><winDocuments>/Game";
+        let a=json!({"id":"snapshot","version":4,"aggregateHash":"a".repeat(64)});
+        let v=json!({"variantId":variant,"kind":"default"});
+        let f=json!({"variantId":variant,"rawPath":raw,"relativePath":"save.dat"});
+        let m=json!({"variants":[v],"files":[f],"customPathRawPaths":[raw]});
+        let mut p=json!({"variants":[v],"files":[f],"customPathRawPaths":[raw],"snapshotHash":"b".repeat(64),"baseVersion":0});
+        assert!(replacement_proposal(&mut p,&a,&m).unwrap());assert_eq!(p["baseVersion"],4);
+        let mut bad=p.clone();bad["files"][0]["relativePath"]=json!("new.dat");assert!(replacement_proposal(&mut bad,&a,&m).is_err());
+        bad=p.clone();bad["files"][0]["rawPath"]=json!("other");assert!(replacement_proposal(&mut bad,&a,&m).is_err());
+        bad=p.clone();bad["variants"][0]["kind"]=json!("steam-account");assert!(replacement_proposal(&mut bad,&a,&m).is_err());
+        assert!(selected_head(&a,&a).is_ok());let mut stale=a.clone();stale["version"]=json!(3);assert!(selected_head(&a,&stale).is_err());
+    }
     #[test]fn first_snapshot_payload_preserves_original_protocol_hash_and_source(){
         let local=tempfile::tempdir().unwrap();let root=std::fs::canonicalize(local.path()).unwrap();
         let stage=tempfile::tempdir().unwrap();let source=root.join("slot.dat");
