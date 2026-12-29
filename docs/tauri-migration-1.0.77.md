@@ -72,3 +72,7 @@ Optional automatic Google save-only copies of explicitly chosen folders on track
 ### Steam local guest achievement milestone
 
 - Reads Steam's currently active Windows user's own legacy librarycache in guest mode, with bounded reads, reparse-point rejection, explicit unlock flags and dates, identity rechecks, and case-insensitive deduplication. No Steam account credentials or other account files are read; nothing is written to Steam or Hydra. Authenticated Hydra views remain isolated. Guest capture watches valid local snapshots only, establishes a baseline and refuses stale historical unlocks. Steam cache availability/refresh is controlled by Steam; native Steam account linking, direct API sync and uploading achievements to Hydra are still pending.
+
+### Native XInput shortcuts
+
+- Historic multimedia controller bindings are validated and used for screenshots and recording start/stop on Windows XInput controllers, including triggers. Inputs are checked only while an owned game is in the foreground; held buttons do not trigger when focus first enters that game. The original default screenshot combo Back + L3 is preserved. If screenshot and recording both trigger simultaneously, screenshot wins. No physical gamepad acceptance test has been performed; non-XInput controllers, replay, and audio remain unported.

@@ -27,8 +27,9 @@ fn normalize(v:&Value)->Result<Value>{
     let codec=v["codec"].as_str().filter(|s|["auto","avc","hevc","av1"].contains(s)).ok_or("Invalid recording codec")?;
     let hotkey=v["hotkey"].as_str().filter(|s|["","F9","Alt+F9","Control+Shift+F9","Control+Shift+F8"].contains(s)).ok_or("Invalid recording shortcut")?;
     let combo=v["controllerCombo"].as_array().ok_or("Invalid controller combo")?;
-    if s["enabled"]==true&&(s["audio"]==true||s["microphone"]==true||s["preSeconds"]!=0||s["hardwareOnly"]==true||codec=="av1"||!combo.is_empty()){
-        return Err("Native capture currently supports silent H.264/HEVC clips and keyboard shortcuts; audio, microphone, instant replay, AV1, hardware-only selection and gamepad are not verified".into());
+    if !combo.is_empty()&&combo_mask(&v["controllerCombo"]).is_none(){return Err("Invalid controller combo".into());}
+    if s["enabled"]==true&&(s["audio"]==true||s["microphone"]==true||s["preSeconds"]!=0||s["hardwareOnly"]==true||codec=="av1"){
+        return Err("Native capture currently supports silent H.264/HEVC clips; audio, microphone, instant replay, AV1 and hardware-only selection are not verified".into());
     }
     s["codec"]=json!(codec);s["hotkey"]=json!(hotkey);s["controllerCombo"]=json!(combo);
     s["hotkeyVersion"]=json!(1);s["encoderPreferenceVersion"]=json!(1);Ok(s)
@@ -66,7 +67,7 @@ pub fn handle(window:&WebviewWindow,state:&Backend,channel:&str,args:&[Value])->
     let app=window.app_handle();let owner=owner(state);
     let db=state.store.lock().map_err(err)?;
     match channel{
-        "getScreenshotInputStatus"=>Ok(json!({"active":cfg!(windows)&&!state.processes.try_lock().ok().is_none_or(|p|p.rows().as_array().is_none_or(|a|a.is_empty())),"keyboardBackend":if cfg!(windows){"windows-key-state"}else{"unavailable"},"gamepadBackend":"unavailable","hint":"gamepad_unavailable"})),
+        "getScreenshotInputStatus"=>Ok(json!({"active":cfg!(windows)&&!state.processes.try_lock().ok().is_none_or(|p|p.rows().as_array().is_none_or(|a|a.is_empty())),"keyboardBackend":if cfg!(windows){"windows-key-state"}else{"unavailable"},"gamepadBackend":if cfg!(windows){"xinput"}else{"unavailable"},"hint":if cfg!(windows){Value::Null}else{json!("gamepad_unavailable")}})),
         "getScreenshotsFolderPath"|"getScreenshotsPath"=>Ok(json!(root(app,false)?.to_string_lossy())),
         "openScreenshotsFolder"=>{open::that(root(app,false)?).map_err(err)?;Ok(Value::Null)},
         "getLocalScreenshots"|"getLocalScreenshotsForGame"|"countLocalScreenshotFilesForGame"=>{
@@ -115,11 +116,28 @@ pub fn handle(window:&WebviewWindow,state:&Backend,channel:&str,args:&[Value])->
 }
 pub fn validate_preference(key:&str,v:&Value)->bool{
     match key{
-        "screenshotsEnabled"|"achievementScreenshotEnabled"|"hideCommunityScreenshots"|"showSensitiveScreenshots"=>v.is_boolean(),
+        "screenshotsEnabled"|"achievementScreenshotEnabled"|"hideCommunityScreenshots"|"showSensitiveScreenshots"|"screenshotGamepadEnabled"=>v.is_boolean(),
+        "screenshotGamepadCombo"=>combo_mask(v).is_some(),
         "screenshotHotkey"=>v.is_object()&&v["key"].as_str().is_some_and(|s|keycode(s).is_some())&&["ctrl","alt","shift"].iter().all(|k|v[*k].is_boolean()),
         "screenshotDefaultVisibility"=>v.as_str().is_some_and(|s|["PUBLIC","FRIENDS","PRIVATE"].contains(&s)),
         _=>false
     }
+}
+// The historic controller button identifiers map directly to XInput.
+fn button_mask(name:&str)->Option<u32>{
+    Some(match name{"a"=>0x1000,"b"=>0x2000,"x"=>0x4000,"y"=>0x8000,"lb"=>0x100,"rb"=>0x200,
+        "lt"=>0x10000,"rt"=>0x20000,"back"=>0x20,"start"=>0x10,"ls"=>0x40,"rs"=>0x80,
+        "dpadUp"=>1,"dpadDown"=>2,"dpadLeft"=>4,"dpadRight"=>8,_=>return None})
+}
+fn combo_mask(value:&Value)->Option<u32>{
+    let list=value.as_array()?;
+    if list.is_empty()||list.len()>16{return None;}
+    let mut mask=0u32;
+    for button in list{mask|=button_mask(button.as_str()?)?;}
+    (mask.count_ones()<=4).then_some(mask)
+}
+fn pad_mask(buttons:u16,left:u8,right:u8)->u32{
+    (buttons as u32 & 0xF3FF)|(if left>=128{0x10000}else{0})|(if right>=128{0x20000}else{0})
 }
 fn keycode(key:&str)->Option<i32>{
     if let Some(n)=key.strip_prefix('F').and_then(|s|s.parse::<i32>().ok()).filter(|n|(1..=24).contains(n)){return Some(0x6f+n);}
@@ -185,6 +203,18 @@ mod native{
         if s.is_empty(){return false;}
         hotkey(&json!({"key":s.split('+').last().unwrap_or("F9"),"ctrl":s.contains("Control"),"alt":s.contains("Alt"),"shift":s.contains("Shift")}))
     }
+    fn pads()->Vec<u32>{
+        use windows_sys::Win32::UI::Input::XboxController::{XInputGetState,XINPUT_STATE};
+        (0..4).filter_map(|index|{
+            let mut state:XINPUT_STATE=unsafe{std::mem::zeroed()};
+            if unsafe{XInputGetState(index,&mut state)}!=0{return None;}
+            let p=state.Gamepad;
+            Some(pad_mask(p.wButtons,p.bLeftTrigger,p.bRightTrigger))
+        }).collect()
+    }
+    fn pad_pressed(pads:&[u32],combo:Option<u32>)->bool{
+        combo.is_some_and(|mask|mask!=0&&pads.contains(&mask))
+    }
     pub fn foreground(app:&AppHandle)->Option<(Window,String,Value)>{
         let win=Window::foreground().ok()?;
         if !win.is_valid(){return None;}
@@ -237,15 +267,20 @@ mod native{
     pub fn run(app:AppHandle){
         std::thread::spawn(move||{
             let(mut prev_shot,mut prev_record)=(false,false);
+            let mut last_game:Option<String>=None;
             loop{
                 std::thread::sleep(Duration::from_millis(50));
                 let state=app.state::<Backend>();
-                let Some((_win,key,game))=foreground(&app)else{prev_shot=false;prev_record=false;continue;};
+                let Some((_win,key,game))=foreground(&app)else{last_game=None;prev_shot=false;prev_record=false;continue;};
                 let (prefs,record)=match state.store.lock(){Ok(db)=>(db.get("","userPreferences").unwrap_or(Value::Null),config(&db).unwrap_or(Value::Null)),Err(_)=>continue};
-                let shot=prefs["screenshotsEnabled"]!=false&&hotkey(&prefs["screenshotHotkey"]);
-                let rec=record["enabled"]==true&&record_key(record["hotkey"].as_str().unwrap_or("F9"));
+                let samples=pads();
+                let screenshot_combo=if prefs["screenshotGamepadCombo"].is_null(){Some(0x20|0x40)}else{combo_mask(&prefs["screenshotGamepadCombo"])};
+                let shot=prefs["screenshotsEnabled"]!=false&&(hotkey(&prefs["screenshotHotkey"])||prefs["screenshotGamepadEnabled"]!=false&&pad_pressed(&samples,screenshot_combo));
+                let rec=record["enabled"]==true&&(record_key(record["hotkey"].as_str().unwrap_or("F9"))||pad_pressed(&samples,combo_mask(&record["controllerCombo"])));
+                // Don't trigger if a previously-held binding enters foreground with the game.
+                if last_game.as_deref()!=Some(key.as_str()){last_game=Some(key.clone());prev_shot=shot;prev_record=rec;continue;}
                 if shot&&!prev_shot{launch(app.clone(),key.clone(),game.clone(),false,false,String::new());}
-                if rec&&!prev_record{
+                if rec&&!prev_record&&!(shot&&!prev_shot){
                     if state.media.recording.load(Ordering::Acquire){state.media.stop.store(true,Ordering::Release);}
                     else{launch(app.clone(),key,game,true,true,"Manual recording".into());}
                 }
@@ -269,6 +304,14 @@ pub fn on_achievement(app:AppHandle,key:&str,title:&str){
 }
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn gamepad_mapping_and_validation(){
+        assert_eq!(combo_mask(&json!(["back","ls"])),Some(0x60));
+        assert_eq!(combo_mask(&json!(["lt","rt","a"])),Some(pad_mask(0x1000,128,255)));
+        assert_ne!(pad_mask(0x1000,127,255),0x31000);
+        assert!(combo_mask(&json!(["a","b","x","y","lb"])).is_none());
+        assert!(combo_mask(&json!(["unsupported"])).is_none());
+        assert!(combo_mask(&json!([])).is_none());
+    }
     #[test]fn capture_requires_supported_settings_and_explicit_keys(){
         assert_eq!(keycode("F10"),Some(0x79));assert!(keycode("Escape").is_none());
         let db=Store::test_memory().unwrap();let mut cfg=config(&db).unwrap();cfg["enabled"]=json!(true);
