@@ -44,6 +44,7 @@ function KrystaCloudPopup({shop,objectId,status,onClose}:{shop:string;objectId:s
   const [notice,setNotice]=useState("");
   const [error,setError]=useState(false);
   const [comparison,setComparison]=useState<Awaited<ReturnType<typeof window.electron.krystaCloudCompare>>|null>(null);
+  const nativeHydra = "__TAURI_INTERNALS__" in window && (status?.provider ?? cfg?.provider) === "hydra" && (shop==="steam"||shop==="epic");
   useEffect(()=>{
     let active=true;
     let running=false, nextScan=0, forceScan=scanRevision>0;
@@ -70,10 +71,11 @@ function KrystaCloudPopup({shop,objectId,status,onClose}:{shop:string;objectId:s
         else if(active)setScanError(String(e).replace(/^Error: Error invoking remote method '[^']+': Error: /,""));
       }finally{running=false;if(active)setScanning(false);}
     };
+    if(nativeHydra)return()=>{active=false;};
     void refresh();
     const timer=setInterval(()=>void refresh(),1500);
     return()=>{active=false;clearInterval(timer);};
-  },[shop,objectId,scanRevision]);
+  },[shop,objectId,scanRevision,nativeHydra]);
   useEffect(()=>{
     let active=true;
     void window.electron.krystaCloudList(shop,objectId).then(value=>{
@@ -94,6 +96,15 @@ function KrystaCloudPopup({shop,objectId,status,onClose}:{shop:string;objectId:s
   };
   const latestCloud=history?.filter(entry=>"location" in entry && (entry.location==="cloud"||entry.location==="both"))
     .sort((a,b)=>Date.parse(b.createdAt)-Date.parse(a.createdAt))[0];
+  const exportRecovery=async()=>{
+    if(!latestCloud||busy)return;
+    setBusy(true);setError(false);setNotice("");
+    try{
+      if(await window.electron.krystaCloudRecoveryExport(shop,objectId,latestCloud.id))
+        setNotice(pl?"Zweryfikowana kopia została wyeksportowana do nowego folderu. Zapisy gry nie zostały zmienione.":"Verified backup exported to a new folder. Game saves were not modified.");
+    }catch{setError(true);}
+    finally{setBusy(false);}
+  };
   const synchronize=async()=>{
     if(busy)return;
     setBusy(true);setError(false);setNotice("");setComparison(null);
@@ -167,26 +178,29 @@ function KrystaCloudPopup({shop,objectId,status,onClose}:{shop:string;objectId:s
   return <>
     <CloudSaveDialog visible={!showFiles&&!showScope} title={t("cloud_save_v2_modal_title")} description={providerName} onClose={onClose}>
         <div className="cloud-save-v2__modal">
-          <CloudSaveAutomaticToggle
+          {!nativeHydra&&<CloudSaveAutomaticToggle
             title={toggleTitle}
             description={pl?"Synchronizuj zapisy gry automatycznie.":"Automatically synchronize game saves."}
             enabled={automaticEnabled}
             disabled={!cfg?.autoBackup||provider!=="google"||!selection||toggleBusy||syncing}
             hint={!cfg?.autoBackup?(pl?"Włącz automatyczną synchronizację w ustawieniach globalnych.":"Enable automatic synchronization in global settings."):undefined}
             onChange={()=>void toggleAutomatic()}
-          />
+          />}
           {error&&<p className="cloud-save-v2__error" role="alert">{pl?"Nie udało się wykonać operacji.":"Operation failed."}</p>}
           <CloudSaveSnapshotCard summary={<>
             <CloudSaveSnapshotHeader title={latestCloud?t("cloud_save_v2_active_snapshot"):t("cloud_save_v2_cloud_saves")}
-              label={latestCloud||history===null||historyError?label:t("cloud_save_v2_not_created")} tone={latestCloud&&!status?.previous?view?.tone:undefined}/>
+              label={nativeHydra&&latestCloud?(pl?"Kopia dostępna — odczyt":"Backup available — read-only"):latestCloud||history===null||historyError?label:t("cloud_save_v2_not_created")} tone={latestCloud&&!status?.previous?view?.tone:undefined}/>
             <div className="cloud-save-v2__snapshot-metadata">
               <span>{latestCloud?new Date(latestCloud.createdAt).toLocaleString(i18n.language):historyError?(pl?"Nie można odczytać kopii":"Unable to load backups"):history===null?t("cloud_save_v2_checking"):t("cloud_save_v2_no_cloud_saves_description")}</span>
-              {latestCloud?<CloudSaveSnapshotStats count={latestCloud.files} sizeBytes={latestCloud.sizeBytes} onOpen={()=>setShowFiles(true)}/>:<button type="button" className="cloud-save-v2__snapshot-stats cloud-save-v2__snapshot-stats--interactive" onClick={()=>setShowFiles(true)}>{t("cloud_save_v2_manage_save_locations")}</button>}
+              {nativeHydra?(latestCloud?<span>{latestCloud.files} {pl?"plików":"files"}{latestCloud.sizeBytes!==undefined?" · "+formatBytes(latestCloud.sizeBytes):""}</span>:null):latestCloud?<CloudSaveSnapshotStats count={latestCloud.files} sizeBytes={latestCloud.sizeBytes} onOpen={()=>setShowFiles(true)}/>:<button type="button" className="cloud-save-v2__snapshot-stats cloud-save-v2__snapshot-stats--interactive" onClick={()=>setShowFiles(true)}>{t("cloud_save_v2_manage_save_locations")}</button>}
             </div>
           </>}>
-            <CloudSaveSyncAction action={status?.state==="synced"?{kind:"verify",labelKey:"cloud_save_v2_check_again",icon:"refresh"}:{kind:"sync",labelKey:"cloud_save_v2_sync_now",icon:"cloud"}}
+            {nativeHydra?<><p className="cloud-save-v2__partial-warning">{pl?"Odzyskiwanie Hydra Cloud. Pełna synchronizacja i przywracanie do gry nie są jeszcze dostępne.":"Hydra Cloud recovery. Full sync and in-place restoration are not yet available."}</p>
+              <Button theme="outline" disabled={busy} onClick={()=>setHistoryRevision(v=>v+1)}>{pl?"Odśwież kopię":"Refresh backup"}</Button>
+              {latestCloud&&<Button theme="primary" disabled={busy} onClick={()=>void exportRecovery()}>{pl?"Eksportuj kopię odzyskiwania":"Export recovery copy"}</Button>}
+            </>:<CloudSaveSyncAction action={status?.state==="synced"?{kind:"verify",labelKey:"cloud_save_v2_check_again",icon:"refresh"}:{kind:"sync",labelKey:"cloud_save_v2_sync_now",icon:"cloud"}}
               isLoading={!cfg} isSyncing={syncing} isGameRunning={false} progress={null}
-              onSync={()=>void synchronize()} onOpenFileBrowser={()=>setShowFiles(true)} onResolveConflict={resolution=>void resolveConflict(resolution==="keep-local")}/>
+              onSync={()=>void synchronize()} onOpenFileBrowser={()=>setShowFiles(true)} onResolveConflict={resolution=>void resolveConflict(resolution==="keep-local")}/>}
             {notice&&status?.state!=="synced"&&<p className="cloud-save-v2__partial-warning" role="status">{notice}</p>}
             {provider!=="google"&&comparison?.state==="different"&&<>
               <p className="cloud-save-v2__partial-warning">{pl?"Wykryto konflikt zapisów. Wybierz właściwą wersję.":"Save conflict. Choose the correct version."}</p>
@@ -272,7 +286,7 @@ export function KrystaCloudIndicator({shop,objectId,native}:{shop:string;objectI
   if(status?.state==="native") return <>{native}</>;
   const view=status?appearances[status.state]:null;
   const previous=status?.state==="synced" && status.previous;
-  const label=previous?(pl?"Ostatnio zsynchronizowano":"Last synchronized"):view?(pl?view.pl:view.en):(pl?"Sprawdzanie chmury…":"Checking cloud…");
+  const label=status?.provider==="hydra"&&"__TAURI_INTERNALS__" in window&&(shop==="steam"||shop==="epic")?(pl?"Odzyskiwanie Hydra":"Hydra recovery"):previous?(pl?"Ostatnio zsynchronizowano":"Last synchronized"):view?(pl?view.pl:view.en):(pl?"Sprawdzanie chmury…":"Checking cloud…");
   const provider=status?.provider==="google"?"Google Drive":"Krysta Cloud";
   return <>
     <button type="button" className={`game-details__cloud-sync-button cloud-save-v2__trigger cloud-save-v2__trigger--${previous?"neutral":view?.tone??"neutral"}`} onClick={()=>setPopupKey(key)} title={provider+" · "+label+(status?.at?" · "+new Date(status.at).toLocaleString(i18n.language):"")} aria-haspopup="dialog" aria-expanded={popupKey===key}>
