@@ -18,9 +18,9 @@ impl Audio{
         thread::Builder::new().name("krysta-game-audio".into()).spawn(move||{
             let run=(||->Result<()>{
                 use wasapi::{AudioClient,Direction,SampleType,StreamMode,WaveFormat};
-                windows_core::init_mta().map_err(|_|"Cannot initialize process audio")?;
+                wasapi::initialize_mta().ok().map_err(|_|"Cannot initialize process audio")?;
                 let format=WaveFormat::new(16,16,SampleType::Int,RATE as usize,2,None);
-                let mut client=AudioClient::new_application_loopback_client(pid,false).join().map_err(|_|"Process audio is unavailable on this version of Windows")?;
+                let mut client=AudioClient::new_application_loopback_client(pid,false).map_err(|_|"Process audio is unavailable on this version of Windows")?;
                 client.initialize_client(&format,Direction::Capture,StreamMode::EventsShared{autoconvert:true,buffer_duration_hns:200_000},None).map_err(|_|"Cannot initialize process audio format")?;
                 let event=client.set_get_eventhandle().map_err(|_|"Cannot create process audio event")?;
                 let capture=client.get_audiocaptureclient().map_err(|_|"Cannot open game audio capture")?;
