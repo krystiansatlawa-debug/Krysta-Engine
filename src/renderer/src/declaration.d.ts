@@ -657,6 +657,7 @@ declare global {
       id: string,
       version: string
     ) => Promise<boolean>;
+    krystaCloudRecoveryExport: (shop: string, id: string, version: string) => Promise<boolean>;
     krystaCloudBackup: (shop: string, id: string) => Promise<boolean>;
     krystaFpsStatus: () => Promise<{
       available: boolean;

@@ -76,3 +76,7 @@ Optional automatic Google save-only copies of explicitly chosen folders on track
 ### Native XInput shortcuts
 
 - Historic multimedia controller bindings are validated and used for screenshots and recording start/stop on Windows XInput controllers, including triggers. Inputs are checked only while an owned game is in the foreground; held buttons do not trigger when focus first enters that game. The original default screenshot combo Back + L3 is preserved. If screenshot and recording both trigger simultaneously, screenshot wins. No physical gamepad acceptance test has been performed; non-XInput controllers, replay, and audio remain unported.
+
+### Read-only Hydra Cloud V2 recovery
+
+- Authenticated Steam/Epic active snapshot listing and export, using the original subscription-protected V2 list, manifest and download-URL contracts. Checks account and game identity, manifest aggregate hash using the historic V1 canonical structure, file identity/count/size/hash, and rechecks the active remote version before publishing a new recovery folder. Download URLs are limited to HTTPS object storage without redirects or authorization forwarding. Media/emulator state metadata and install-path mappings are not migrated here. No cloud snapshot is modified and no game files are overwritten. Real subscription, blob hosts and user account acceptance still require verification. The existing Electron interface is unchanged; the Tauri Hydra option explicitly labels this recovery-only mode.

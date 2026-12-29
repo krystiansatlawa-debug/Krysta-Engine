@@ -14,6 +14,7 @@ mod achievements;
 mod steam_local;
 mod google;
 mod cloud;
+mod hydra_recovery;
 mod media;
 use serde_json::{json, Value};
 use std::{sync::{Mutex, OnceLock}, path::PathBuf};

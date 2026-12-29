@@ -359,11 +359,12 @@ pub async fn handle(window:&WebviewWindow,state:&Backend,channel:&str,args:&[Val
         "krysta:cloud-recovery-export"=>{
             no_game_running(state)?;
             let (key,game,cfg)={let db=state.store.lock().map_err(err)?;let(k,g)=game(&db,args)?;(k,g,config(&db)?)};
-            if cfg["provider"]!="google"{return Err("Select Google Drive".into());}
+            if !["google","hydra"].contains(&cfg["provider"].as_str().unwrap_or("")){return Err("Select Google Drive or Hydra Cloud".into());}
             let id=arg(args,2)?.to_owned();let win=window.clone();
             let paths=tauri::async_runtime::spawn_blocking(move||desktop::choose(win,json!({"title":"Wybierz folder odzyskiwania zapisów","properties":["openDirectory","createDirectory"]}))).await.map_err(err)??;
             let Some(path)=paths.first()else{return Ok(json!(false));};
             let root=normal_dir(Path::new(path))?;
+            if cfg["provider"]=="hydra"{return crate::hydra_recovery::export(state,arg(args,0)?,arg(args,1)?,&id,&root).await;}
             state.google.export_snapshot(&keys(&game,&key),&id,&root).await
         }
         "krysta:cloud-compare"=>{
@@ -386,6 +387,7 @@ pub async fn handle(window:&WebviewWindow,state:&Backend,channel:&str,args:&[Val
         }
         "krysta:cloud-list"|"krysta:cloud-backup"=>{
             let (key,game,cfg,folder)={let db=state.store.lock().map_err(err)?;let(k,g)=game(&db,args)?;let cfg=config(&db)?;let f=db.get(FOLDERS,&k)?;(k,g,cfg,f)};
+            if cfg["provider"]=="hydra"&&channel=="krysta:cloud-list"{return crate::hydra_recovery::list(state,arg(args,0)?,arg(args,1)?).await;}
             if cfg["provider"]!="google"{return Err("Only manual Google Drive snapshots are migrated here".into());}
             let keys=keys(&game,&key);
             if channel=="krysta:cloud-list"{

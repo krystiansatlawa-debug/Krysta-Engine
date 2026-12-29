@@ -32,6 +32,7 @@ export function KrystaGameCloud({
 }) {
   const { i18n } = useTranslation();
   const pl = i18n.language.startsWith("pl");
+  const nativeHydraRecovery = "__TAURI_INTERNALS__" in window && (shop === "steam" || shop === "epic");
   const {shopDetails}=useContext(gameDetailsContext);
   const steamCloud=shop==="steam" && !!shopDetails?.categories?.some(category=>category.id===23);
   const [cfg, setCfg] = useState<Awaited<ReturnType<typeof window.electron.krystaCloudConfig>> | null>(
@@ -154,7 +155,7 @@ export function KrystaGameCloud({
   };
   const reload = async () => {
     const c = await window.electron.krystaCloudConfig();
-    if (c.provider !== "hydra" && (c.provider !== "local" || c.folder))
+    if ((c.provider !== "hydra" || nativeHydraRecovery) && (c.provider !== "local" || c.folder))
       setEntries(await window.electron.krystaCloudList(shop, objectId));
     setCfg(c);
   };
@@ -163,8 +164,9 @@ export function KrystaGameCloud({
     void (async () => {
       try {
         const c = await window.electron.krystaCloudConfig();
+        if (active) { setCfg(c); setEntries([]); }
         const list =
-          c.provider !== "hydra" && (c.provider !== "local" || c.folder)
+          (c.provider !== "hydra" || nativeHydraRecovery) && (c.provider !== "local" || c.folder)
             ? await window.electron.krystaCloudList(shop, objectId)
             : [];
         if (active) {
@@ -257,6 +259,16 @@ export function KrystaGameCloud({
       setBusy(false); setPhase(null);
     }
   };
+  const exportHydra = async (version: string) => {
+    if (busy) return;
+    setBusy(true); setPhase("reload"); setError(""); setNotice("");
+    try {
+      if (await window.electron.krystaCloudRecoveryExport(shop, objectId, version)) {
+        setNotice(pl ? "Zweryfikowana kopia została wyeksportowana do nowego folderu. Nie zmieniono zapisów gry." : "Verified recovery copy exported to a new folder. Game saves were not modified.");
+      }
+    } catch (e) { setError(String(e)); }
+    finally { setBusy(false); setPhase(null); }
+  };
   const providerName=cfg?.provider==="google"?"Google Drive":cfg?.provider==="synology"?"Synology Drive":cfg?.provider==="local"?(pl?"Folder lokalny":"Local folder"):"Hydra Cloud";
   const statusText=cloudStatus?.state==="synced"?(pl?"Zsynchronizowano":"Synced"):cloudStatus?.state==="error"?(pl?"Błąd synchronizacji":"Sync error"):cloudStatus?.state==="syncing"?(pl?"Synchronizowanie…":"Syncing…"):cloudStatus?.state==="waiting"?(pl?"Oczekuje na synchronizację":"Waiting for sync"):cloudStatus?.state==="disabled"?(pl?"Synchronizacja wyłączona":"Sync disabled"):cloudStatus?.state==="unavailable"?(pl?"Chmura niedostępna":"Cloud unavailable"):cloudStatus?.state==="native"?(pl?"Kopie lokalne":"Local backups"):(pl?"Sprawdzanie stanu…":"Checking status…");
   const orderedEntries=[...entries].sort((a,b)=>Date.parse(b.createdAt)-Date.parse(a.createdAt));
@@ -282,6 +294,13 @@ export function KrystaGameCloud({
 
       {!cfg ? (
         <p>{pl ? "Ładowanie..." : "Loading..."}</p>
+      ) : cfg.provider === "hydra" && nativeHydraRecovery ? (
+        <div className="krysta-cloud-panel__section-content">
+          <p>{pl ? "Hydra Cloud — odczyt aktywnej kopii. Eksport nie nadpisuje zapisów gry; pełna synchronizacja nie jest jeszcze dostępna." : "Hydra Cloud — active backup read-only. Export does not overwrite game saves; full sync is not yet available."}</p>
+          <Button theme="outline" disabled={busy} onClick={() => {setBusy(true);setError("");void reload().catch(e=>setError(String(e))).finally(()=>setBusy(false));}}>{pl?"Odśwież kopię":"Refresh backup"}</Button>
+          {!entries.length && !error && <p>{pl?"Brak aktywnej kopii.":"No active backup."}</p>}
+          {entries.map(entry=><div key={entry.id} className="krysta-cloud-panel__message"><p>{new Date(entry.createdAt).toLocaleString(i18n.language)} · {entry.files} {pl?"plików":"files"}</p><Button theme="outline" disabled={busy} onClick={()=>void exportHydra(entry.id)}>{pl?"Eksportuj kopię odzyskiwania":"Export recovery copy"}</Button></div>)}
+        </div>
       ) : cfg.provider === "hydra" ? (
         <p>
           {pl

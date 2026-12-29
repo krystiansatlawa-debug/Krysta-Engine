@@ -348,6 +348,8 @@ contextBridge.exposeInMainWorld("electron", {
   krystaCloudFolder: () => ipcRenderer.invoke("krysta:cloud-folder"),
   krystaCloudList: (shop: string, id: string) =>
     ipcRenderer.invoke("krysta:cloud-list", shop, id),
+  krystaCloudRecoveryExport: (shop: string, id: string, version: string) =>
+    ipcRenderer.invoke("krysta:cloud-recovery-export", shop, id, version),
   krystaCloudRestore: (shop: string, id: string, version: string) =>
     ipcRenderer.invoke("krysta:cloud-restore", shop, id, version),
   krystaCloudBackup: (shop: string, id: string) =>
