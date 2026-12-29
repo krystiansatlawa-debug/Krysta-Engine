@@ -233,6 +233,20 @@ impl Hydra {
         if matches!(&result,Err(e) if e=="Hydra API HTTP 401"){self.invalidate(&mut auth);}
         result
     }
+    // Bind subscription operations to the authenticated generation and owner
+    // under the same lock as the HTTP request. Account switches cannot race a
+    // snapshot prepare or commit into a different owner's session.
+    pub async fn call_owned(&self,payload:&Value,expected:&(u64,String))->Result<Value>{
+        let mut auth=self.auth.lock().await;
+        if auth.generation!=expected.0{return Err("Hydra account changed".into());}
+        let session=self.ensure_session(&mut auth).await?;
+        session.profile=self.profile_for(&session.access).await?;
+        if session.profile["id"].as_str()!=Some(expected.1.as_str()){return Err("Hydra account changed".into());}
+        if !active_subscription(&session.profile){return Err("user does not have hydra cloud subscription".into());}
+        let result=self.request(payload,Some(&session.access)).await;
+        if matches!(&result,Err(e) if e=="Hydra API HTTP 401"){self.invalidate(&mut auth);}
+        result
+    }
     async fn request(&self,payload:&Value,token:Option<&str>)->Result<Value>{
         let (url,method)=prepare(&self.base,payload)?;
         let options=&payload["options"];

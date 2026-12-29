@@ -220,6 +220,43 @@ fn hydra_restore_stage(window:&WebviewWindow,folder:&Path,source:&Path)->Result<
     Ok((stage,export["summary"].clone(),rows[0]["rawPath"].as_str().unwrap_or("").to_owned(),targets.len()))
 }
 
+// Encode a user-selected profile folder in the original portable custom-path
+// convention. No user name, drive path, store-account segment, or absolute
+// location is sent to Hydra. Other roots require verified recovery export.
+fn hydra_raw(window:&WebviewWindow,root:&Path)->Result<String>{
+    use unicode_normalization::UnicodeNormalization;
+    let mut bases=vec![
+        ("<winDocuments>",window.path().document_dir()),
+        ("<winLocalAppData>",window.path().local_data_dir()),
+        ("<winAppData>",window.path().data_dir()),
+        ("<home>",window.path().home_dir()),
+    ].into_iter().filter_map(|(token,path)|Some((token,std::fs::canonicalize(path.ok()?).ok()?))).collect::<Vec<_>>();
+    bases.sort_by_key(|(_,p)|std::cmp::Reverse(p.components().count()));
+    for (token,base) in bases{
+        let Ok(relative)=root.strip_prefix(&base)else{continue;};
+        let suffix=relative.to_str().ok_or("Unsupported Hydra save path")?.replace('\\',"/").nfc().collect::<String>();
+        if suffix.is_empty()||suffix.len()>1024||suffix.chars().any(char::is_control)||suffix.contains(['<','>',':','*','?','[',']','{','}'])||
+            suffix.split('/').any(|p|p.is_empty()||p=="."||p==".."||p.ends_with(['.',' '])||p.eq_ignore_ascii_case("userdata")||(p.len()>=8&&p.bytes().all(|c|c.is_ascii_digit()))){
+            return Err("Hydra first backup supports portable non-account-specific profile folders only".into());
+        }
+        // Reject reparse points instead of silently publishing an incomplete
+        // initial snapshot. The ordinary bounded scan still verifies files.
+        fn no_links(dir:&Path,depth:u8,visits:&mut usize)->Result<()>{
+            if depth>12{return Err("Save folder too deep".into());}
+            for entry in std::fs::read_dir(dir).map_err(err)?{
+                *visits+=1;if *visits>20_000{return Err("Save folder too broad".into());}
+                let path=entry.map_err(err)?.path();let meta=std::fs::symlink_metadata(&path).map_err(err)?;
+                if unsafe_link(&meta){return Err("Hydra backup refuses linked files or folders".into());}
+                if meta.is_dir(){no_links(&path,depth+1,visits)?;}
+                else if !meta.is_file(){return Err("Unsupported save filesystem entry".into());}
+            }Ok(())
+        }
+        no_links(root,0,&mut 0)?;
+        return Ok(format!("<custom><windows>{token}/{suffix}"));
+    }
+    Err("Hydra first backup supports a dedicated folder within the user profile only".into())
+}
+
 fn same_path(a:&Path,b:&Path)->bool{
     // Path is compared as data, never used to open a file from the manifest.
     #[cfg(windows)]{let a=a.to_string_lossy();let b=b.to_string_lossy();a.trim_start_matches(r"\\?\").eq_ignore_ascii_case(b.trim_start_matches(r"\\?\"))}
@@ -434,7 +471,31 @@ pub async fn handle(window:&WebviewWindow,state:&Backend,channel:&str,args:&[Val
         "krysta:cloud-compare"=>{
             no_game_running(state)?;
             let (key,game,cfg,folder)={let db=state.store.lock().map_err(err)?;let(k,g)=game(&db,args)?;let cfg=config(&db)?;let f=db.get(FOLDERS,&k)?;(k,g,cfg,f)};
-            if cfg["provider"]!="google"{return Err("Select Google Drive".into());}
+            if cfg["provider"]=="hydra"{
+                let folder=folder.as_str().ok_or("Choose the game's save folder first")?.to_owned();
+                let remote=crate::hydra_recovery::metadata(state,arg(args,0)?,arg(args,1)?).await?;
+                let win=window.clone();
+                return tauri::async_runtime::spawn_blocking(move||{
+                    let root=save_dir(&win,Path::new(&folder))?;let files=scan(&root)?;
+                    let Some((summary,manifest))=remote else{return Ok(json!({"state":"no-backup","localFiles":files.len(),"cloudFiles":0}));};
+                    let rows=manifest["files"].as_array().ok_or("Invalid Hydra manifest")?;
+                    let comparison=match hydra_targets(&root,&files,&manifest){
+                        Ok(targets)=>{
+                            let mut equal=targets.len()==files.len();
+                            for (i,p) in targets.iter().enumerate(){
+                                let metadata=std::fs::symlink_metadata(p).map_err(err)?;
+                                if unsafe_link(&metadata)||!metadata.is_file()||metadata.len()>64*1024*1024||!std::fs::canonicalize(p).map_err(err)?.starts_with(&root){return Err("Unsafe local save file".into());}
+                                let bytes=std::fs::read(p).map_err(err)?;
+                                if rows[i]["hash"]!=google::digest(&bytes)||rows[i]["sizeBytes"]!=bytes.len() as u64{equal=false;}
+                            }
+                            if equal{"same"}else{"different"}
+                        },
+                        Err(_)=>"unavailable",
+                    };
+                    Ok(json!({"state":comparison,"localFiles":files.len(),"cloudFiles":rows.len(),"version":summary["id"],"createdAt":summary["updatedAt"]}))
+                }).await.map_err(err)?;
+            }
+            if cfg["provider"]!="google"{return Err("Select Google Drive or Hydra Cloud".into());}
             let folder=folder.as_str().ok_or("Choose the game's save folder first")?.to_owned();
             let win=window.clone();let (_staged,local)=tauri::async_runtime::spawn_blocking(move||stage(&win,Path::new(&folder))).await.map_err(err)??;
             let mut snapshots=Vec::new();
@@ -452,7 +513,25 @@ pub async fn handle(window:&WebviewWindow,state:&Backend,channel:&str,args:&[Val
         "krysta:cloud-list"|"krysta:cloud-backup"=>{
             let (key,game,cfg,folder)={let db=state.store.lock().map_err(err)?;let(k,g)=game(&db,args)?;let cfg=config(&db)?;let f=db.get(FOLDERS,&k)?;(k,g,cfg,f)};
             if cfg["provider"]=="hydra"&&channel=="krysta:cloud-list"{return crate::hydra_recovery::list(state,arg(args,0)?,arg(args,1)?).await;}
-            if cfg["provider"]!="google"{return Err("Only manual Google Drive snapshots are migrated here".into());}
+            if cfg["provider"]=="hydra"&&channel=="krysta:cloud-backup"{
+                no_game_running(state)?;
+                let shop=arg(args,0)?;let object_id=arg(args,1)?;
+                if !["steam","epic"].contains(&shop){return Err("Hydra first backup supports Steam and Epic only".into());}
+                state.hydra.me().await?;
+                let identity=state.hydra.owner_scope().await.ok_or("Sign in to Hydra Cloud")?;
+                let folder=folder.as_str().ok_or("Choose the game's save folder first")?.to_owned();
+                let win=window.clone();let (root,raw,staged,manifest)=tauri::async_runtime::spawn_blocking(move||{
+                    let root=save_dir(&win,Path::new(&folder))?;let raw=hydra_raw(&win,&root)?;let (temp,manifest)=stage(&win,&root)?;
+                    Ok::<_,String>((root,raw,temp,manifest))
+                }).await.map_err(err)??;
+                let win=window.clone();
+                let msg=format!("Utworzyć pierwszą kopię Hydra Cloud z {} plików w folderze {}?\\nWybrane pliki zostaną przesłane do konta Hydra. Jeśli istnieje już kopia, operacja zostanie przerwana; Krysta nie nadpisze istniejącej kopii.",manifest["files"].as_array().unwrap().len(),root.display());
+                if !tauri::async_runtime::spawn_blocking(move||confirm(win,msg)).await.map_err(err)?{return Ok(json!(false));}
+                no_game_running(state)?;
+                crate::hydra_recovery::upload_first(state,shop,object_id,&raw,&root,staged.path(),&manifest,identity).await?;
+                return Ok(json!(true));
+            }
+            if cfg["provider"]!="google"{return Err("Select Google Drive or Hydra Cloud".into());}
             let keys=keys(&game,&key);
             if channel=="krysta:cloud-list"{
                 let mut rows=Vec::new();let mut seen=std::collections::HashSet::new();

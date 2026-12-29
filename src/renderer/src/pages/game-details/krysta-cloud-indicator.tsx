@@ -108,6 +108,26 @@ function KrystaCloudPopup({shop,objectId,status,onClose}:{shop:string;objectId:s
     }catch{setError(true);}
     finally{setBusy(false);}
   };
+  const compareHydra=async()=>{
+    if(!folder?.folder||busy)return;
+    setBusy(true);setError(false);setNotice("");
+    try{
+      const result=await window.electron.krystaCloudCompare(shop,objectId);
+      setNotice(result.state==="same"?(pl?"Wybrany folder jest zgodny z aktywną kopią.":"Selected folder matches the active backup."):result.state==="different"?(pl?"Wykryto różnice w zapisach. Nie nadpisano żadnych plików.":"Save differences detected. No files overwritten."):result.state==="no-backup"?(pl?"Brak aktywnej kopii Hydra.":"No active Hydra backup."):(pl?"Nie można bezpiecznie dopasować folderu do tej kopii. Użyj eksportu odzyskiwania.":"Unable to safely map this backup to the folder. Use recovery export."));
+    }catch{setError(true);}
+    finally{setBusy(false);}
+  };
+  const firstHydraBackup=async()=>{
+    if(!folder?.folder||busy||history===null||historyError||latestCloud)return;
+    setBusy(true);setError(false);setNotice("");
+    try{
+      if(await window.electron.krystaCloudBackup(shop,objectId)){
+        setHistoryRevision(v=>v+1);
+        setNotice(pl?"Pierwsza kopia Hydra została przesłana i zweryfikowana.":"First Hydra backup uploaded and verified.");
+      }
+    }catch{setError(true);setHistoryRevision(v=>v+1);}
+    finally{setBusy(false);}
+  };
   const restoreHydra=async()=>{
     if(!latestCloud||!folder?.folder||busy)return;
     setBusy(true);setError(false);setNotice("");
@@ -207,12 +227,14 @@ function KrystaCloudPopup({shop,objectId,status,onClose}:{shop:string;objectId:s
               {nativeHydra?(latestCloud?<span>{latestCloud.files} {pl?"plików":"files"}{latestCloud.sizeBytes!==undefined?" · "+formatBytes(latestCloud.sizeBytes):""}</span>:null):latestCloud?<CloudSaveSnapshotStats count={latestCloud.files} sizeBytes={latestCloud.sizeBytes} onOpen={()=>setShowFiles(true)}/>:<button type="button" className="cloud-save-v2__snapshot-stats cloud-save-v2__snapshot-stats--interactive" onClick={()=>setShowFiles(true)}>{t("cloud_save_v2_manage_save_locations")}</button>}
             </div>
           </>}>
-            {nativeHydra?<><p className="cloud-save-v2__partial-warning">{pl?"Hydra Cloud: eksport lub ręczne przywrócenie istniejących plików z jednego folderu (wariant domyślny). Automatyczna synchronizacja nie jest jeszcze dostępna.":"Hydra Cloud: export or manually restore existing files from a single folder (default variant). Automatic sync is not yet available."}</p>
+            {nativeHydra?<><p className="cloud-save-v2__partial-warning">{pl?"Hydra Cloud: pierwsza kopia, porównanie, eksport i ręczne przywracanie plików z jednego folderu. Nadpisywanie kopii w chmurze i automatyczna synchronizacja nie są dostępne.":"Hydra Cloud: first backup, comparison, export and manual restore of a single folder. Cloud overwrite and automatic sync are unavailable."}</p>
               <Button theme="outline" disabled={busy} onClick={()=>setHistoryRevision(v=>v+1)}>{pl?"Odśwież kopię":"Refresh backup"}</Button>
-              {latestCloud&&<><Button theme="outline" disabled={busy||folderBusy} onClick={()=>void changeFolder("choose")}>{pl?"Wybierz folder zapisów":"Choose save folder"}</Button>
+              <Button theme="outline" disabled={busy||folderBusy} onClick={()=>void changeFolder("choose")}>{pl?"Wybierz folder zapisów":"Choose save folder"}</Button>
               {folder?.folder&&<p style={{overflowWrap:"anywhere",userSelect:"text"}}>{folder.folder}</p>}
               {scanError&&<p role="alert">{scanError}</p>}
-              <Button theme="primary" disabled={busy||folderBusy||!folder?.folder} onClick={()=>void restoreHydra()}>{pl?"Przywróć istniejące zapisy":"Restore existing saves"}</Button>
+              <Button theme="outline" disabled={busy||folderBusy||!folder?.folder} onClick={()=>void compareHydra()}>{pl?"Porównaj zapisy":"Compare saves"}</Button>
+              {!latestCloud&&history!==null&&!historyError&&<Button theme="primary" disabled={busy||folderBusy||!folder?.folder} onClick={()=>void firstHydraBackup()}>{pl?"Utwórz pierwszą kopię":"Create first backup"}</Button>}
+              {latestCloud&&<><Button theme="primary" disabled={busy||folderBusy||!folder?.folder} onClick={()=>void restoreHydra()}>{pl?"Przywróć istniejące zapisy":"Restore existing saves"}</Button>
               <Button theme="outline" disabled={busy} onClick={()=>void exportRecovery()}>{pl?"Eksportuj kopię odzyskiwania":"Export recovery copy"}</Button></>}
             </>:<CloudSaveSyncAction action={status?.state==="synced"?{kind:"verify",labelKey:"cloud_save_v2_check_again",icon:"refresh"}:{kind:"sync",labelKey:"cloud_save_v2_sync_now",icon:"cloud"}}
               isLoading={!cfg} isSyncing={syncing} isGameRunning={false} progress={null}

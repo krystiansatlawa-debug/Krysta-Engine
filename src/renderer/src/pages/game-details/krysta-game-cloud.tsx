@@ -296,12 +296,15 @@ export function KrystaGameCloud({
         <p>{pl ? "Ładowanie..." : "Loading..."}</p>
       ) : cfg.provider === "hydra" && nativeHydraRecovery ? (
         <div className="krysta-cloud-panel__section-content">
-          <p>{pl ? "Hydra Cloud — eksport lub ręczne przywracanie istniejących zapisów z jednego folderu (wariant domyślny). Automatyczna synchronizacja nie jest dostępna." : "Hydra Cloud — export or manually restore existing saves from a single folder (default variant). Automatic sync is not available."}</p>
+          <p>{pl ? "Hydra Cloud — pierwsza kopia, porównanie, eksport lub ręczne przywracanie zapisów z jednego folderu. Nadpisywanie kopii i automatyczna synchronizacja nie są dostępne." : "Hydra Cloud — first backup, comparison, export or manual restore from a single folder. Cloud overwrite and automatic sync are unavailable."}</p>
           <Button theme="outline" disabled={busy} onClick={() => {setBusy(true);setError("");void reload().catch(e=>setError(String(e))).finally(()=>setBusy(false));}}>{pl?"Odśwież kopię":"Refresh backup"}</Button>
           {!entries.length && !error && <p>{pl?"Brak aktywnej kopii.":"No active backup."}</p>}
           <Button theme="outline" disabled={busy||saveFolderBusy} onClick={()=>void manageSaveFolder("choose")}>{pl?"Wybierz folder zapisów":"Choose save folder"}</Button>
           {saveFolder?.folder&&<p style={{overflowWrap:"anywhere",userSelect:"text"}}>{saveFolder.folder}</p>}
           {saveFolderError&&<p role="alert">{saveFolderError}</p>}
+          <Button theme="outline" disabled={busy||saveFolderBusy||!saveFolder?.folder} onClick={()=>void compare()}>{pl?"Porównaj zapisy":"Compare saves"}</Button>
+          {!entries.length&&!error&&<Button theme="primary" disabled={busy||saveFolderBusy||!saveFolder?.folder} onClick={()=>void backup()}>{pl?"Utwórz pierwszą kopię":"Create first backup"}</Button>}
+          {comparison&&<p role="status">{comparison.state==="same"?(pl?"Wybrany folder jest zgodny z kopią.":"Selected folder matches backup."):comparison.state==="different"?(pl?"Zapisy różnią się.":"Saves differ."):comparison.state==="no-backup"?(pl?"Brak aktywnej kopii.":"No active backup."):(pl?"Nie można dopasować folderu — użyj eksportu.":"Unable to map folder — use export.")}</p>}
           {entries.map(entry=><div key={entry.id} className="krysta-cloud-panel__message"><p>{new Date(entry.createdAt).toLocaleString(i18n.language)} · {entry.files} {pl?"plików":"files"}</p><Button theme="primary" disabled={busy||saveFolderBusy||!saveFolder?.folder} onClick={()=>void restore(entry.id)}>{pl?"Przywróć istniejące zapisy":"Restore existing saves"}</Button><Button theme="outline" disabled={busy} onClick={()=>void exportHydra(entry.id)}>{pl?"Eksportuj kopię odzyskiwania":"Export recovery copy"}</Button></div>)}
         </div>
       ) : cfg.provider === "hydra" ? (
