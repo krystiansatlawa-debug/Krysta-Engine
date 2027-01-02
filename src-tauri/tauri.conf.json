@@ -34,7 +34,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis", "zip"],
+    "targets": ["nsis"],
     "windows": { "nsis": { "displayLanguageSelector": false, "languages": ["English", "Polish"] } },
     "icon": ["../build/icon.ico", "../resources/icon.png"]
   }

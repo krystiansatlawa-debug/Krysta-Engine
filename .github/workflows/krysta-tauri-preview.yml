@@ -57,7 +57,7 @@ jobs:
         run: cargo build --manifest-path src-tauri/Cargo.toml --features custom-protocol --release
       - name: Build Windows preview installer and portable package
         if: github.event_name == 'workflow_dispatch' && inputs.build_preview && success()
-        run: yarn tauri build --bundles nsis,zip
+        run: yarn tauri build --bundles nsis
       - name: Smoke test actual Windows EXE and WebView2
         run: node scripts/tauri-windows-smoke.mjs
       - name: Upload startup diagnostics
@@ -74,5 +74,4 @@ jobs:
           name: krysta-1.0.77-tauri-preview
           path: |
             src-tauri/target/release/bundle/nsis/*.exe
-            src-tauri/target/release/bundle/zip/*.zip
           if-no-files-found: error
