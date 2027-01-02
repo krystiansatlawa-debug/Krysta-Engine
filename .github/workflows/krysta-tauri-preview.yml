@@ -2,12 +2,7 @@ name: Krysta 1.0.77 Tauri migration
 on:
   push:
     branches: [migration/krysta-tauri-1.0.77]
-  workflow_dispatch:
-    inputs:
-      build_preview:
-        description: 'Build a clearly labeled Windows preview installer and portable package'
-        type: boolean
-        default: true
+  workflow_dispatch: {}
 permissions:
   contents: read
 concurrency:
@@ -51,12 +46,11 @@ jobs:
       - name: Test native Rust backend
         run: cargo test --manifest-path src-tauri/Cargo.toml --features custom-protocol
       - name: Probe actual public Steam and Hydra endpoints
-        continue-on-error: ${{ github.event_name != 'workflow_dispatch' || !inputs.build_preview }}
-        run: cargo test --manifest-path src-tauri/Cargo.toml --features custom-protocol live_public -- --ignored --nocapture
+                run: cargo test --manifest-path src-tauri/Cargo.toml --features custom-protocol live_public -- --ignored --nocapture
       - name: Compile native Windows backend
         run: cargo build --manifest-path src-tauri/Cargo.toml --features custom-protocol --release
       - name: Build Windows preview installer and portable package
-        if: github.event_name == 'workflow_dispatch' && inputs.build_preview && success()
+        if: success()
         run: yarn tauri build --bundles nsis
       - name: Smoke test actual Windows EXE and WebView2
         run: node scripts/tauri-windows-smoke.mjs
@@ -69,7 +63,7 @@ jobs:
           if-no-files-found: ignore
       # This downloadable preview is never presented as a full release.
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'workflow_dispatch' && inputs.build_preview && success()
+        if: success()
         with:
           name: krysta-1.0.77-tauri-preview
           path: |
