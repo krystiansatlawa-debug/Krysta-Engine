@@ -1,5 +1,5 @@
-// Auth windows have no main-window capability. Only accept custom callbacks
-// from this isolated flow after navigation to the configured HTTPS auth origin.
+// Keep embedded auth callbacks bound to the trusted HTTPS origin. System-browser
+// callbacks require an active login generation and API verification of the token.
 use crate::{Backend,hydra::Hydra};
 use std::sync::{Arc,Mutex,OnceLock,atomic::{AtomicBool,AtomicUsize,Ordering}};
 use tauri::{AppHandle,Emitter,Manager,WebviewUrl,WebviewWindow,WebviewWindowBuilder,Wry};
@@ -8,7 +8,7 @@ use serde_json::json;
 use reqwest::Url;
 type Result<T>=std::result::Result<T,String>;
 static PENDING_LOGIN:OnceLock<Mutex<Option<u64>>>=OnceLock::new();
-fn pending_login()->&'static Mutex<Option<(u64,String)>>{PENDING_LOGIN.get_or_init(||Mutex::new(None))}
+fn pending_login()->&'static Mutex<Option<u64>>{PENDING_LOGIN.get_or_init(||Mutex::new(None))}
 const FALLBACK:&str="https://auth.hydra.losbroxas.org";
 
 #[derive(Clone)]
