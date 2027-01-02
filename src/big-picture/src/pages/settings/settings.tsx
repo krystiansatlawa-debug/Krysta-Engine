@@ -20,6 +20,7 @@ import { useVirtualKeyboardStore } from "../../stores";
 import { AccountPrivacySettingsSection } from "./account-privacy";
 import { BigPictureSettingsSection } from "./big-picture";
 import { CompatibilitySettingsSection } from "./compatibility";
+import { CloudSettingsSection } from "./cloud";
 import { ContentSettingsSection } from "./content";
 import { DownloadsSettingsSection } from "./downloads";
 import { EmulationSettingsSection } from "./emulation";
@@ -52,6 +53,7 @@ import "./page.scss";
 
 const ALL_SETTINGS_TABS = [
   { id: "general", label: "General" },
+  { id: "cloud", label: "Cloud" },
   { id: "downloads", label: "Downloads" },
   { id: "notifications", label: "Notifications" },
   { id: "content", label: "Content" },
@@ -105,6 +107,7 @@ const SETTINGS_TAB_CONTENT: Record<
   (props: SettingsSectionComponentProps) => React.JSX.Element | null
 > = {
   general: GeneralSettingsSection,
+  cloud: CloudSettingsSection,
   downloads: DownloadsSettingsSection,
   notifications: NotificationsSettingsSection,
   content: ContentSettingsSection,
