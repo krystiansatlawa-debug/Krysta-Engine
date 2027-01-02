@@ -22,6 +22,7 @@ mod game_audio;
 use serde_json::{json, Value};
 use std::{sync::{Mutex, OnceLock}, path::PathBuf};
 use tauri::{Emitter, Manager, State, WebviewWindow};
+use tauri_plugin_deep_link::DeepLinkExt;
 use store::Store;
 
 struct Backend { store: Mutex<Store>, session_id: String, steam: steam::Catalogue, hydra: hydra::Hydra, processes: Mutex<processes::Processes>, selections: Mutex<desktop::Selections>, google: google::Google, cloud_busy: tokio::sync::Mutex<()>, media: media::Media }
@@ -393,6 +394,12 @@ fn main() {
     report("native-start",Value::Null);
     std::panic::set_hook(Box::new(|_|report("native-panic",json!("Native panic"))));
     let result=tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app,argv,_cwd|{
+            for argument in argv.iter().filter(|argument|argument.starts_with("hydralauncher://")){
+                auth_window::handle_deep_link(app,argument);
+            }
+        }))
+        .plugin(tauri_plugin_deep_link::init())
         .setup(|app| {
             // Different application identifier and DB file: never open, migrate,
             // or overwrite the user's existing Electron profile in a preview.
@@ -403,6 +410,10 @@ fn main() {
             let store=Store::open(&folder.join("migration-preview.sqlite3"))
                 .map_err(std::io::Error::other)?;
             app.manage(Backend { store: Mutex::new(store), session_id: uuid::Uuid::new_v4().to_string(), steam: steam::Catalogue::new().map_err(std::io::Error::other)?, hydra: hydra::Hydra::new().map_err(std::io::Error::other)?, processes: Mutex::new(processes::Processes::default()), selections: Mutex::new(desktop::Selections::default()), google: google::Google::new().map_err(std::io::Error::other)?, cloud_busy: tokio::sync::Mutex::new(()), media: media::Media::default() });
+            let app_handle=app.handle().clone();
+            app.deep_link().on_open_url(move|event|{
+                for url in event.urls(){auth_window::handle_deep_link(&app_handle,url.as_str());}
+            });
             // Build after managed state exists; first IPC cannot race setup.
             let config=app.config().app.windows.iter().find(|w|w.label=="main").ok_or_else(||std::io::Error::other("Missing main window config"))?;
             report("creating-window",Value::Null);

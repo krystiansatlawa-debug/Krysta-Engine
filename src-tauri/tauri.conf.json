@@ -32,6 +32,11 @@
       }
     }
   },
+  "plugins": {
+    "deep-link": {
+      "desktop": { "schemes": ["hydralauncher"] }
+    }
+  },
   "bundle": {
     "active": true,
     "targets": ["nsis"],
