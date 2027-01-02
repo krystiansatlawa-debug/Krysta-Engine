@@ -185,7 +185,7 @@ export function CloudSettingsSection({
                 label="Back up achievements"
                 checked={config.backupAchievements !== false}
                 onChange={(checked) =>
-                  void setToggle("krysta:cloud-selection", checked, "backupAchievements")
+                  void setToggle("krysta:cloud-media", checked, "backupAchievements")
                 }
               />
               <Checkbox
@@ -194,7 +194,7 @@ export function CloudSettingsSection({
                 label="Back up achievement media"
                 checked={config.backupSouvenirs !== false}
                 onChange={(checked) =>
-                  void setToggle("krysta:cloud-selection", checked, "backupSouvenirs")
+                  void setToggle("krysta:cloud-media", checked, "backupSouvenirs")
                 }
               />
               <Checkbox
