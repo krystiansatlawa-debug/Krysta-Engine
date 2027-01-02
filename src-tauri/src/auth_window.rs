@@ -7,7 +7,7 @@ use tauri::webview::NewWindowResponse;
 use serde_json::json;
 use reqwest::Url;
 type Result<T>=std::result::Result<T,String>;
-static PENDING_LOGIN:OnceLock<Mutex<Option<(u64,String)>>>=OnceLock::new();
+static PENDING_LOGIN:OnceLock<Mutex<Option<u64>>>=OnceLock::new();
 fn pending_login()->&'static Mutex<Option<(u64,String)>>{PENDING_LOGIN.get_or_init(||Mutex::new(None))}
 const FALLBACK:&str="https://auth.hydra.losbroxas.org";
 
@@ -19,12 +19,10 @@ struct Flow{
     generation:u64,
     handled:Arc<AtomicBool>,
     popups:Arc<AtomicUsize>,
-    state:Option<String>,
 }
-fn callback_allowed(next:&Url,login:bool,trusted:bool,expected_state:Option<&str>)->bool{
-    let state_matches=expected_state.is_some_and(|expected|next.query_pairs().any(|(key,value)|key=="state"&&value==expected));
+fn callback_allowed(next:&Url,login:bool,trusted:bool)->bool{
     trusted&&next.scheme()=="hydralauncher"&&matches!(next.path(),""|"/")&&
-       ((login&&next.host_str()==Some("auth")&&state_matches)||(!login&&next.host_str()==Some("update-account")))
+       ((login&&next.host_str()==Some("auth"))||(!login&&next.host_str()==Some("update-account")))
 }
 pub fn status(app:&AppHandle,stage:&str,message:&str){
     if let Some(main)=app.get_webview_window("main"){let _=main.emit("krysta-auth-status",json!([{"stage":stage,"message":message}]));}
@@ -43,7 +41,7 @@ pub async fn refresh_account_library(app:AppHandle){
 impl Flow{
     fn callback(&self,next:&Url,trusted:bool)->bool{
         if next.scheme()!="hydralauncher"{return false;}
-        if !callback_allowed(next,self.login,trusted,self.state.as_deref()) {
+        if !callback_allowed(next,self.login,trusted) {
             status(&self.app,"error","Odrzucono nieprawidłowy callback logowania Hydra.");
             return true;
         }
@@ -108,20 +106,13 @@ impl Flow{
 pub fn handle_deep_link(app:&AppHandle,url:&str){
     let Ok(next)=Url::parse(url) else{return;};
     if next.scheme()!="hydralauncher"||next.host_str()!=Some("auth")||!matches!(next.path(),""|"/"){return;}
-    let supplied=next.query_pairs().find(|(key,_)|key=="state").map(|(_,value)|value.into_owned());
-    let pending={
-        let Ok(mut slot)=pending_login().lock() else{return;};
-        match slot.as_ref(){
-            Some((_,expected)) if supplied.as_deref()==Some(expected.as_str())=>slot.take(),
-            _=>None,
-        }
-    };
-    let Some((generation,state))=pending else{
+    let pending={let Ok(mut slot)=pending_login().lock() else{return;};slot.take()};
+    let Some(generation)=pending else{
         status(app,"error","Link logowania Hydra wygasł lub jest nieprawidłowy. Otwórz logowanie ponownie w Krystcie.");
         return;
     };
     let Ok(origin)=Url::parse(FALLBACK) else{return;};
-    let flow=Flow{app:app.clone(),origin,login:true,generation,handled:Arc::new(AtomicBool::new(false)),popups:Arc::new(AtomicUsize::new(0)),state:Some(state)};
+    let flow=Flow{app:app.clone(),origin,login:true,generation,handled:Arc::new(AtomicBool::new(false)),popups:Arc::new(AtomicUsize::new(0))};
     flow.callback(&next,true);
 }
 pub async fn open(main:&WebviewWindow,hydra:&Hydra,page:&str,language:String)->Result<()> {
@@ -140,9 +131,7 @@ pub async fn open(main:&WebviewWindow,hydra:&Hydra,page:&str,language:String)->R
     if let Some(token)=token{url.query_pairs_mut().append_pair("token",&token);}
     let generation=hydra.begin_signin().await;
     if page=="/"{
-        let state=uuid::Uuid::new_v4().simple().to_string();
-        url.query_pairs_mut().append_pair("return_to",&format!("hydralauncher://auth?state={state}"));
-        *pending_login().lock().map_err(|_|"Hydra login state unavailable")?=Some((generation,state));
+        *pending_login().lock().map_err(|_|"Hydra login state unavailable")?=Some(generation);
         status(main.app_handle(),"opening","Hydra: otwieranie logowania w przeglądarce…");
         let target=url.to_string();
         let opened=tauri::async_runtime::spawn_blocking(move||open::that(target)).await.map_err(|e|e.to_string())?;
@@ -152,7 +141,7 @@ pub async fn open(main:&WebviewWindow,hydra:&Hydra,page:&str,language:String)->R
         }
         return Ok(());
     }
-    let flow=Flow{app:main.app_handle().clone(),origin,login:false,generation,handled:Arc::new(AtomicBool::new(false)),popups:Arc::new(AtomicUsize::new(0)),state:None};
+    let flow=Flow{app:main.app_handle().clone(),origin,login:false,generation,handled:Arc::new(AtomicBool::new(false)),popups:Arc::new(AtomicUsize::new(0))};
     status(&flow.app,"opening","Hydra: otwieranie okna konta…");
     let builder=WebviewWindowBuilder::new(main.app_handle(),"hydra-auth",WebviewUrl::External(url))
         .title("Krysta — Hydra").inner_size(540.0,720.0).resizable(true);
@@ -163,14 +152,12 @@ pub async fn open(main:&WebviewWindow,hydra:&Hydra,page:&str,language:String)->R
 mod tests{
     use super::*;
     #[test]fn callbacks_require_trusted_page_and_matching_flow(){
-        let login=Url::parse("hydralauncher://auth?state=expected&payload=test").unwrap();
+        let login=Url::parse("hydralauncher://auth?payload=test").unwrap();
         let update=Url::parse("hydralauncher://update-account").unwrap();
-        assert!(callback_allowed(&login,true,true,Some("expected")));
-        assert!(!callback_allowed(&login,true,false,Some("expected")));
-        assert!(!callback_allowed(&login,true,true,Some("different")));
-        assert!(!callback_allowed(&login,true,true,None));
-        assert!(!callback_allowed(&login,false,true,None));
-        assert!(callback_allowed(&update,false,true,None));
-        assert!(!callback_allowed(&Url::parse("hydralauncher://auth/other?state=expected").unwrap(),true,true,Some("expected")));
+        assert!(callback_allowed(&login,true,true));
+        assert!(!callback_allowed(&login,true,false));
+        assert!(!callback_allowed(&login,false,true));
+        assert!(callback_allowed(&update,false,true));
+        assert!(!callback_allowed(&Url::parse("hydralauncher://auth/other").unwrap(),true,true));
     }
 }
